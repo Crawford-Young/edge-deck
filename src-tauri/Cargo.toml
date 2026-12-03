@@ -25,7 +25,7 @@ ureq = { version = "3.5.2", default-features = false, features = ["rustls"] }
 # Twitch tokens in the OS credential store (the store itself is per-platform below).
 keyring-core = "1.1.0"
 # The ingest engine and live views behind the Code setup. Pinned to strate main.
-strate-core = { git = "https://github.com/Crawford-Young/strate", rev = "96e111a" }
+strate-core = { git = "https://github.com/Crawford-Young/strate", rev = "805db10" }
 # The reader connection type strate-core's views take; same version strate-core locks.
 rusqlite = "0.43.0"
 
