@@ -517,7 +517,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d045de693cb712d0b22c6a64be5b953f67b3ce00ab5ad3dd5d8b441886ab8e1a"
 dependencies = [
  "quote",
- "syn 3.0.10",
+ "syn 2.0.119",
 ]
 
 [[package]]
@@ -3381,7 +3381,7 @@ checksum = "ff7589a1859b09232522bb9edf076ca7fcf14ded96685d3fa629db73023ffbb7"
 [[package]]
 name = "strate-core"
 version = "0.1.0"
-source = "git+https://github.com/Crawford-Young/strate?rev=805db10#805db1058d904450c48df140e45b274107043fef"
+source = "git+https://github.com/Crawford-Young/strate?rev=ab33897#ab33897c266e839942089ab3d42b9c85f2afdd87"
 dependencies = [
  "crossbeam-channel",
  "file-id",
@@ -4546,7 +4546,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
