@@ -7,9 +7,38 @@ export type { CodeSnapshot, FocusTarget, SessionKind }
 /** "off" covers OBS closed, its WebSocket server disabled, or no OBS settings file. */
 export type ObsConnection = 'off' | 'connecting' | 'connected' | 'auth-failed'
 
+/** One of OBS's special audio inputs (mic1, desktop1), by its OBS name. */
+export interface ObsInput {
+  name: string
+  muted: boolean
+}
+
+/** Sampled once a second while connected; the stream fields are 0 when not streaming. */
+export interface ObsHealth {
+  cpuPct: number
+  /** Average frame render time. */
+  renderMs: number
+  renderSkippedPct: number
+  /** Stream frames dropped by the output, as a percentage. */
+  droppedPct: number
+  /** The backend's threshold: dropped frames above it read as a warning. */
+  droppedWarnPct: number
+  bitrateKbps: number
+  uptimeMs: number
+}
+
+/** Everything but `connection` is empty unless connected. */
 export interface ObsState {
   connection: ObsConnection
   streaming: boolean
+  recording: boolean
+  /** Scene names in OBS's list order, top first. */
+  scenes: string[]
+  programScene: string | null
+  mic: ObsInput | null
+  desktop: ObsInput | null
+  /** null until the first sample of a connection. */
+  health: ObsHealth | null
 }
 
 /** The backend's current OBS state. */
