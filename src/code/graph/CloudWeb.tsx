@@ -26,7 +26,15 @@ import {
 import { CloudNode, type CloudFlowNode } from './CloudNode'
 import { asIsland, cloudLayoutKey } from './cloudLayout'
 import { layoutWeb, type IslandLayout, type Point } from './layout'
-import { childCounts, isDense, isTappable, MIN_TAP_PX, nodeKey, nodeSizePx } from './rules'
+import {
+  childCounts,
+  isDense,
+  isRootOrHub,
+  isTappable,
+  MIN_TAP_PX,
+  nodeKey,
+  nodeSizePx,
+} from './rules'
 import { useAutoFit } from './useAutoFit'
 
 type ClusterFlowNode = Node<{ label: string }, 'cluster'>
@@ -83,13 +91,16 @@ const buildNodes = (
     island.nodes.forEach((node) => {
       const key = nodeKey(island.sessionId, node.id)
       const kept = old.get(key)
+      const childCount = counts.get(node.id) as number
       sessions.push({
         ...kept,
         id: key,
         type: 'cloud',
         position: placed?.positions.get(key) ?? (kept?.position as Point),
-        data: { node, dense, childCount: counts.get(node.id) as number },
+        data: { node, dense, childCount },
         focusable: false,
+        // As in the local web: a dense root's or hub's name hangs below its disc; lift it.
+        zIndex: dense && isRootOrHub(node.depth, childCount) ? 1 : 0,
       } as CloudFlowNode)
     })
   })

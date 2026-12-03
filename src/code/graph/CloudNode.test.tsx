@@ -4,7 +4,15 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { resetFlow, setZoom } from '../../../tests/xyflow-mock'
 import type { CloudNode as CloudNodeT, CloudStatus } from '../types'
 import { CloudNode, type CloudFlowNode, type CloudNodeData } from './CloudNode'
-import { HUB_CHILD_COUNT, LABEL_FONT_PX, MIN_LABEL_SCREEN_PX, nodeSizePx } from './rules'
+import {
+  DENSE_ALL_LABELS_ZOOM,
+  HUB_CHILD_COUNT,
+  LABEL_FONT_PX,
+  LABEL_GAP_PX,
+  LABEL_LINE_HEIGHT,
+  MIN_LABEL_SCREEN_PX,
+  nodeSizePx,
+} from './rules'
 
 vi.mock('@xyflow/react', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@xyflow/react')>()),
@@ -154,15 +162,19 @@ describe('CloudNode, dense look', () => {
     expect(ring()).toHaveAccessibleName(/failed/)
   })
 
-  it('labels the top-level session, a hub and a blocked session, and no plain leaf', () => {
-    const label = () => document.querySelector('span[aria-hidden="true"].absolute')
-    const cases: [CloudNodeT, number, boolean][] = [
-      [node({ depth: 0 }), 0, true],
-      [node({ depth: 2 }), HUB_CHILD_COUNT, true],
-      [node({ depth: 2, status: 'blocked' }), 0, true],
-      [node({ depth: 2 }), 0, false],
+  const label = () => document.querySelector<HTMLElement>('span[aria-hidden="true"].absolute')
+
+  it('follows the local dense rule: a root always, a hub from the all-labels zoom, a leaf never', () => {
+    const below = DENSE_ALL_LABELS_ZOOM - 0.01
+    const cases: [CloudNodeT, number, number, boolean][] = [
+      [node({ depth: 0 }), 0, 0.2, true],
+      [node({ depth: 2 }), HUB_CHILD_COUNT, DENSE_ALL_LABELS_ZOOM, true],
+      [node({ depth: 2 }), HUB_CHILD_COUNT, below, false],
+      [node({ depth: 2, status: 'blocked' }), 0, 2, false],
+      [node({ depth: 2 }), 0, 2, false],
     ]
-    for (const [n, children, labelled] of cases) {
+    for (const [n, children, zoom, labelled] of cases) {
+      setZoom(zoom)
       const { unmount } = renderNode(n, true, children)
       if (labelled) expect(label()).toHaveTextContent('Repo director')
       else expect(label()).toBeNull()
@@ -170,17 +182,30 @@ describe('CloudNode, dense look', () => {
     }
   })
 
-  it('says "blocked" under a blocked session', () => {
-    renderNode(node({ depth: 2, status: 'blocked' }), true)
-    const label = document.querySelector('span[aria-hidden="true"].absolute')
-    expect(label).toHaveTextContent('blocked')
+  it('says "blocked" under a named blocked session, and nothing extra otherwise', () => {
+    const { unmount } = renderNode(node({ status: 'blocked' }), true)
+    expect(label()).toHaveTextContent('blocked')
+    unmount()
+    renderNode(node(), true)
+    expect(label()).not.toHaveTextContent('blocked')
   })
 
-  it('scales its label up when zoomed out so it stays legible', () => {
+  it('draws the label at the gap and line height the layout counts', () => {
+    renderNode(node(), true)
+    expect(label()?.style.marginTop).toBe(`${LABEL_GAP_PX}px`)
+    expect(label()?.style.lineHeight).toBe(String(LABEL_LINE_HEIGHT))
+  })
+
+  it("scales a root's label up when zoomed out so it stays legible", () => {
     setZoom(0.25)
     renderNode(node(), true)
-    const label = document.querySelector<HTMLElement>('span[aria-hidden="true"].absolute')
-    expect(label?.style.fontSize).toBe(`${LABEL_FONT_PX}px`)
-    expect(label?.style.transform).toBe(`scale(${MIN_LABEL_SCREEN_PX / (LABEL_FONT_PX * 0.25)})`)
+    expect(label()?.style.fontSize).toBe(`${LABEL_FONT_PX}px`)
+    expect(label()?.style.transform).toBe(`scale(${MIN_LABEL_SCREEN_PX / (LABEL_FONT_PX * 0.25)})`)
+  })
+
+  it("never scales a hub's label: it only shows once the label is legible at its own size", () => {
+    setZoom(DENSE_ALL_LABELS_ZOOM)
+    renderNode(node({ depth: 2 }), true, HUB_CHILD_COUNT)
+    expect(label()?.style.transform).toBe('scale(1)')
   })
 })

@@ -1,8 +1,16 @@
 import { AgentNodeRing, Badge, type AgentNodeState, type BadgeProps } from '@crawfordyoung/ui'
 import { Handle, Position, useStore, type Node, type NodeProps } from '@xyflow/react'
 import type { CloudNode as CloudSession, CloudStatus } from '../types'
-import { asAgent } from './cloudLayout'
-import { LABEL_FONT_PX, isLabelled, labelScale, nodeSizePx } from './rules'
+import { cloudState } from './cloudLayout'
+import {
+  LABEL_FONT_PX,
+  LABEL_GAP_PX,
+  LABEL_LINE_HEIGHT,
+  denseLabel,
+  isHub,
+  labelScale,
+  nodeSizePx,
+} from './rules'
 
 export type CloudNodeData = { node: CloudSession; dense: boolean; childCount: number }
 
@@ -34,8 +42,14 @@ const HANDLE_STYLE = { top: '50%' }
  */
 export function CloudNode({ data }: NodeProps<CloudFlowNode>) {
   const { node, dense, childCount } = data
-  const labelled = dense && isLabelled(asAgent(node, null), childCount, dense)
-  const scale = useStore((s) => (labelled ? labelScale(s.transform[2]) : 1))
+  // The local web's dense rule (`denseLabel`): selecting the decision and the scale, not the
+  // viewport, re-renders a node only when one of them changes.
+  const shown = useStore((s) =>
+    dense
+      ? denseLabel(node.depth, isHub(childCount), cloudState(node.status), s.transform[2])
+      : 'none',
+  )
+  const scale = useStore((s) => (dense && node.depth === 0 ? labelScale(s.transform[2]) : 1))
   const size = nodeSizePx(node.depth, dense)
   const { words, variant } = STATUS[node.status]
   const ring = {
@@ -66,18 +80,21 @@ export function CloudNode({ data }: NodeProps<CloudFlowNode>) {
       ) : (
         <AgentNodeRing {...ring} size={node.depth === 0 ? 'root' : 'default'} />
       )}
-      {labelled && (
+      {shown !== 'none' && (
         <span
           aria-hidden="true"
-          className="absolute top-full mt-1 flex flex-col items-center font-semibold whitespace-nowrap text-foreground"
+          className="absolute top-full flex flex-col items-center font-semibold whitespace-nowrap text-foreground"
           style={{
+            // layout.ts counts this gap and line height in DENSE_LABEL_BELOW_PX.
+            marginTop: LABEL_GAP_PX,
             fontSize: LABEL_FONT_PX,
+            lineHeight: LABEL_LINE_HEIGHT,
             transform: `scale(${scale})`,
             transformOrigin: 'top center',
           }}
         >
           <span>{node.title}</span>
-          {node.status === 'blocked' && <span className="text-warning">blocked</span>}
+          {shown === 'name-and-tag' && <span className="text-warning">blocked</span>}
         </span>
       )}
       <Handle

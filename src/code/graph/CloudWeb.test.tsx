@@ -133,6 +133,21 @@ describe('CloudWeb surface', () => {
     expect(nodeButton('a', 2)).toHaveAttribute('data-size', 'dense')
   })
 
+  it('lifts a dense root and hub over other nodes, so their hanging names stay on top', () => {
+    render(<CloudWeb islands={[island('a', DENSE_NODE_COUNT + 1)]} />)
+    const z = new Map(
+      (flowProps().nodes ?? []).filter((n) => n.type === 'cloud').map((n) => [n.id, n.zIndex]),
+    )
+    expect(z.get(nodeKey('a', 1))).toBe(1)
+    expect(z.get(nodeKey('a', 2))).toBe(0)
+  })
+
+  it('lifts nothing in the normal look', () => {
+    render(<CloudWeb islands={[island('a', 4)]} />)
+    const zs = (flowProps().nodes ?? []).filter((n) => n.type === 'cloud').map((n) => n.zIndex)
+    expect(zs.every((z) => z === 0)).toBe(true)
+  })
+
   it('uses the normal look at the dense count', () => {
     render(<CloudWeb islands={[island('a', DENSE_NODE_COUNT)]} />)
     expect(nodeButton('a', 2)).toHaveAttribute('data-size', 'default')

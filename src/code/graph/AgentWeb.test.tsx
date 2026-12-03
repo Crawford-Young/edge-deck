@@ -180,6 +180,41 @@ describe('AgentWeb look', () => {
   })
 })
 
+/** Island `a` of `count` agents where agents 3 to 5 hang under agent 2, making 2 a depth-1 hub. */
+const withHub = (count: number): Island => {
+  const base = island('a', count)
+  const under2 = new Set([3, 4, 5])
+  return {
+    ...base,
+    agents: base.agents.map((a) => (under2.has(a.id) ? { ...a, parent: 2, depth: 2 } : a)),
+    edges: base.edges.map((e) => (under2.has(e.child) ? { ...e, parent: 2 } : e)),
+  }
+}
+
+const agentZ = (): Map<string, number | undefined> =>
+  new Map((flowProps().nodes ?? []).filter((n) => n.type === 'agent').map((n) => [n.id, n.zIndex]))
+
+describe('AgentWeb node stacking', () => {
+  it('in the dense look draws roots and hubs above every other agent', () => {
+    render(<AgentWeb islands={[withHub(DENSE_NODE_COUNT + 1)]} />)
+    const z = agentZ()
+    const root = z.get(nodeKey('a', 1)) ?? 0
+    const hub = z.get(nodeKey('a', 2)) ?? 0
+    const rest = [...z].filter(([id]) => id !== nodeKey('a', 1) && id !== nodeKey('a', 2))
+    expect(rest.length).toBe(DENSE_NODE_COUNT - 1)
+    for (const [, other] of rest) {
+      expect(root).toBeGreaterThan(other ?? 0)
+      expect(hub).toBeGreaterThan(other ?? 0)
+    }
+  })
+
+  it('in the normal look stacks every agent alike, also after leaving the dense look', () => {
+    const { rerender } = render(<AgentWeb islands={[withHub(DENSE_NODE_COUNT + 1)]} />)
+    rerender(<AgentWeb islands={[withHub(DENSE_NODE_COUNT)]} />)
+    expect(new Set([...agentZ().values()].map((v) => v ?? 0))).toEqual(new Set([0]))
+  })
+})
+
 describe('AgentWeb layout', () => {
   it('lays out once, and again only when islands changes, keeping dragged positions', () => {
     const a = island('a', 3)

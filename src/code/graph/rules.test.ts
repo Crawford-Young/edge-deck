@@ -10,7 +10,7 @@ import {
   TAP_SLOP_PX,
   childCounts,
   isDense,
-  isLabelled,
+  isRootOrHub,
   isTapJitter,
   isTappable,
   nodeKey,
@@ -138,17 +138,11 @@ describe('nodeSizePx', () => {
   })
 })
 
-describe('isLabelled', () => {
-  it('normal look labels everything', () => {
-    expect(isLabelled(agent(2, 3, 'idle'), 0, false)).toBe(true)
-  })
-
-  it('dense look labels only roots, hubs and needs_you agents', () => {
-    expect(isLabelled(agent(1, 0, 'idle'), 0, true)).toBe(true)
-    expect(isLabelled(agent(2, 2, 'idle'), HUB_CHILD_COUNT, true)).toBe(true)
-    expect(isLabelled(agent(3, 2, 'needs_you'), 0, true)).toBe(true)
-    expect(isLabelled(agent(4, 2, 'working'), HUB_CHILD_COUNT - 1, true)).toBe(false)
-    expect(isLabelled(agent(5, 2, 'done'), 0, true)).toBe(false)
+describe('isRootOrHub', () => {
+  it('is a root at any child count, or a node with at least HUB_CHILD_COUNT children', () => {
+    expect(isRootOrHub(0, 0)).toBe(true)
+    expect(isRootOrHub(2, HUB_CHILD_COUNT)).toBe(true)
+    expect(isRootOrHub(2, HUB_CHILD_COUNT - 1)).toBe(false)
   })
 })
 

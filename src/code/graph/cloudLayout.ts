@@ -11,8 +11,8 @@ const CLOUD_STATE: Record<CloudStatus, AgentState> = {
 /** The local agent state a cloud status reads as, for the shared look rules (labels, counts). */
 export const cloudState = (status: CloudStatus): AgentState => CLOUD_STATE[status]
 
-/** A cloud node as a local agent, for the shared look rules; no cost, context or focus. */
-export const asAgent = (node: CloudNode, parent: number | null): GraphAgent => ({
+/** A cloud node as a local agent, for the shared layout; no cost, context or focus. */
+const asAgent = (node: CloudNode, parent: number | null): GraphAgent => ({
   id: node.id,
   parent,
   kind: 'cloud',
