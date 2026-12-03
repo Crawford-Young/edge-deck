@@ -184,6 +184,27 @@ describe('ObsPanel', () => {
       expect(api.obsStream).toHaveBeenCalledTimes(1)
     })
 
+    it('disarms End stream as soon as the confirming tap ends the stream', () => {
+      show(live({ streaming: true }))
+      fireEvent.click(screen.getByRole('button', { name: 'End stream' }))
+      fireEvent.click(screen.getByRole('button', { name: 'Tap again to end' }))
+      expect(screen.getByRole('button', { name: 'End stream' })).toBeInTheDocument()
+      fireEvent.click(screen.getByRole('button', { name: 'End stream' }))
+      expect(api.obsStream).toHaveBeenCalledTimes(1)
+    })
+
+    it('leaves End stream disarmed when OBS refuses to end it', async () => {
+      vi.mocked(api.obsStream).mockRejectedValueOnce('synthetic refusal')
+      show(live({ streaming: true }))
+      fireEvent.click(screen.getByRole('button', { name: 'End stream' }))
+      await act(async () =>
+        fireEvent.click(screen.getByRole('button', { name: 'Tap again to end' })),
+      )
+      expect(screen.getByRole('alert')).toHaveTextContent('synthetic refusal')
+      expect(screen.getByRole('button', { name: 'End stream' })).toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: 'Tap again to end' })).toBeNull()
+    })
+
     it('reverts the armed End stream after the confirm window', () => {
       vi.useFakeTimers()
       show(live({ streaming: true }))
@@ -224,6 +245,17 @@ describe('ObsPanel', () => {
     await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Scene Alpha' })))
     expect(screen.getByRole('alert')).toHaveTextContent('OBS is not connected')
     await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Scene Gamma' })))
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+
+  it("drops a refused command's alert once OBS disconnects, so a reconnect starts clean", async () => {
+    vi.mocked(api.obsSetScene).mockRejectedValueOnce('synthetic refusal')
+    const { rerender } = show(live())
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Scene Alpha' })))
+    expect(screen.getByRole('alert')).toHaveTextContent('synthetic refusal')
+    rerender(<ObsPanel obs={idle('connecting')} />)
+    expect(screen.queryByRole('alert')).toBeNull()
+    rerender(<ObsPanel obs={live()} />)
     expect(screen.queryByRole('alert')).toBeNull()
   })
 })

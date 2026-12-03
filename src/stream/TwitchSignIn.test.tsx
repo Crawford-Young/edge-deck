@@ -49,12 +49,22 @@ describe('TwitchSignIn', () => {
     expect(screen.queryByRole('button')).toBeNull()
   })
 
-  it("shows an error's message with a retry", () => {
+  it("shows a failed sign-in's message with a new sign-in", () => {
     show({ status: 'error', message: 'synthetic network down' })
+    expect(screen.getByText('Twitch sign-in failed')).toBeInTheDocument()
     expect(screen.getByText('synthetic network down')).toBeInTheDocument()
     const retry = screen.getByRole('button', { name: 'Try again' })
     expect(retry.className).toMatch(TOUCH)
     fireEvent.click(retry)
     expect(api.twitchSignIn).toHaveBeenCalledTimes(1)
+  })
+
+  it('says a dropped session reconnects on its own, keeps the sign-in, and offers no new code', () => {
+    show({ status: 'unavailable', message: 'synthetic session dropped' })
+    expect(screen.getByText('Twitch is unavailable')).toBeInTheDocument()
+    expect(screen.getByText('synthetic session dropped')).toBeInTheDocument()
+    expect(screen.getByText(/sign-in is kept/i)).toHaveTextContent(/on its own/)
+    expect(screen.queryByText(/sign-in failed/i)).toBeNull()
+    expect(screen.queryByRole('button')).toBeNull()
   })
 })

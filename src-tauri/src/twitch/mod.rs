@@ -80,8 +80,14 @@ pub enum Auth {
     SignedIn {
         login: String,
     },
-    /// Twitch could not be reached or answered something unexpected; retried.
+    /// The device flow failed (no code, or the store refused the new tokens);
+    /// retried by the saved tokens, if any. Sign-in starts a new code.
     Error {
+        message: String,
+    },
+    /// A signed-in session (or the credential store) failed; the saved tokens
+    /// are kept and retried on the backoff. Sign-in retries them at once.
+    Unavailable {
         message: String,
     },
 }
@@ -223,6 +229,12 @@ mod tests {
                     message: "no network".into(),
                 },
                 json!({"status":"error","message":"no network"}),
+            ),
+            (
+                Auth::Unavailable {
+                    message: "no network".into(),
+                },
+                json!({"status":"unavailable","message":"no network"}),
             ),
         ];
         for (auth, expected) in cases {

@@ -50,5 +50,14 @@ export function TwitchSignIn({ auth }: { auth: SignedOutAuth }) {
           <SignInButton label="Try again" />
         </div>
       )
+    case 'unavailable':
+      return (
+        <div className="flex flex-col gap-4">
+          <Notice title="Twitch is unavailable">{auth.message}</Notice>
+          <p className="text-xl text-muted-foreground">
+            Your sign-in is kept; it reconnects on its own.
+          </p>
+        </div>
+      )
   }
 }

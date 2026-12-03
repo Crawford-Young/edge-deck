@@ -81,15 +81,22 @@ function EndStreamButton({ onEnd }: { onEnd: () => void }) {
       size="touch"
       variant="destructive"
       className="min-w-56 text-xl"
-      onClick={() => (armed ? onEnd() : setArmed(true))}
+      onClick={() => {
+        // The confirming tap disarms at once, whatever OBS answers.
+        setArmed(!armed)
+        if (armed) onEnd()
+      }}
     >
       {armed ? 'Tap again to end' : 'End stream'}
     </Button>
   )
 }
 
-/** Scenes, mic and desktop mute, stream and recording, over obs-websocket. */
-export function ObsPanel({ obs }: { obs: ObsState }) {
+/**
+ * The controls of a connected OBS. Mounted only while connected, so a refused
+ * command's alert goes with the connection instead of outliving it.
+ */
+function Controls({ obs }: { obs: ObsState }) {
   const [error, setError] = useState<string | null>(null)
   // Results arrive as `obs-state`; only a refusal needs saying here.
   const run = (command: Promise<void>) => {
@@ -97,6 +104,54 @@ export function ObsPanel({ obs }: { obs: ObsState }) {
     command.catch((e: unknown) => setError(String(e)))
   }
   const mute = (input: string, muted: boolean) => run(obsSetMute(input, muted))
+  return (
+    <div className="flex flex-col gap-6">
+      <Group title="Scenes">
+        {obs.scenes.map((scene) => (
+          <Button
+            key={scene}
+            size="touch"
+            variant={scene === obs.programScene ? 'default' : 'outline'}
+            className="min-w-40 text-xl"
+            aria-pressed={scene === obs.programScene}
+            onClick={() => run(obsSetScene(scene))}
+          >
+            {scene}
+          </Button>
+        ))}
+      </Group>
+      <Group title="Audio">
+        {obs.mic && <MuteToggle label="Mic" input={obs.mic} onMute={mute} />}
+        {obs.desktop && <MuteToggle label="Desktop" input={obs.desktop} onMute={mute} />}
+      </Group>
+      <Group title="Output">
+        {obs.streaming ? (
+          <EndStreamButton onEnd={() => run(obsStream(false))} />
+        ) : (
+          <Button size="touch" className="min-w-56 text-xl" onClick={() => run(obsStream(true))}>
+            Start stream
+          </Button>
+        )}
+        <Button
+          size="touch"
+          variant="outline"
+          className="min-w-56 text-xl"
+          onClick={() => run(obsRecord(!obs.recording))}
+        >
+          {obs.recording ? 'Stop recording' : 'Start recording'}
+        </Button>
+      </Group>
+      {error && (
+        <p role="alert" className="text-xl text-destructive">
+          {error}
+        </p>
+      )}
+    </div>
+  )
+}
+
+/** Scenes, mic and desktop mute, stream and recording, over obs-websocket. */
+export function ObsPanel({ obs }: { obs: ObsState }) {
   const status = (obs.streaming || obs.recording) && (
     <span className="flex gap-2 normal-case">
       {obs.streaming && <Badge variant="destructive">Live</Badge>}
@@ -106,52 +161,7 @@ export function ObsPanel({ obs }: { obs: ObsState }) {
   return (
     <Panel title="OBS" count={status}>
       {obs.connection === 'connected' ? (
-        <div className="flex flex-col gap-6">
-          <Group title="Scenes">
-            {obs.scenes.map((scene) => (
-              <Button
-                key={scene}
-                size="touch"
-                variant={scene === obs.programScene ? 'default' : 'outline'}
-                className="min-w-40 text-xl"
-                aria-pressed={scene === obs.programScene}
-                onClick={() => run(obsSetScene(scene))}
-              >
-                {scene}
-              </Button>
-            ))}
-          </Group>
-          <Group title="Audio">
-            {obs.mic && <MuteToggle label="Mic" input={obs.mic} onMute={mute} />}
-            {obs.desktop && <MuteToggle label="Desktop" input={obs.desktop} onMute={mute} />}
-          </Group>
-          <Group title="Output">
-            {obs.streaming ? (
-              <EndStreamButton onEnd={() => run(obsStream(false))} />
-            ) : (
-              <Button
-                size="touch"
-                className="min-w-56 text-xl"
-                onClick={() => run(obsStream(true))}
-              >
-                Start stream
-              </Button>
-            )}
-            <Button
-              size="touch"
-              variant="outline"
-              className="min-w-56 text-xl"
-              onClick={() => run(obsRecord(!obs.recording))}
-            >
-              {obs.recording ? 'Stop recording' : 'Start recording'}
-            </Button>
-          </Group>
-          {error && (
-            <p role="alert" className="text-xl text-destructive">
-              {error}
-            </p>
-          )}
-        </div>
+        <Controls obs={obs} />
       ) : (
         <Notice title={NOT_CONNECTED[obs.connection][0]}>{NOT_CONNECTED[obs.connection][1]}</Notice>
       )}

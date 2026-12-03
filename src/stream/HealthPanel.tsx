@@ -48,7 +48,14 @@ function Tiles({
         }
       />
       <StatTile className={TILE} label="CPU" value={`${health.cpuPct.toFixed(1)}%`} />
-      <StatTile className={TILE} label="Render time" value={`${health.renderMs.toFixed(1)} ms`} />
+      <StatTile
+        className={TILE}
+        label="Render lag"
+        value={`${health.renderSkippedPct.toFixed(1)}%`}
+        hint={
+          <span className="text-lg text-muted-foreground">{`Avg render ${health.renderMs.toFixed(1)} ms`}</span>
+        }
+      />
     </div>
   )
 }

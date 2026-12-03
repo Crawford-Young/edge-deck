@@ -127,7 +127,9 @@ export function onGithubState(cb: (state: GithubState) => void): Promise<Unliste
  * Where Twitch sign-in stands. "not-configured": no client ID compiled in.
  * "checking": saved tokens are being validated (at startup, until Twitch answers).
  * "pending": the user enters `userCode` at `verificationUri` before `expiresAtMs`.
- * "error": Twitch or the credential store failed; the backend retries.
+ * "error": the device flow failed; sign-in starts a new code.
+ * "unavailable": a session or the credential store failed; the backend keeps the
+ * saved tokens and retries them on its own.
  */
 export type TwitchAuth =
   | { status: 'not-configured' }
@@ -136,6 +138,7 @@ export type TwitchAuth =
   | { status: 'pending'; userCode: string; verificationUri: string; expiresAtMs: number }
   | { status: 'signed-in'; login: string }
   | { status: 'error'; message: string }
+  | { status: 'unavailable'; message: string }
 
 export interface TwitchChatMessage {
   id: string
@@ -182,7 +185,10 @@ export function twitchState(): Promise<TwitchState> {
   return invoke<TwitchState>('twitch_state')
 }
 
-/** Start the device code sign-in (or a fresh code while one is pending). */
+/**
+ * Start the device code sign-in (or a fresh code while one is pending); while
+ * "unavailable", retry the saved tokens at once instead.
+ */
 export function twitchSignIn(): Promise<void> {
   return invoke<undefined>('twitch_sign_in')
 }
