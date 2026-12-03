@@ -73,8 +73,11 @@ describe('NeedsYouPanel', () => {
     expect(follows(middle, newest)).toBe(true)
   })
 
-  it('puts a wait with no start time last', () => {
-    render(<NeedsYouPanel waits={[wait('Unknown', null), wait('Known', 5)]} />)
+  it.each([
+    ['first', [wait('Unknown', null), wait('Known', 5)]],
+    ['last', [wait('Known', 5), wait('Unknown', null)]],
+  ])('puts a wait with no start time last when it comes in %s', (_, waits) => {
+    render(<NeedsYouPanel waits={waits} />)
     const known = screen.getByText('Known')
     const unknown = screen.getByText('Unknown')
     expect(known.compareDocumentPosition(unknown) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
