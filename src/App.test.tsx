@@ -145,9 +145,9 @@ describe('App', () => {
     expect(screen.getByText('1 need you')).toBeInTheDocument()
     const needs = screen.getByRole('region', { name: 'Needs you' })
     expect(within(needs).getByText('approve the plan')).toBeInTheDocument()
-    expect(
-      within(screen.getByRole('region', { name: 'Agents' })).getByText('4'),
-    ).toBeInTheDocument()
+    const agents = screen.getByRole('region', { name: 'Agents' })
+    fireEvent.click(within(agents).getByRole('radio', { name: 'Local' }))
+    expect(within(agents).getByText('4')).toBeInTheDocument()
   })
 
   it('tapping a needs-you row focuses that session', async () => {

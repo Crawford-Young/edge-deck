@@ -1,16 +1,18 @@
-import { render, screen, within } from '@testing-library/react'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { fireEvent, render, screen, within } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { resetFlow } from '../../tests/xyflow-mock'
 import { AgentsPanel } from './AgentsPanel'
 import { DENSE_NODE_COUNT, webCounts } from './graph/rules'
-import type { GraphAgent, Island } from './types'
+import type { CloudData, CloudIsland, GraphAgent, Island } from './types'
 
 vi.mock('@xyflow/react', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@xyflow/react')>()),
   ...(await import('../../tests/xyflow-mock')),
 }))
 
-vi.mock('../api', () => ({ focusTerminal: vi.fn() }))
+vi.mock('../api', () => ({ focusTerminal: vi.fn(), openUrl: vi.fn() }))
+
+const NOW = new Date(2030, 0, 15, 12, 0, 0).getTime()
 
 const island = (sessionId: string, states: GraphAgent['state'][], depthOf = 0): Island => {
   const agents: GraphAgent[] = states.map((state, i) => ({
@@ -35,34 +37,208 @@ const island = (sessionId: string, states: GraphAgent['state'][], depthOf = 0): 
   }
 }
 
+const cloudIsland: CloudIsland = {
+  sessionId: 'cloud-1',
+  nodes: [
+    { id: 1, title: 'Director', status: 'working', model: null, url: null, depth: 0 },
+    { id: 2, title: 'Worker', status: 'blocked', model: null, url: null, depth: 1 },
+  ],
+  edges: [{ parent: 1, child: 2 }],
+}
+
+const cloud = (over: Partial<CloudData> = {}): CloudData => ({
+  status: 'ok',
+  reason: null,
+  writtenAtMs: NOW - 60_000,
+  liveCloud: 2,
+  islands: [cloudIsland],
+  ...over,
+})
+
+const OFF = cloud({ status: 'off', writtenAtMs: null, liveCloud: 0, islands: [] })
+
+const tab = (name: 'Cloud' | 'Local') => screen.getByRole('radio', { name })
+
+const region = () => screen.getByRole('region', { name: 'Agents' })
+
 beforeEach(() => {
+  vi.useFakeTimers()
+  vi.setSystemTime(NOW)
   resetFlow()
 })
 
-describe('AgentsPanel', () => {
-  it('is the "Agents" region with the live count and an empty state without islands', () => {
-    render(<AgentsPanel islands={[]} liveAgents={0} />)
-    const region = screen.getByRole('region', { name: 'Agents' })
-    expect(within(region).getByText('0')).toBeInTheDocument()
-    expect(within(region).getByText('No agents running')).toBeInTheDocument()
-    expect(within(region).queryByTestId('flow')).toBeNull()
+afterEach(() => {
+  vi.useRealTimers()
+})
+
+describe('AgentsPanel tabs', () => {
+  it('has a Cloud | Local switch in its header with Cloud selected at start', () => {
+    render(<AgentsPanel islands={[]} liveAgents={0} cloud={cloud()} />)
+    const group = within(region()).getByRole('radiogroup', { name: 'Agents shown' })
+    expect(
+      within(group)
+        .getAllByRole('radio')
+        .map((r) => r.textContent),
+    ).toEqual(['Cloud', 'Local'])
+    expect(tab('Cloud')).toBeChecked()
+    expect(tab('Local')).not.toBeChecked()
+  })
+
+  it('makes both tabs 96px touch targets', () => {
+    render(<AgentsPanel islands={[]} liveAgents={0} cloud={cloud()} />)
+    // 96px = Tailwind h-24 / min-w-24 (happy-dom has no layout; real size is live QA).
+    for (const name of ['Cloud', 'Local'] as const) {
+      expect(tab(name)).toHaveClass('h-24', 'min-w-24')
+    }
+  })
+
+  it('switches to Local and back, and a re-tap keeps the shown tab', () => {
+    render(<AgentsPanel islands={[]} liveAgents={0} cloud={cloud()} />)
+    fireEvent.click(tab('Local'))
+    expect(tab('Local')).toBeChecked()
+    fireEvent.click(tab('Local'))
+    expect(tab('Local')).toBeChecked()
+    fireEvent.click(tab('Cloud'))
+    expect(tab('Cloud')).toBeChecked()
+  })
+
+  it("shows the cloud web on Cloud and today's local web on Local", () => {
+    render(<AgentsPanel islands={[island('a', ['working'])]} liveAgents={1} cloud={cloud()} />)
+    expect(screen.getByRole('button', { name: /^Director/ })).toBeVisible()
+    expect(screen.queryByRole('button', { name: /^role-a-1/ })).toBeNull()
+    fireEvent.click(tab('Local'))
+    expect(screen.getByRole('button', { name: /^role-a-1/ })).toBeVisible()
+    expect(screen.queryByRole('button', { name: /^Director/ })).toBeNull()
+  })
+
+  it('keeps both webs mounted, so switching never loses either fitted view', () => {
+    render(<AgentsPanel islands={[island('a', ['working'])]} liveAgents={1} cloud={cloud()} />)
+    expect(within(region()).getAllByTestId('flow')).toHaveLength(2)
+    fireEvent.click(tab('Local'))
+    expect(within(region()).getAllByTestId('flow')).toHaveLength(2)
+    fireEvent.click(tab('Cloud'))
+    expect(within(region()).getAllByTestId('flow')).toHaveLength(2)
+  })
+
+  it('counts the shown tab: live cloud sessions on Cloud, live local agents on Local', () => {
+    render(<AgentsPanel islands={[]} liveAgents={7} cloud={cloud({ liveCloud: 3 })} />)
+    expect(within(region()).getByText('3')).toBeInTheDocument()
+    expect(within(region()).queryByText('7')).toBeNull()
+    fireEvent.click(tab('Local'))
+    expect(within(region()).getByText('7')).toBeInTheDocument()
+    expect(within(region()).queryByText('3')).toBeNull()
+  })
+})
+
+describe('AgentsPanel cloud roster states', () => {
+  it('says the roster is being read before the first read', () => {
+    render(<AgentsPanel islands={[]} liveAgents={0} cloud={OFF} />)
+    expect(within(region()).getByText('Reading the cloud roster…')).toBeVisible()
+    expect(tab('Cloud')).toBeChecked()
+  })
+
+  it('says there are no cloud sessions for an empty roster', () => {
+    render(<AgentsPanel islands={[]} liveAgents={0} cloud={cloud({ islands: [] })} />)
+    expect(within(region()).getByText('No cloud sessions')).toBeVisible()
+  })
+
+  it('draws an ok roster with no note', () => {
+    render(<AgentsPanel islands={[]} liveAgents={0} cloud={cloud()} />)
+    expect(within(region()).queryByText(/Roster from|unavailable|Reading/)).toBeNull()
+  })
+
+  it('marks a stale roster with its age and still draws it', () => {
+    const stale = cloud({ status: 'stale', writtenAtMs: NOW - 45 * 60_000 })
+    render(<AgentsPanel islands={[]} liveAgents={0} cloud={stale} />)
+    expect(within(region()).getByText('Roster from 45m 00s ago')).toBeVisible()
+    expect(screen.getByRole('button', { name: /^Director/ })).toBeVisible()
+  })
+
+  it('marks a stale roster with no write time as stale', () => {
+    render(
+      <AgentsPanel
+        islands={[]}
+        liveAgents={0}
+        cloud={cloud({ status: 'stale', writtenAtMs: null })}
+      />,
+    )
+    expect(within(region()).getByText('Roster is stale')).toBeInTheDocument()
+  })
+
+  it('says why the roster is unavailable in one line, and opens on Local instead', () => {
+    const down = cloud({ status: 'unavailable', reason: 'gh is signed out', islands: [] })
+    render(<AgentsPanel islands={[]} liveAgents={0} cloud={down} />)
+    expect(tab('Local')).toBeChecked()
+    fireEvent.click(tab('Cloud'))
+    expect(within(region()).getByText('Cloud roster unavailable: gh is signed out')).toBeVisible()
+  })
+
+  it('says the roster is unavailable without a reason', () => {
+    const down = cloud({ status: 'unavailable', reason: null, islands: [] })
+    render(<AgentsPanel islands={[]} liveAgents={0} cloud={down} />)
+    fireEvent.click(tab('Cloud'))
+    expect(within(region()).getByText('Cloud roster unavailable')).toBeVisible()
+  })
+
+  it('switches to Local only once, then stays wherever the user puts it', () => {
+    const down = cloud({ status: 'unavailable', reason: 'no roster comment', islands: [] })
+    const { rerender } = render(<AgentsPanel islands={[]} liveAgents={0} cloud={OFF} />)
+    expect(tab('Cloud')).toBeChecked()
+    rerender(<AgentsPanel islands={[]} liveAgents={0} cloud={down} />)
+    expect(tab('Local')).toBeChecked()
+    rerender(<AgentsPanel islands={[]} liveAgents={0} cloud={cloud()} />)
+    expect(tab('Local')).toBeChecked()
+    fireEvent.click(tab('Cloud'))
+    rerender(<AgentsPanel islands={[]} liveAgents={0} cloud={{ ...down }} />)
+    expect(tab('Cloud')).toBeChecked()
+  })
+
+  it("never overrides the user's own choice of Cloud", () => {
+    const { rerender } = render(<AgentsPanel islands={[]} liveAgents={0} cloud={OFF} />)
+    fireEvent.click(tab('Local'))
+    fireEvent.click(tab('Cloud'))
+    rerender(
+      <AgentsPanel
+        islands={[]}
+        liveAgents={0}
+        cloud={cloud({ status: 'unavailable', reason: 'gh missing' })}
+      />,
+    )
+    expect(tab('Cloud')).toBeChecked()
+  })
+
+  it('keeps drawing the last good roster under the unavailable line', () => {
+    const down = cloud({ status: 'unavailable', reason: 'gh missing' })
+    render(<AgentsPanel islands={[]} liveAgents={0} cloud={down} />)
+    fireEvent.click(tab('Cloud'))
+    expect(within(region()).getByText('Cloud roster unavailable: gh missing')).toBeVisible()
+    expect(screen.getByRole('button', { name: /^Director/ })).toBeVisible()
+  })
+})
+
+describe('AgentsPanel local tab', () => {
+  const local = () => fireEvent.click(tab('Local'))
+
+  it('shows the empty state without islands', () => {
+    render(<AgentsPanel islands={[]} liveAgents={0} cloud={OFF} />)
+    local()
+    expect(within(region()).getByText('No agents running')).toBeVisible()
   })
 
   it('shows the empty state when every island is empty', () => {
-    render(<AgentsPanel islands={[island('a', [])]} liveAgents={0} />)
-    const region = screen.getByRole('region', { name: 'Agents' })
-    expect(within(region).getByText('No agents running')).toBeInTheDocument()
-    expect(within(region).queryByTestId('flow')).toBeNull()
+    render(<AgentsPanel islands={[island('a', [])]} liveAgents={0} cloud={OFF} />)
+    local()
+    expect(within(region()).getByText('No agents running')).toBeVisible()
+    expect(within(region()).queryAllByTestId('flow')).toHaveLength(0)
   })
 
   it('renders the web and the live count in the normal look', () => {
-    render(<AgentsPanel islands={[island('a', ['working', 'done'])]} liveAgents={7} />)
-    const region = screen.getByRole('region', { name: 'Agents' })
-    expect(within(region).getByText('7')).toBeInTheDocument()
-    expect(within(region).getByTestId('flow')).toBeInTheDocument()
-    expect(within(region).getByRole('button', { name: /^role-a-1/ })).toBeInTheDocument()
-    expect(within(region).queryByText('No agents running')).toBeNull()
-    expect(within(region).queryByText(/\btotal\b/)).toBeNull()
+    render(<AgentsPanel islands={[island('a', ['working', 'done'])]} liveAgents={7} cloud={OFF} />)
+    local()
+    expect(within(region()).getByText('7')).toBeInTheDocument()
+    expect(within(region()).getByRole('button', { name: /^role-a-1/ })).toBeVisible()
+    expect(within(region()).queryByText('No agents running')).toBeNull()
+    expect(within(region()).queryByText(/\btotal\b/)).toBeNull()
   })
 
   it('shows the total, working, finished and depth counts in the dense look', () => {
@@ -76,11 +252,12 @@ describe('AgentsPanel', () => {
     const b = island('b', ['working', 'done'])
     const { total, working, finished, depth } = webCounts([a, b])
     expect(total).toBeGreaterThan(DENSE_NODE_COUNT)
-    render(<AgentsPanel islands={[a, b]} liveAgents={3} />)
-    const region = screen.getByRole('region', { name: 'Agents' })
-    expect(within(region).getByText(new RegExp(`${total} total`))).toBeInTheDocument()
-    expect(within(region).getByText(new RegExp(`${working} working`))).toBeInTheDocument()
-    expect(within(region).getByText(new RegExp(`${finished} finished`))).toBeInTheDocument()
-    expect(within(region).getByText(new RegExp(`${depth} deep`))).toBeInTheDocument()
+    render(<AgentsPanel islands={[a, b]} liveAgents={3} cloud={OFF} />)
+    local()
+    const r = region()
+    expect(within(r).getByText(new RegExp(`${total} total`))).toBeInTheDocument()
+    expect(within(r).getByText(new RegExp(`${working} working`))).toBeInTheDocument()
+    expect(within(r).getByText(new RegExp(`${finished} finished`))).toBeInTheDocument()
+    expect(within(r).getByText(new RegExp(`${depth} deep`))).toBeInTheDocument()
   })
 })

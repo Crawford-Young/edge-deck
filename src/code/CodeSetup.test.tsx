@@ -1,11 +1,11 @@
 import { fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { focusTerminal, type CodeSnapshot, type GithubState } from '../api'
+import { focusTerminal, openUrl, type CodeSnapshot, type GithubState } from '../api'
 import { CodeSetup } from './CodeSetup'
 import { useGithub } from './useGithub'
 
 vi.mock('./useGithub', () => ({ useGithub: vi.fn() }))
-vi.mock('../api', () => ({ focusTerminal: vi.fn() }))
+vi.mock('../api', () => ({ focusTerminal: vi.fn(), openUrl: vi.fn() }))
 vi.mock('@xyflow/react', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@xyflow/react')>()),
   ...(await import('../../tests/xyflow-mock')),
@@ -27,6 +27,8 @@ beforeEach(() => {
   vi.mocked(useGithub).mockReturnValue({ status: 'loading', prs: [], issues: [] })
   vi.mocked(focusTerminal).mockReset()
   vi.mocked(focusTerminal).mockResolvedValue(undefined)
+  vi.mocked(openUrl).mockReset()
+  vi.mocked(openUrl).mockResolvedValue(undefined)
 })
 
 afterEach(() => {
@@ -128,9 +130,96 @@ describe('CodeSetup', () => {
     expect(within(needs).getByText('Planner')).toBeInTheDocument()
     expect(within(needs).getByText('approve the plan')).toBeInTheDocument()
     const agents = screen.getByRole('region', { name: 'Agents' })
+    fireEvent.click(within(agents).getByRole('radio', { name: 'Local' }))
     expect(within(agents).getByText('2')).toBeInTheDocument()
     expect(within(agents).getByRole('button', { name: /^conductor/ })).toBeInTheDocument()
     expect(within(agents).queryByText('No agents running')).toBeNull()
+  })
+
+  it('opens the Agents panel on Cloud with the roster, counting live cloud sessions', () => {
+    render(
+      <CodeSetup
+        snapshot={snapshot({
+          cloud: {
+            status: 'ok',
+            reason: null,
+            writtenAtMs: NOW - 60_000,
+            liveCloud: 5,
+            islands: [
+              {
+                sessionId: 'cloud-s',
+                nodes: [
+                  {
+                    id: 1,
+                    title: 'Placeholder director',
+                    status: 'working',
+                    model: null,
+                    url: null,
+                    depth: 0,
+                  },
+                ],
+                edges: [],
+              },
+            ],
+          },
+        })}
+      />,
+    )
+    const agents = screen.getByRole('region', { name: 'Agents' })
+    expect(within(agents).getByRole('radio', { name: 'Cloud' })).toBeChecked()
+    expect(within(agents).getByText('5')).toBeInTheDocument()
+    expect(
+      within(agents).getByRole('button', { name: /^Placeholder director/ }),
+    ).toBeInTheDocument()
+  })
+
+  it('opens on Local when the roster is unavailable, saying why on the Cloud tab', () => {
+    render(
+      <CodeSetup
+        snapshot={snapshot({
+          cloud: {
+            status: 'unavailable',
+            reason: 'gh is not installed',
+            writtenAtMs: null,
+            liveCloud: 0,
+            islands: [],
+          },
+        })}
+      />,
+    )
+    const agents = screen.getByRole('region', { name: 'Agents' })
+    expect(within(agents).getByRole('radio', { name: 'Local' })).toBeChecked()
+    fireEvent.click(within(agents).getByRole('radio', { name: 'Cloud' }))
+    expect(
+      within(agents).getByText('Cloud roster unavailable: gh is not installed'),
+    ).toBeInTheDocument()
+  })
+
+  it('lists a cloud wait in Needs you on either tab, badged and opening its page', () => {
+    const page = 'https://claude.ai/code/session_placeholder'
+    render(
+      <CodeSetup
+        snapshot={snapshot({
+          needsYou: [
+            {
+              label: 'Worker',
+              waitingFor: 'review the PR',
+              sinceMs: NOW - 9_000,
+              focus: null,
+              source: 'cloud',
+              url: page,
+            },
+          ],
+        })}
+      />,
+    )
+    const needs = screen.getByRole('region', { name: 'Needs you' })
+    const row = within(needs).getByRole('button', { name: /Worker/ })
+    expect(row).toHaveAccessibleName(/\bcloud\b/)
+    fireEvent.click(screen.getByRole('radio', { name: 'Local' }))
+    fireEvent.click(within(needs).getByRole('button', { name: /Worker/ }))
+    expect(openUrl).toHaveBeenCalledExactlyOnceWith(page)
+    expect(focusTerminal).not.toHaveBeenCalled()
   })
 
   it('a needs-you row with focus taps through to focusTerminal', () => {

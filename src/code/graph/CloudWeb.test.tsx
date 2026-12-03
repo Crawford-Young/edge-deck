@@ -1,0 +1,315 @@
+import type { NodeChange } from '@xyflow/react'
+import { act, fireEvent, render, screen } from '@testing-library/react'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { centerCalls, fitView, flowProps, resetFlow, setZoom } from '../../../tests/xyflow-mock'
+import { openUrl } from '../../api'
+import type { CloudIsland, CloudNode } from '../types'
+import { FIT_FRAME_PADDING } from './AgentWeb'
+import { CloudWeb } from './CloudWeb'
+import { layoutWeb } from './layout'
+import { DENSE_NODE_COUNT, MIN_TAP_PX, nodeKey, nodeSizePx } from './rules'
+
+vi.mock('@xyflow/react', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@xyflow/react')>()),
+  ...(await import('../../../tests/xyflow-mock')),
+}))
+
+vi.mock('../../api', () => ({ openUrl: vi.fn() }))
+
+vi.mock('./layout', async (importOriginal) => {
+  const real = await importOriginal<typeof import('./layout')>()
+  return { ...real, layoutWeb: vi.fn(real.layoutWeb) }
+})
+
+const PAGE = 'https://claude.ai/code/session_placeholder'
+
+/** A top-level session (id 1) plus `count - 1` workers under it. */
+const island = (sessionId: string, count: number, over: Partial<CloudNode> = {}): CloudIsland => {
+  const nodes: CloudNode[] = Array.from({ length: count }, (_, i) => ({
+    id: i + 1,
+    title: `title-${sessionId}-${i + 1}`,
+    status: 'working',
+    model: null,
+    url: null,
+    depth: i === 0 ? 0 : 1,
+    ...over,
+  }))
+  return {
+    sessionId,
+    nodes,
+    edges: nodes.slice(1).map((n) => ({ parent: 1, child: n.id })),
+  }
+}
+
+const withNode = (isl: CloudIsland, id: number, over: Partial<CloudNode>): CloudIsland => ({
+  ...isl,
+  nodes: isl.nodes.map((n) => (n.id === id ? { ...n, ...over } : n)),
+})
+
+const nodeButton = (sessionId: string, id: number): HTMLElement => {
+  const found = screen
+    .getAllByRole('button', { name: new RegExp(`\\btitle-${sessionId}-${id}\\b`) })
+    .filter((el) => el.hasAttribute('data-size'))
+  const [only] = found
+  if (found.length !== 1 || !only) throw new Error(`expected one node, found ${found.length}`)
+  return only
+}
+
+const clusterIds = (): string[] =>
+  (flowProps().nodes ?? []).filter((n) => n.type === 'cluster').map((n) => n.id)
+
+const lastFitIds = (): string[] => {
+  const options = fitView.mock.calls.at(-1)?.[0] as { nodes?: { id: string }[] } | undefined
+  return (options?.nodes ?? []).map((n) => n.id)
+}
+
+const VP = { x: 0, y: 0, zoom: 1 }
+const mouse = (type: string, x: number, y: number): MouseEvent =>
+  new MouseEvent(type, { clientX: x, clientY: y })
+const touch = (type: string, ...points: [number, number][]): TouchEvent =>
+  Object.assign(new Event(type), {
+    touches: points.map(([clientX, clientY]) => ({ clientX, clientY })),
+  }) as unknown as TouchEvent
+
+beforeEach(() => {
+  resetFlow()
+  vi.mocked(layoutWeb).mockClear()
+  vi.mocked(openUrl).mockReset()
+  vi.mocked(openUrl).mockResolvedValue(undefined)
+})
+
+describe('CloudWeb surface', () => {
+  it('renders one cloud node per session and parent-to-child edges', () => {
+    const a = island('a', 3)
+    const b = island('b', 2)
+    render(<CloudWeb islands={[a, b]} />)
+    const agents = (flowProps().nodes ?? []).filter((n) => n.type === 'cloud').map((n) => n.id)
+    expect(agents.sort()).toEqual(
+      [nodeKey('a', 1), nodeKey('a', 2), nodeKey('a', 3), nodeKey('b', 1), nodeKey('b', 2)].sort(),
+    )
+    expect((flowProps().edges ?? []).map((e) => [e.source, e.target])).toEqual(
+      expect.arrayContaining([
+        [nodeKey('a', 1), nodeKey('a', 2)],
+        [nodeKey('a', 1), nodeKey('a', 3)],
+        [nodeKey('b', 1), nodeKey('b', 2)],
+      ]),
+    )
+    expect(flowProps().edges).toHaveLength(3)
+    expect(nodeButton('a', 2)).toHaveAccessibleName(/\bcloud\b/)
+  })
+
+  it('drops an edge to a session the island does not list', () => {
+    const a = {
+      ...island('a', 2),
+      edges: [
+        { parent: 1, child: 2 },
+        { parent: 1, child: 9 },
+      ],
+    }
+    render(<CloudWeb islands={[a]} />)
+    expect(flowProps().edges).toHaveLength(1)
+  })
+
+  it('keeps edges decorative and the flow non-editable, panning and zooming', () => {
+    render(<CloudWeb islands={[island('a', 3)]} />)
+    const p = flowProps()
+    for (const e of p.edges ?? []) {
+      expect(e.focusable).toBe(false)
+      expect(e.selectable).toBe(false)
+      expect(e.domAttributes).toEqual({ 'aria-hidden': true })
+    }
+    expect(p.nodesConnectable).toBe(false)
+    expect(p.deleteKeyCode ?? null).toBeNull()
+    expect(p.colorMode).toBe('dark')
+    expect(p.fitView).toBe(true)
+    expect(p.fitViewOptions).toEqual({
+      nodes: clusterIds().map((id) => ({ id })),
+      padding: FIT_FRAME_PADDING,
+    })
+  })
+
+  it('uses the dense look past the dense count, across islands', () => {
+    render(<CloudWeb islands={[island('a', DENSE_NODE_COUNT), island('b', 1)]} />)
+    expect(nodeButton('a', 2)).toHaveAttribute('data-size', 'dense')
+  })
+
+  it('uses the normal look at the dense count', () => {
+    render(<CloudWeb islands={[island('a', DENSE_NODE_COUNT)]} />)
+    expect(nodeButton('a', 2)).toHaveAttribute('data-size', 'default')
+  })
+})
+
+describe('CloudWeb clusters and Re-fit', () => {
+  it('each island has a "Zoom to cluster" target named for its top-level session', () => {
+    render(<CloudWeb islands={[island('a', 3), island('b', 2)]} />)
+    expect(screen.getAllByRole('button', { name: /^Zoom to cluster/ })).toHaveLength(2)
+    expect(screen.getByRole('button', { name: 'Zoom to cluster title-b-1' })).toBeInTheDocument()
+  })
+
+  it('names a cluster after its first session when none is at depth 0, and skips an empty one', () => {
+    const orphan: CloudIsland = {
+      sessionId: 'o',
+      nodes: [{ id: 5, title: 'orphan', status: 'working', model: null, url: null, depth: 2 }],
+      edges: [],
+    }
+    render(<CloudWeb islands={[orphan, { sessionId: 'e', nodes: [], edges: [] }]} />)
+    const clusters = screen.getAllByRole('button', { name: /^Zoom to cluster/ })
+    expect(clusters).toHaveLength(1)
+    expect(clusters[0]).toHaveAccessibleName('Zoom to cluster orphan')
+  })
+
+  it("tapping a cluster fits that island's target only", () => {
+    render(<CloudWeb islands={[island('a', 3), island('b', 2)]} />)
+    fitView.mockClear()
+    fireEvent.click(screen.getByRole('button', { name: 'Zoom to cluster title-b-1' }))
+    expect(fitView).toHaveBeenCalledTimes(1)
+    expect(lastFitIds()).toHaveLength(1)
+    expect(lastFitIds()[0]).toMatch(/:b$/)
+  })
+
+  it('Re-fit fits every cluster, clear of the Re-fit corner', () => {
+    render(<CloudWeb islands={[island('a', 3), island('b', 2)]} />)
+    fitView.mockClear()
+    fireEvent.click(screen.getByRole('button', { name: 'Re-fit' }))
+    expect(fitView).toHaveBeenCalledTimes(1)
+    expect(lastFitIds().sort()).toEqual(clusterIds().sort())
+    expect(fitView.mock.calls.at(-1)?.[0]).toMatchObject({ padding: FIT_FRAME_PADDING })
+  })
+})
+
+describe('CloudWeb node tap', () => {
+  it("opens a tappable session's page", () => {
+    render(<CloudWeb islands={[withNode(island('a', 3), 2, { url: PAGE })]} />)
+    fireEvent.click(nodeButton('a', 2))
+    expect(openUrl).toHaveBeenCalledExactlyOnceWith(PAGE)
+    expect(centerCalls).toHaveLength(0)
+  })
+
+  it('does nothing for a session with no page', () => {
+    render(<CloudWeb islands={[island('a', 3)]} />)
+    fireEvent.click(nodeButton('a', 2))
+    expect(openUrl).not.toHaveBeenCalled()
+    expect(centerCalls).toHaveLength(0)
+  })
+
+  it('shows an alert when the page does not open, and clears it on the next success', async () => {
+    render(<CloudWeb islands={[withNode(island('a', 3), 2, { url: PAGE })]} />)
+    vi.mocked(openUrl).mockRejectedValueOnce(new Error('refused'))
+    fireEvent.click(nodeButton('a', 2))
+    expect(await screen.findByRole('alert')).toHaveTextContent('Could not open that page')
+    fireEvent.click(nodeButton('a', 2))
+    await act(() => Promise.resolve())
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+
+  it('a session drawn below the tap size zooms toward it instead of opening', () => {
+    setZoom(0.4)
+    render(<CloudWeb islands={[withNode(island('a', 3), 2, { url: PAGE })]} />)
+    const size = nodeSizePx(1, false)
+    fireEvent.click(nodeButton('a', 2))
+    expect(openUrl).not.toHaveBeenCalled()
+    expect(centerCalls).toHaveLength(1)
+    expect((centerCalls[0]?.zoom ?? 0) * size).toBeGreaterThanOrEqual(MIN_TAP_PX)
+  })
+})
+
+describe('CloudWeb layout', () => {
+  it('lays out once, refreshes a status without laying out again, and keeps dragged positions', () => {
+    const a = island('a', 3)
+    const { rerender } = render(<CloudWeb islands={[a]} />)
+    expect(layoutWeb).toHaveBeenCalledTimes(1)
+    const dragged: NodeChange[] = [
+      { id: nodeKey('a', 2), type: 'position', position: { x: 999, y: -7 }, dragging: true },
+    ]
+    act(() => flowProps().onNodesChange?.(dragged))
+    rerender(<CloudWeb islands={[withNode(a, 2, { status: 'failed' })]} />)
+    expect(layoutWeb).toHaveBeenCalledTimes(1)
+    expect(nodeButton('a', 2)).toHaveAccessibleName(/failed/)
+    rerender(<CloudWeb islands={[island('a', 4)]} />)
+    expect(layoutWeb).toHaveBeenCalledTimes(2)
+    expect(vi.mocked(layoutWeb).mock.calls[1]?.[1]?.previous?.get(nodeKey('a', 2))).toEqual({
+      x: 999,
+      y: -7,
+    })
+  })
+})
+
+describe('CloudWeb auto-fit', () => {
+  const grow = (rerender: (ui: React.ReactElement) => void) =>
+    rerender(<CloudWeb islands={[island('a', 3), island('b', 2)]} />)
+
+  it('fits every cluster again on a layout change while the view is untouched', () => {
+    const { rerender } = render(<CloudWeb islands={[island('a', 3)]} />)
+    fitView.mockClear()
+    grow(rerender)
+    expect(fitView).toHaveBeenCalledTimes(1)
+    expect(lastFitIds().sort()).toEqual(clusterIds().sort())
+  })
+
+  it('never moves the view for a refresh that changes no layout', () => {
+    const { rerender } = render(<CloudWeb islands={[island('a', 3)]} />)
+    fitView.mockClear()
+    rerender(<CloudWeb islands={[island('a', 3)]} />)
+    expect(fitView).not.toHaveBeenCalled()
+  })
+
+  const keepsArmed: Record<string, () => void> = {
+    'the library moving the view (no event)': () => {
+      flowProps().onMoveStart?.(null, VP)
+      flowProps().onMove?.(null, VP)
+    },
+    'a tap that jitters within the slop': () => {
+      flowProps().onMoveStart?.(touch('touchstart', [300, 300]), VP)
+      flowProps().onMove?.(touch('touchmove', [302, 301]), VP)
+    },
+  }
+  for (const [name, signal] of Object.entries(keepsArmed)) {
+    it(`${name} keeps auto-fit on`, () => {
+      const { rerender } = render(<CloudWeb islands={[island('a', 3)]} />)
+      act(signal)
+      fitView.mockClear()
+      grow(rerender)
+      expect(fitView).toHaveBeenCalled()
+    })
+  }
+
+  const disarms: Record<string, () => void> = {
+    'a pan': () => {
+      flowProps().onMoveStart?.(mouse('mousedown', 100, 100), VP)
+      flowProps().onMove?.(mouse('mousemove', 160, 100), VP)
+    },
+    'a wheel zoom': () => {
+      flowProps().onMoveStart?.(new WheelEvent('wheel'), VP)
+      flowProps().onMove?.(new WheelEvent('wheel'), VP)
+    },
+    'a pinch': () => {
+      flowProps().onMoveStart?.(touch('touchstart', [100, 100], [200, 200]), VP)
+      flowProps().onMove?.(touch('touchmove', [100, 101], [200, 200]), VP)
+    },
+    'a node drag': () => {
+      const node = (flowProps().nodes ?? []).find((n) => n.type === 'cloud')
+      if (!node) throw new Error('no cloud node')
+      flowProps().onNodeDragStart?.(new MouseEvent('mousedown'), node, [node])
+    },
+    'a cluster zoom': () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Zoom to cluster title-a-1' }))
+    },
+    'a tap-zoom': () => {
+      setZoom(0.4)
+      fireEvent.click(nodeButton('a', 2))
+    },
+  }
+  for (const [name, signal] of Object.entries(disarms)) {
+    it(`${name} turns auto-fit off until Re-fit`, () => {
+      const { rerender } = render(<CloudWeb islands={[island('a', 3)]} />)
+      act(signal)
+      fitView.mockClear()
+      grow(rerender)
+      expect(fitView).not.toHaveBeenCalled()
+      fireEvent.click(screen.getByRole('button', { name: 'Re-fit' }))
+      fitView.mockClear()
+      rerender(<CloudWeb islands={[island('a', 3), island('b', 2), island('c', 1)]} />)
+      expect(fitView).toHaveBeenCalled()
+    })
+  }
+})

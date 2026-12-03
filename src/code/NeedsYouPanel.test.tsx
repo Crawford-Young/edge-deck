@@ -1,10 +1,10 @@
 import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { focusTerminal } from '../api'
+import { focusTerminal, openUrl } from '../api'
 import { NeedsYouPanel } from './NeedsYouPanel'
 import type { Wait } from './types'
 
-vi.mock('../api', () => ({ focusTerminal: vi.fn() }))
+vi.mock('../api', () => ({ focusTerminal: vi.fn(), openUrl: vi.fn() }))
 
 const NOW = new Date(2030, 0, 15, 12, 0, 0).getTime()
 
@@ -34,6 +34,8 @@ beforeEach(() => {
   vi.setSystemTime(NOW)
   vi.mocked(focusTerminal).mockReset()
   vi.mocked(focusTerminal).mockResolvedValue(undefined)
+  vi.mocked(openUrl).mockReset()
+  vi.mocked(openUrl).mockResolvedValue(undefined)
 })
 
 afterEach(() => {
@@ -172,6 +174,70 @@ describe('NeedsYouPanel', () => {
       fireEvent.click(screen.getByRole('button', { name: /Planner/ }))
       await act(async () => {})
       expect(screen.queryByRole('alert')).toBeNull()
+    })
+  })
+
+  describe('cloud rows', () => {
+    const PAGE = 'https://claude.ai/code/session_placeholder'
+    const cloud = (label: string, ageSec: number, url: string | null = PAGE): Wait => ({
+      label,
+      waitingFor: `review ${label}`,
+      sinceMs: NOW - ageSec * 1000,
+      focus: null,
+      source: 'cloud',
+      url,
+    })
+
+    it('lists cloud and local waits together, longest first', () => {
+      render(<NeedsYouPanel waits={[wait('Local', 10), cloud('Remote', 90)]} />)
+      const region = screen.getByRole('region', { name: 'Needs you' })
+      expect(within(region).getByText('2')).toBeInTheDocument()
+      const remote = screen.getByText('Remote')
+      const local = screen.getByText('Local')
+      expect(remote.compareDocumentPosition(local) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    })
+
+    it('marks a cloud row with a cloud badge, and a local row with none', () => {
+      render(<NeedsYouPanel waits={[wait('Local', 10), cloud('Remote', 90)]} />)
+      expect(screen.getByRole('button', { name: /Remote/ })).toHaveAccessibleName(/\bcloud\b/)
+      expect(screen.getByRole('button', { name: /Local/ })).not.toHaveAccessibleName(/\bcloud\b/)
+      expect(screen.getAllByText('cloud')).toHaveLength(1)
+    })
+
+    it("opens a cloud row's page when tapped, never a terminal", () => {
+      render(<NeedsYouPanel waits={[cloud('Remote', 90)]} />)
+      const row = screen.getByRole('button', { name: /Remote/ })
+      expect(row.className).toMatch(/\bmin-h-24\b/)
+      fireEvent.click(row)
+      expect(openUrl).toHaveBeenCalledExactlyOnceWith(PAGE)
+      expect(focusTerminal).not.toHaveBeenCalled()
+    })
+
+    it('renders a cloud row with no page as plain text, still badged', () => {
+      render(<NeedsYouPanel waits={[cloud('Remote', 90, null)]} />)
+      expect(screen.queryByRole('button')).toBeNull()
+      expect(screen.getByText('cloud')).toBeInTheDocument()
+      fireEvent.click(screen.getByText('Remote'))
+      expect(openUrl).not.toHaveBeenCalled()
+    })
+
+    it('says the page did not open when openUrl rejects, and clears it after a success', async () => {
+      vi.mocked(openUrl).mockRejectedValueOnce(new Error('refused'))
+      render(<NeedsYouPanel waits={[cloud('Remote', 90)]} />)
+      fireEvent.click(screen.getByRole('button', { name: /Remote/ }))
+      await act(async () => {})
+      expect(screen.getByRole('alert')).toHaveTextContent('Could not open that page')
+      fireEvent.click(screen.getByRole('button', { name: /Remote/ }))
+      await act(async () => {})
+      expect(screen.queryByRole('alert')).toBeNull()
+    })
+
+    it('says the terminal did not come forward for a failed local tap', async () => {
+      vi.mocked(focusTerminal).mockRejectedValueOnce('nope')
+      render(<NeedsYouPanel waits={[wait('Planner', 10)]} />)
+      fireEvent.click(screen.getByRole('button', { name: /Planner/ }))
+      await act(async () => {})
+      expect(screen.getByRole('alert')).toHaveTextContent('Could not bring that terminal forward')
     })
   })
 })

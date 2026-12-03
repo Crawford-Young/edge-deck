@@ -51,7 +51,7 @@ const REFIT_GAP_PX = 16
  * is usually wider than the canvas and the vertical slack absorbs this reserve without zooming
  * out; the other sides keep the share-of-view padding.
  */
-const FIT_FRAME_PADDING = {
+export const FIT_FRAME_PADDING = {
   top: `${REFIT_PANEL_PX + PANEL_MARGIN_PX + REFIT_GAP_PX}px`,
   right: FIT_PADDING,
   bottom: FIT_PADDING,
@@ -72,7 +72,7 @@ type ClusterFlowNode = Node<ClusterNodeData, 'cluster'>
 type WebNode = AgentFlowNode | ClusterFlowNode
 
 /** An island's tap target behind its nodes: tapping it frames that island. */
-function ClusterNode({ data }: NodeProps<ClusterFlowNode>) {
+export function ClusterNode({ data }: NodeProps<ClusterFlowNode>) {
   return (
     <button
       type="button"
@@ -87,7 +87,7 @@ const NODE_TYPES: NodeTypes = { agent: AgentNode, cluster: ClusterNode }
 const NODE_ORIGIN: [number, number] = [0.5, 0.5]
 
 // The smallest dense node, zoomed to tappable, still fits under the ceiling.
-const MAX_ZOOM = (MIN_TAP_PX / DENSE_MIN_NODE_PX) * TAP_ZOOM_MARGIN
+export const MAX_ZOOM = (MIN_TAP_PX / DENSE_MIN_NODE_PX) * TAP_ZOOM_MARGIN
 
 const clusterId = (sessionId: string): string => `cluster:${sessionId.length}:${sessionId}`
 
