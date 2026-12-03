@@ -9,6 +9,9 @@ import type { HandleProps, ReactFlowProps } from '@xyflow/react'
 import { useLayoutEffect, useRef, type ComponentType, type ReactNode, type Ref } from 'react'
 import { vi } from 'vitest'
 
+// The real changeset class: the flow hands `onNodesChange` one per batch.
+const { NodeChangeset } = await vi.importActual<typeof import('@xyflow/react')>('@xyflow/react')
+
 const renders: ReactFlowProps[] = []
 
 let zoom = 1
@@ -47,8 +50,9 @@ export const useReactFlow = () => flow
 
 export const useViewport = () => ({ x: 0, y: 0, zoom })
 
-export const useStore = <T,>(selector: (state: { transform: [number, number, number] }) => T): T =>
-  selector({ transform: [0, 0, zoom] })
+export const useViewportStore = <T,>(
+  selector: (state: { transform: [number, number, number] }) => T,
+): T => selector({ transform: [0, 0, zoom] })
 
 export function ReactFlowProvider({ children }: { children?: ReactNode }) {
   return <>{children}</>
@@ -90,7 +94,13 @@ export function ReactFlow({ ref, ...rest }: ReactFlowProps & { ref?: Ref<HTMLDiv
     fresh.forEach((n) => reported.current.add(n.id))
     if (fresh.length > 0) {
       onNodesChange?.(
-        fresh.map((n) => ({ id: n.id, type: 'dimensions', dimensions: { ...MEASURED } })),
+        new NodeChangeset(
+          fresh.map((n) => ({
+            id: n.id,
+            type: 'dimensions' as const,
+            dimensions: { ...MEASURED },
+          })),
+        ),
       )
     }
   })

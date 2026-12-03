@@ -2,7 +2,7 @@
 // label decision, not to the viewport, so panning and zooming re-render it
 // only when its decision flips at DENSE_ALL_LABELS_ZOOM.
 import type { NodeProps } from '@xyflow/react'
-import { ReactFlowProvider, useStoreApi } from '@xyflow/react'
+import { ReactFlowProvider, useReactFlowStoreApi } from '@xyflow/react'
 import { act, render } from '@testing-library/react'
 import { Profiler, type ReactNode } from 'react'
 import { describe, expect, it } from 'vitest'
@@ -34,9 +34,9 @@ type SetTransform = (x: number, y: number, zoom: number) => void
 
 /** Hands the test a way to move the real store's viewport. */
 function Viewport({ onReady }: { onReady: (set: SetTransform) => void }): ReactNode {
-  const store = useStoreApi()
+  const { viewportStore } = useReactFlowStoreApi()
   onReady((x, y, zoom) => {
-    store.setState({ transform: [x, y, zoom] })
+    viewportStore.setState({ transform: [x, y, zoom] })
   })
   return null
 }

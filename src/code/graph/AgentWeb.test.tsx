@@ -1,4 +1,4 @@
-import type { NodeChange } from '@xyflow/react'
+import { NodeChangeset } from '@xyflow/react'
 import { act, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { centerCalls, fitView, flowProps, resetFlow, setZoom } from '../../../tests/xyflow-mock'
@@ -132,7 +132,9 @@ describe('AgentWeb surface', () => {
     expect(p.nodesDraggable).not.toBe(false)
     expect(p.panOnDrag).not.toBe(false)
     expect(p.zoomOnPinch).not.toBe(false)
-    expect(p.colorMode).toBe('dark')
+    expect(p.forceColorMode).toBe('dark')
+    // A press starts the pan at once, so onMoveStart sees where it began (the tap slop's origin).
+    expect(p.paneDragThreshold).toBe(0)
     expect(p.fitView).toBe(true)
   })
 
@@ -222,9 +224,9 @@ describe('AgentWeb layout', () => {
     expect(layoutWeb).toHaveBeenCalledTimes(1)
     expect(vi.mocked(layoutWeb).mock.calls[0]?.[0]).toEqual([a])
 
-    const dragged: NodeChange[] = [
+    const dragged = new NodeChangeset([
       { id: nodeKey('a', 2), type: 'position', position: { x: 999, y: -7 }, dragging: true },
-    ]
+    ])
     act(() => flowProps().onNodesChange?.(dragged))
     expect(nodeEl(nodeKey('a', 2))).toHaveAttribute('data-x', '999')
 

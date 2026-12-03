@@ -1,13 +1,12 @@
 import { Button } from '@crawfordyoung/ui'
 import {
-  applyNodeChanges,
   Panel,
   ReactFlow,
   ReactFlowProvider,
   useReactFlow,
   type Edge,
   type Node,
-  type NodeChange,
+  type NodeChangeset,
   type NodeMouseHandler,
   type NodeTypes,
 } from '@xyflow/react'
@@ -173,8 +172,8 @@ function Web({ islands }: { islands: readonly CloudIsland[] }) {
     )
   }
 
-  const onNodesChange = (changes: NodeChange<WebNode>[]) =>
-    setState((s) => ({ ...s, nodes: applyNodeChanges(changes, s.nodes) }))
+  const onNodesChange = (changes: NodeChangeset<WebNode>) =>
+    setState((s) => ({ ...s, nodes: changes.applyTo(s.nodes) }))
 
   const onNodeClick: NodeMouseHandler<WebNode> = (_event, node) => {
     if (node.type === 'cluster') {
@@ -226,7 +225,9 @@ function Web({ islands }: { islands: readonly CloudIsland[] }) {
       zoomOnDoubleClick={false}
       minZoom={MIN_ZOOM}
       maxZoom={MAX_ZOOM}
-      colorMode="dark"
+      forceColorMode="dark"
+      // See AgentWeb's onMoveStart note: the press itself must start the pan.
+      paneDragThreshold={0}
       fitView
       // Stable between layouts, so React Flow's prop sync never swaps out a queued auto-fit.
       fitViewOptions={state.fit}

@@ -1,13 +1,12 @@
 import { Button } from '@crawfordyoung/ui'
 import {
-  applyNodeChanges,
   Panel,
   ReactFlow,
   ReactFlowProvider,
   useReactFlow,
   type Edge,
   type Node,
-  type NodeChange,
+  type NodeChangeset,
   type NodeMouseHandler,
   type NodeProps,
   type NodeTypes,
@@ -36,8 +35,11 @@ export const CLUSTER_PAD_PX = 48
 export const TAP_ZOOM_MARGIN = 1.1
 /** Fit, cluster and tap-zoom animation length, ms. */
 export const VIEW_ANIMATION_MS = 300
-/** Room fitView leaves around what it frames, as a share of the view. */
-export const FIT_PADDING = 0.1
+/**
+ * Room fitView leaves on each side of what it frames, as a share of the view: the frame fills
+ * 1/1.1 of it (React Flow 12's padding 0.1; from 13 a bare number is pixels).
+ */
+export const FIT_PADDING = `${(100 * 0.1) / 2.2}%`
 /** Far enough out to frame a large run. */
 export const MIN_ZOOM = 0.1
 /** The Re-fit button's size in the canvas's top-right corner, screen px. */
@@ -240,13 +242,13 @@ function Web({ islands }: { islands: readonly Island[] }) {
   }, [state.fit, fitView])
 
   // React Flow hands d3-zoom's source event to onMove: the DOM event (pointer, wheel, touch)
-  // for a user gesture, null for fitView / setCenter (@xyflow/system dist/esm/index.mjs:2861-2870,
-  // forwarded at @xyflow/react dist/esm/index.mjs:1325-1329). onMoveStart only records where the
-  // press began: d3-zoom starts a gesture on pointer down before anything moves (d3-zoom
-  // dist/d3-zoom.js:357), so a still tap would count if it disarmed. onMove fires on every pointer
-  // move (:366), so a jittery tap would count too; it disarms once the pointer has travelled
-  // TAP_SLOP_PX from the press, or at once for a wheel or a second finger (no tap reading).
-  // React Flow's paneClickDistance only gates its onPaneClick, never these callbacks.
+  // for a user gesture, null for fitView / setCenter (@xyflow/system src/xypanzoom/
+  // eventhandler.ts, createPanZoomStartHandler / createPanZoomHandler). onMoveStart only records
+  // where the press began: with `paneDragThreshold={0}` the pan starts on pointer down before
+  // anything moves (a larger threshold would start it, and onMoveStart, on the first move past
+  // it), so a still tap would count if it disarmed. onMove fires on every pointer move, so a
+  // jittery tap would count too; it disarms once the pointer has travelled TAP_SLOP_PX from the
+  // press, or at once for a wheel or a second finger (no tap reading).
   const pressStart = useRef<Point | null>(null)
   const onMoveStart = (event: MouseEvent | TouchEvent | null) => {
     pressStart.current = event === null ? null : pointOf(event)
@@ -268,8 +270,8 @@ function Web({ islands }: { islands: readonly Island[] }) {
     )
   }
 
-  const onNodesChange = (changes: NodeChange<WebNode>[]) =>
-    setState((s) => ({ ...s, nodes: applyNodeChanges(changes, s.nodes) }))
+  const onNodesChange = (changes: NodeChangeset<WebNode>) =>
+    setState((s) => ({ ...s, nodes: changes.applyTo(s.nodes) }))
 
   const onNodeClick: NodeMouseHandler<WebNode> = (_event, node) => {
     if (node.type === 'cluster') {
@@ -322,7 +324,8 @@ function Web({ islands }: { islands: readonly Island[] }) {
       zoomOnDoubleClick={false}
       minZoom={MIN_ZOOM}
       maxZoom={MAX_ZOOM}
-      colorMode="dark"
+      forceColorMode="dark"
+      paneDragThreshold={0}
       fitView
       // Stable between layouts, so React Flow's prop sync never swaps out a queued auto-fit.
       fitViewOptions={state.fit}
