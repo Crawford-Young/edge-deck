@@ -120,6 +120,16 @@ pub struct StreamEvent {
     pub at_ms: i64,
 }
 
+/// A subscription Twitch refused (400 or 403), so its feed stays empty.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Refusal {
+    /// The EventSub type, e.g. `channel.follow`.
+    pub subscription: String,
+    /// Twitch's message, or the status when it sent none.
+    pub reason: String,
+}
+
 /// What the webview sees: the `twitch_state` command result and the
 /// `twitch-state` event payload.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -132,6 +142,8 @@ pub struct TwitchState {
     pub events: Vec<StreamEvent>,
     /// Viewers of the live stream; `None` when offline or not signed in.
     pub viewers: Option<u64>,
+    /// Subscriptions the current session was refused, in request order.
+    pub refused: Vec<Refusal>,
 }
 
 impl TwitchState {
@@ -142,6 +154,7 @@ impl TwitchState {
             chat: Vec::new(),
             events: Vec::new(),
             viewers: None,
+            refused: Vec::new(),
         }
     }
 }
@@ -238,6 +251,10 @@ mod tests {
                 at_ms: 6,
             }],
             viewers: Some(12),
+            refused: vec![Refusal {
+                subscription: "channel.follow".into(),
+                reason: "missing scope".into(),
+            }],
         };
         assert_eq!(
             serde_json::to_value(&state).unwrap(),
@@ -246,12 +263,13 @@ mod tests {
                 "chat":[{"id":"c1","user":"viewer_one","color":null,"text":"hello","atMs":5}],
                 "events":[{"id":"e1","kind":"resub","user":"viewer_two",
                     "detail":"Tier 1, 3 months","atMs":6}],
-                "viewers":12
+                "viewers":12,
+                "refused":[{"subscription":"channel.follow","reason":"missing scope"}]
             })
         );
         assert_eq!(
             serde_json::to_value(TwitchState::empty(Auth::SignedOut)).unwrap(),
-            json!({"auth":{"status":"signed-out"},"chat":[],"events":[],"viewers":null})
+            json!({"auth":{"status":"signed-out"},"chat":[],"events":[],"viewers":null,"refused":[]})
         );
         for (kind, text) in [
             (EventKind::Follow, "follow"),

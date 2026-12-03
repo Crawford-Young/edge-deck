@@ -41,6 +41,7 @@ const twitch: TwitchState = {
   chat: [],
   events: [],
   viewers: 42,
+  refused: [],
 }
 
 let obsEvent: (s: ObsState) => void

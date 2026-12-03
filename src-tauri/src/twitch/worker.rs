@@ -1,6 +1,7 @@
 //! The worker thread: sign-in, the EventSub session, the viewer poll, and the
 //! shared state it publishes.
 
+use std::cell::RefCell;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -10,9 +11,9 @@ use super::eventsub::{self, EVENTSUB_URL, Message as EventSub};
 use super::feed;
 use super::helix;
 use super::http::{Http, Request, Response};
-use super::socket::{Connect, Frame};
+use super::socket::{Connect, Frame, Socket};
 use super::store::{TokenStore, Tokens};
-use super::{Auth, TwitchState};
+use super::{Auth, Refusal, TwitchState};
 
 /// Clocks for the worker.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -23,6 +24,9 @@ pub struct Timing {
     pub second: Duration,
     /// Grace past the keepalive timeout before the session counts as dead.
     pub keepalive_slack: Duration,
+    /// How long a welcomed session must hold before its errors stop counting
+    /// toward the backoff; one that ends sooner reconnects after a backoff.
+    pub stable_after: Duration,
     /// How long a new socket may take to send `session_welcome`.
     pub welcome_timeout: Duration,
     /// How often the viewer count is read while signed in.
@@ -41,6 +45,7 @@ impl Default for Timing {
         Self {
             second: Duration::from_secs(1),
             keepalive_slack: Duration::from_secs(2),
+            stable_after: Duration::from_secs(30),
             welcome_timeout: Duration::from_secs(10),
             viewers_every: Duration::from_secs(30),
             validate_every: Duration::from_secs(60 * 60),
@@ -206,6 +211,11 @@ impl Shared {
         }
     }
 
+    /// Whether a stop was asked for; unlike `poll`, takes no command.
+    fn stopped(&self) -> bool {
+        lock(&self.control).stopped
+    }
+
     /// A stop or command already waiting, without blocking.
     fn poll(&self) -> Wake {
         self.wait(Some(Duration::ZERO))
@@ -260,8 +270,19 @@ struct Worker<'a> {
     store: Box<dyn TokenStore>,
     now_ms: Box<dyn Fn() -> i64 + Send>,
     timing: Timing,
-    /// Consecutive errors, for the backoff; reset by a welcomed session.
+    /// Consecutive errors, for the backoff; reset once a session has held for
+    /// `Timing::stable_after`.
     failures: u32,
+    /// Rotated tokens the store refused; used (and saved) before the store's.
+    unsaved: RefCell<Option<Tokens>>,
+}
+
+/// Twitch's `message` for a refused call, else its status.
+fn refusal_reason(response: &Response) -> String {
+    serde_json::from_str::<serde_json::Value>(&response.body)
+        .ok()
+        .and_then(|body| body.get("message")?.as_str().map(String::from))
+        .unwrap_or_else(|| format!("HTTP {}", response.status))
 }
 
 /// Where the saved tokens put us.
@@ -298,6 +319,7 @@ fn work(shared: &Shared, deps: Deps, first: Option<Phase>, sink: &dyn Fn(TwitchS
         now_ms,
         timing,
         failures: 0,
+        unsaved: RefCell::new(None),
     };
     let mut phase = first;
     while let Some(next) = worker.step(phase) {
@@ -327,11 +349,24 @@ impl Worker<'_> {
         (self.http)(request)
     }
 
+    /// Where the tokens put us: rotated ones the store could not take (saved
+    /// now, or kept for the next try), else the saved ones.
     fn saved(&self) -> Phase {
-        saved(self.store.as_ref())
+        let unsaved = self.unsaved.take();
+        match unsaved {
+            Some(tokens) => match self.store.save(&tokens) {
+                Ok(()) => Phase::SignedIn(tokens),
+                Err(message) => {
+                    *self.unsaved.borrow_mut() = Some(tokens);
+                    Phase::Error(message)
+                }
+            },
+            None => saved(self.store.as_ref()),
+        }
     }
 
     fn sign_out(&self) -> Phase {
+        self.unsaved.take();
         match self.store.clear() {
             Ok(()) => Phase::SignedOut,
             Err(message) => Phase::Error(message),
@@ -403,6 +438,7 @@ impl Worker<'_> {
             let poll = auth::poll_request(&self.client_id, &device.device_code);
             match self.call(&poll).and_then(|r| auth::parse_poll(&r)) {
                 Ok(Poll::Granted(tokens)) => {
+                    self.unsaved.take();
                     return Some(match self.store.save(&tokens) {
                         Ok(()) => Phase::SignedIn(tokens),
                         Err(message) => Phase::Error(message),
@@ -418,20 +454,25 @@ impl Worker<'_> {
 
     /// Twitch no longer accepts the tokens: forget them.
     fn revoked(&self) -> Fail {
+        self.unsaved.take();
         match self.store.clear() {
             Ok(()) => Fail::SignedOut,
             Err(message) => Fail::Error(message),
         }
     }
 
-    /// Swap `tokens` for fresh ones and save them (the refresh token rotates).
+    /// Swap `tokens` for fresh ones and save them. The refresh token is one-time,
+    /// so the fresh pair is taken first: a save that fails keeps it in `unsaved`
+    /// for the retry instead of falling back to the spent one in the store.
     fn refresh(&self, tokens: &mut Tokens) -> Result<(), Fail> {
         let request = auth::refresh_request(&self.client_id, &tokens.refresh);
         match self.call(&request).and_then(|r| auth::parse_refresh(&r)) {
             Ok(Refreshed::Tokens(fresh)) => {
-                self.store.save(&fresh).map_err(Fail::Error)?;
                 *tokens = fresh;
-                Ok(())
+                self.store.save(tokens).map_err(|message| {
+                    *self.unsaved.borrow_mut() = Some(tokens.clone());
+                    Fail::Error(message)
+                })
             }
             Ok(Refreshed::Revoked) => Err(self.revoked()),
             Err(message) => Err(Fail::Error(message)),
@@ -478,14 +519,28 @@ impl Worker<'_> {
         Ok(())
     }
 
-    /// Create every subscription on `session_id`. A type Twitch refuses for a
-    /// reason other than the token (a missing scope, a duplicate) is skipped.
+    /// Create every subscription on `session_id`. One Twitch refuses with a 400
+    /// or 403 (a missing scope, a bad condition) is named in `refused` so the
+    /// webview can say why its feed is empty; a duplicate (409) is fine. A stop
+    /// ends the loop between calls, so app exit waits for one call at most.
     fn subscribe(&self, tokens: &mut Tokens, session_id: &str, user_id: &str) -> Result<(), Fail> {
+        let mut refused = Vec::new();
         for sub in eventsub::subscriptions(user_id) {
-            self.authed(tokens, |access| {
+            if self.shared.stopped() {
+                break;
+            }
+            let response = self.authed(tokens, |access| {
                 helix::subscribe_request(&self.client_id, access, session_id, &sub)
             })?;
+            if matches!(response.status, 400 | 403) {
+                refused.push(Refusal {
+                    subscription: sub.kind.to_string(),
+                    reason: refusal_reason(&response),
+                });
+            }
         }
+        self.shared
+            .update(|state| state.refused = refused, self.sink);
         Ok(())
     }
 
@@ -501,23 +556,26 @@ impl Worker<'_> {
         });
         let mut next_viewers = Instant::now();
         let mut next_validate = Instant::now() + self.timing.validate_every;
-        let mut url = EVENTSUB_URL.to_string();
-        // A session moved by `session_reconnect` keeps its subscriptions.
-        let mut fresh = true;
-        'session: loop {
-            let mut socket = match (self.connect)(&url) {
+        loop {
+            let mut socket = match (self.connect)(EVENTSUB_URL) {
                 Ok(socket) => socket,
                 Err(message) => return Some(Phase::Error(message)),
             };
-            let mut welcomed = false;
+            let mut welcomed_at: Option<Instant> = None;
             let mut window = self.timing.welcome_timeout;
             let mut deadline = Instant::now() + window;
+            // The socket a `session_reconnect` named, and when its welcome is due.
+            // The old socket keeps delivering until it welcomes; the moved
+            // session keeps its subscriptions.
+            let mut moving: Option<(Box<dyn Socket>, Instant)> = None;
             loop {
                 match self.shared.poll() {
                     Wake::Stop => return None,
                     Wake::Command(Command::SignOut) => return Some(self.sign_out()),
                     Wake::Command(Command::SignIn) | Wake::Timeout => {}
                 }
+                // Calls on this thread hold up the reads, so the time they take
+                // does not count against the keepalive or a welcome.
                 let now = Instant::now();
                 if now >= next_viewers {
                     next_viewers = now + self.timing.viewers_every;
@@ -531,8 +589,38 @@ impl Worker<'_> {
                         return Some(Phase::SignedOut);
                     }
                 }
+                let spent = now.elapsed();
+                deadline += spent;
+                if let Some((_, due)) = &mut moving {
+                    *due += spent;
+                }
+                if welcomed_at.is_some_and(|at| at.elapsed() >= self.timing.stable_after) {
+                    self.failures = 0;
+                }
+                if let Some((mut next, due)) = moving.take() {
+                    match next.read() {
+                        Frame::Text(text) => match eventsub::parse(&text, (self.now_ms)()) {
+                            EventSub::Welcome { keepalive_secs, .. } => {
+                                // Switch; dropping the old socket closes it.
+                                socket = next;
+                                window = self.secs(keepalive_secs) + self.timing.keepalive_slack;
+                                deadline = Instant::now() + window;
+                                continue;
+                            }
+                            // Twitch sends nothing else before the welcome.
+                            _ => moving = Some((next, due)),
+                        },
+                        Frame::Closed => {
+                            return Some(Phase::Error("EventSub closed before its welcome".into()));
+                        }
+                        Frame::Idle if Instant::now() >= due => {
+                            return Some(Phase::Error("EventSub sent no welcome".into()));
+                        }
+                        Frame::Idle => moving = Some((next, due)),
+                    }
+                }
                 if Instant::now() >= deadline {
-                    if welcomed {
+                    if welcomed_at.is_some() {
                         // Keepalive lapsed: the session is dead.
                         break;
                     }
@@ -540,13 +628,13 @@ impl Worker<'_> {
                 }
                 let text = match socket.read() {
                     Frame::Idle => continue,
-                    Frame::Closed if welcomed => break,
+                    Frame::Closed if welcomed_at.is_some() => break,
                     Frame::Closed => {
                         return Some(Phase::Error("EventSub closed before its welcome".into()));
                     }
                     Frame::Text(text) => text,
                 };
-                if welcomed {
+                if welcomed_at.is_some() {
                     deadline = Instant::now() + window;
                 }
                 match eventsub::parse(&text, (self.now_ms)()) {
@@ -554,14 +642,10 @@ impl Worker<'_> {
                         session_id,
                         keepalive_secs,
                     } => {
-                        welcomed = true;
-                        self.failures = 0;
+                        welcomed_at = Some(Instant::now());
                         window = self.secs(keepalive_secs) + self.timing.keepalive_slack;
                         deadline = Instant::now() + window;
-                        if fresh
-                            && let Err(fail) =
-                                self.subscribe(&mut tokens, &session_id, &user.user_id)
-                        {
+                        if let Err(fail) = self.subscribe(&mut tokens, &session_id, &user.user_id) {
                             return Some(fail.into());
                         }
                     }
@@ -573,11 +657,12 @@ impl Worker<'_> {
                             self.sink,
                         );
                     }
-                    EventSub::Reconnect { url: moved } => {
-                        url = moved;
-                        fresh = false;
-                        continue 'session;
-                    }
+                    EventSub::Reconnect { url } => match (self.connect)(&url) {
+                        Ok(next) => {
+                            moving = Some((next, Instant::now() + self.timing.welcome_timeout));
+                        }
+                        Err(message) => return Some(Phase::Error(message)),
+                    },
                     EventSub::Revocation { status } if status == "authorization_revoked" => {
                         if let Err(fail) = self.refresh(&mut tokens) {
                             return Some(fail.into());
@@ -587,8 +672,19 @@ impl Worker<'_> {
                     EventSub::Revocation { .. } | EventSub::Keepalive | EventSub::Ignored => {}
                 }
             }
-            url = EVENTSUB_URL.to_string();
-            fresh = true;
+            // The session ended. One that held reconnects at once; one that
+            // ended sooner (a server that welcomes, then closes) backs off.
+            if welcomed_at.is_some_and(|at| at.elapsed() >= self.timing.stable_after) {
+                self.failures = 0;
+            } else {
+                let delay = backoff(&self.timing, self.failures);
+                self.failures = self.failures.saturating_add(1);
+                match self.shared.wait(Some(delay)) {
+                    Wake::Stop => return None,
+                    Wake::Command(Command::SignOut) => return Some(self.sign_out()),
+                    Wake::Command(Command::SignIn) | Wake::Timeout => {}
+                }
+            }
         }
     }
 }
@@ -596,7 +692,7 @@ impl Worker<'_> {
 #[cfg(test)]
 mod tests {
     use super::super::auth::{DEVICE_GRANT, DEVICE_URL, VALIDATE_URL};
-    use super::super::fake::{Conn, FakeEventSub, FakeHttp, MemoryStore};
+    use super::super::fake::{Conn, FakeEventSub, FakeHttp, MemoryStore, route_of};
     use super::super::helix::{STREAMS_URL, SUBSCRIPTIONS_URL};
     use super::super::http::Body;
     use super::super::{ChatMessage, EventKind, StreamEvent};
@@ -615,6 +711,7 @@ mod tests {
         Timing {
             second: Duration::from_millis(10),
             keepalive_slack: Duration::from_millis(20),
+            stable_after: Duration::ZERO,
             welcome_timeout: Duration::from_millis(500),
             viewers_every: Duration::from_secs(3600),
             validate_every: Duration::from_secs(3600),
@@ -694,12 +791,23 @@ mod tests {
             http: FakeHttp,
             timing: Timing,
         ) -> Self {
+            Self::wrapped(client_id, store, http, |h| h, timing)
+        }
+
+        /// `with`, the fake's transport passed through `wrap` (to slow it).
+        fn wrapped(
+            client_id: Option<&str>,
+            store: MemoryStore,
+            http: FakeHttp,
+            wrap: impl FnOnce(Http) -> Http,
+            timing: Timing,
+        ) -> Self {
             let (es, connect) = FakeEventSub::new(POLL);
             let (tx, rx) = mpsc::channel();
             let twitch = Twitch::spawn(
                 Deps {
                     client_id: client_id.map(String::from),
-                    http: http.transport(),
+                    http: wrap(http.transport()),
                     connect,
                     store: Box::new(store.clone()),
                     now_ms: Box::new(|| NOW_MS),
@@ -720,16 +828,40 @@ mod tests {
 
         /// Scripted for a signed-in user, then started with saved tokens.
         fn signed_in(timing: Timing) -> Self {
+            Self::slowed(None, timing)
+        }
+
+        /// `signed_in`, each request on `slow`'s route taking its duration.
+        fn slowed(slow: Option<(&'static str, Duration)>, timing: Timing) -> Self {
             let http = FakeHttp::new();
             http.reply(VALIDATE_URL, 200, USER);
             http.reply(STREAMS_URL, 200, OFFLINE);
             http.reply(SUBSCRIPTIONS_URL, 202, "{}");
-            Self::with(
+            Self::wrapped(
                 Some("synthetic-client"),
                 MemoryStore::with(Some(tokens(1))),
                 http,
+                |inner| {
+                    Box::new(move |request| {
+                        if let Some((route, delay)) = slow
+                            && route_of(request) == route
+                        {
+                            thread::sleep(delay);
+                        }
+                        inner(request)
+                    })
+                },
                 timing,
             )
+        }
+
+        /// Wait until the worker drops its end of `conn`.
+        fn until_closed(&self, conn: &Conn) {
+            let deadline = Instant::now() + WAIT;
+            while conn.is_open() {
+                assert!(Instant::now() < deadline, "{} never closed", conn.url);
+                thread::sleep(POLL);
+            }
         }
 
         /// Drain states until one matches, failing after five seconds.
@@ -791,6 +923,7 @@ mod tests {
         assert_eq!(timing.viewers_every, Duration::from_secs(30));
         assert_eq!(timing.second, Duration::from_secs(1));
         assert_eq!(timing.validate_every, Duration::from_secs(3600));
+        assert_eq!(timing.stable_after, Duration::from_secs(30));
     }
 
     #[test]
@@ -1069,6 +1202,73 @@ mod tests {
     }
 
     #[test]
+    fn rotated_tokens_the_store_cannot_save_are_kept_and_saved_on_the_retry() {
+        let http = FakeHttp::new();
+        http.reply(VALIDATE_URL, 401, "");
+        http.reply(VALIDATE_URL, 200, USER);
+        http.reply(REFRESH, 200, &token_body(2));
+        http.reply(STREAMS_URL, 200, OFFLINE);
+        http.reply(SUBSCRIPTIONS_URL, 202, "{}");
+        let store = MemoryStore::with(Some(tokens(1)));
+        store.fail_saves(Some("synthetic store full"));
+        let rig = Rig::with(Some("synthetic-client"), store, http, fast());
+        rig.until_auth(&Auth::Error {
+            message: "synthetic store full".into(),
+        });
+        rig.store.fail_saves(None);
+        rig.until_auth(&signed_in());
+        // The spent refresh token is never sent again: the fresh pair is used and saved.
+        assert_eq!(rig.http.count(REFRESH), 1);
+        assert_eq!(rig.store.tokens(), Some(tokens(2)));
+        let validate = rig.http.requests(VALIDATE_URL).pop().unwrap();
+        assert_eq!(
+            validate.header_value("Authorization"),
+            Some("OAuth synthetic-access-2")
+        );
+    }
+
+    #[test]
+    fn stop_is_not_held_up_by_the_remaining_subscription_calls() {
+        let rig = Rig::slowed(
+            Some((SUBSCRIPTIONS_URL, Duration::from_millis(100))),
+            fast(),
+        );
+        let _conn = rig.welcome("synthetic-session");
+        rig.until_requests(SUBSCRIPTIONS_URL, 1);
+        let asked = Instant::now();
+        rig.twitch.stop();
+        assert!(
+            asked.elapsed() < Duration::from_millis(350),
+            "{:?}",
+            asked.elapsed()
+        );
+        assert!(rig.http.count(SUBSCRIPTIONS_URL) <= 3);
+    }
+
+    #[test]
+    fn slow_viewer_polls_do_not_lapse_the_keepalive() {
+        // Each poll takes longer than the 120 ms keepalive window.
+        let rig = Rig::slowed(
+            Some((STREAMS_URL, Duration::from_millis(200))),
+            Timing {
+                viewers_every: Duration::from_millis(50),
+                ..fast()
+            },
+        );
+        let conn = rig.welcome("synthetic-session");
+        rig.until_requests(SUBSCRIPTIONS_URL, 7);
+        let polls = rig.http.count(STREAMS_URL);
+        let until = Instant::now() + Duration::from_millis(700);
+        while Instant::now() < until {
+            conn.send(keepalive());
+            thread::sleep(Duration::from_millis(40));
+        }
+        assert!(rig.http.count(STREAMS_URL) >= polls + 2);
+        assert_eq!(rig.es.attempts(), 1);
+        rig.es.assert_none(Duration::ZERO);
+    }
+
+    #[test]
     fn a_revoked_refresh_token_signs_out_and_sign_in_recovers_without_a_restart() {
         let http = FakeHttp::new();
         http.reply(VALIDATE_URL, 401, "");
@@ -1243,14 +1443,47 @@ mod tests {
     }
 
     #[test]
-    fn a_closed_session_reconnects_at_once() {
-        let rig = Rig::signed_in(fast());
+    fn a_session_that_held_reconnects_at_once_when_closed() {
+        // Held: `stable_after` is zero in `fast`. A one-second backoff would show.
+        let rig = Rig::signed_in(Timing {
+            backoff_base: Duration::from_secs(1),
+            backoff_max: Duration::from_secs(1),
+            ..fast()
+        });
         let conn = rig.welcome("synthetic-session");
         rig.until_requests(SUBSCRIPTIONS_URL, 7);
+        let closed = Instant::now();
         drop(conn);
         let again = rig.welcome("synthetic-session-2");
+        assert!(
+            closed.elapsed() < Duration::from_millis(500),
+            "{:?}",
+            closed.elapsed()
+        );
         assert_eq!(again.url, EVENTSUB_URL);
         rig.until_requests(SUBSCRIPTIONS_URL, 14);
+    }
+
+    #[test]
+    fn a_session_closed_soon_after_its_welcome_backs_off() {
+        let rig = Rig::signed_in(Timing {
+            stable_after: Duration::from_secs(3600),
+            backoff_base: Duration::from_millis(150),
+            backoff_max: Duration::from_millis(300),
+            ..fast()
+        });
+        let mut gaps = Vec::new();
+        let mut conn = rig.welcome("synthetic-session-0");
+        for n in 1..=2 {
+            rig.until_requests(SUBSCRIPTIONS_URL, 7 * n);
+            let closed = Instant::now();
+            drop(conn);
+            conn = rig.welcome(&format!("synthetic-session-{n}"));
+            gaps.push(closed.elapsed());
+        }
+        assert!(gaps[0] >= Duration::from_millis(140), "{gaps:?}");
+        assert!(gaps[1] >= Duration::from_millis(290), "{gaps:?}");
+        assert_eq!(rig.twitch.current().auth, signed_in());
     }
 
     #[test]
@@ -1274,6 +1507,86 @@ mod tests {
         ));
         rig.until("the follow", |s| s.events.len() == 1);
         assert_eq!(rig.http.count(SUBSCRIPTIONS_URL), 7);
+    }
+
+    fn reconnect_to(url: &str) -> String {
+        json!({"metadata":{"message_type":"session_reconnect"},
+            "payload":{"session":{"id":"synthetic-session","status":"reconnecting",
+                "reconnect_url":url}}})
+        .to_string()
+    }
+
+    /// `fast`, with keepalives that never lapse while a test takes its time.
+    fn patient() -> Timing {
+        Timing {
+            keepalive_slack: Duration::from_secs(5),
+            ..fast()
+        }
+    }
+
+    #[test]
+    fn session_reconnect_keeps_the_old_socket_until_the_new_one_welcomes() {
+        let rig = Rig::signed_in(patient());
+        let old = rig.welcome("synthetic-session");
+        rig.until_requests(SUBSCRIPTIONS_URL, 7);
+        old.send(reconnect_to("wss://example.test/ws?moved=1"));
+        let moved = rig.es.accept();
+        assert_eq!(moved.url, "wss://example.test/ws?moved=1");
+
+        // Until the new socket welcomes, the old one still delivers.
+        old.send(notification(
+            "m1",
+            "channel.follow",
+            json!({"user_name":"Viewer_One"}),
+        ));
+        rig.until("the follow on the old socket", |s| s.events.len() == 1);
+        assert!(old.is_open());
+
+        moved.send(welcome("synthetic-session"));
+        rig.until_closed(&old);
+        moved.send(notification(
+            "m2",
+            "channel.follow",
+            json!({"user_name":"Viewer_Two"}),
+        ));
+        rig.until("the follow on the new socket", |s| s.events.len() == 2);
+        assert_eq!(rig.http.count(SUBSCRIPTIONS_URL), 7);
+        assert_eq!(rig.es.attempts(), 2);
+    }
+
+    #[test]
+    fn a_moved_session_that_never_welcomes_is_an_error() {
+        let rig = Rig::signed_in(Timing {
+            welcome_timeout: Duration::from_millis(100),
+            ..patient()
+        });
+        let old = rig.welcome("synthetic-session");
+        rig.until_requests(SUBSCRIPTIONS_URL, 7);
+        old.send(reconnect_to("wss://example.test/ws?moved=1"));
+        let _moved = rig.es.accept();
+        rig.until_auth(&Auth::Error {
+            message: "EventSub sent no welcome".into(),
+        });
+    }
+
+    #[test]
+    fn a_moved_session_that_closes_or_is_refused_is_an_error() {
+        let rig = Rig::signed_in(patient());
+        let old = rig.welcome("synthetic-session");
+        rig.until_requests(SUBSCRIPTIONS_URL, 7);
+        old.send(reconnect_to("wss://example.test/ws?moved=1"));
+        drop(rig.es.accept());
+        rig.until_auth(&Auth::Error {
+            message: "EventSub closed before its welcome".into(),
+        });
+
+        let again = rig.welcome("synthetic-session-2");
+        rig.until_auth(&signed_in());
+        rig.es.refuse(Some("synthetic refused"));
+        again.send(reconnect_to("wss://example.test/ws?moved=2"));
+        rig.until_auth(&Auth::Error {
+            message: "synthetic refused".into(),
+        });
     }
 
     #[test]
@@ -1338,19 +1651,47 @@ mod tests {
     }
 
     #[test]
-    fn a_subscription_twitch_refuses_for_another_reason_is_skipped() {
+    fn subscriptions_twitch_refuses_are_named_in_the_state_and_the_rest_still_run() {
         let rig = Rig::signed_in(fast());
+        // In request order: chat, follow, subscribe, gift, resub, raid, cheer.
+        rig.http.set(SUBSCRIPTIONS_URL, 202, "{}");
+        rig.http.reply(
+            SUBSCRIPTIONS_URL,
+            403,
+            r#"{"error":"Forbidden","message":"subscription missing proper authorization"}"#,
+        );
         rig.http
-            .set(SUBSCRIPTIONS_URL, 403, r#"{"message":"missing scope"}"#);
+            .reply(SUBSCRIPTIONS_URL, 409, r#"{"message":"already exists"}"#);
+        rig.http.reply(SUBSCRIPTIONS_URL, 400, "");
+        rig.http.reply(SUBSCRIPTIONS_URL, 202, "{}");
         let conn = rig.welcome("synthetic-session");
+        let state = rig.until("refusals", |s| !s.refused.is_empty());
+        assert_eq!(
+            state.refused,
+            [
+                Refusal {
+                    subscription: "channel.follow".into(),
+                    reason: "subscription missing proper authorization".into(),
+                },
+                Refusal {
+                    subscription: "channel.subscription.gift".into(),
+                    reason: "HTTP 400".into(),
+                },
+            ]
+        );
         rig.until_requests(SUBSCRIPTIONS_URL, 7);
+        assert_eq!(rig.http.count(REFRESH), 0);
         conn.send(notification(
             "m1",
-            "channel.follow",
-            json!({"user_name":"Viewer_One"}),
+            "channel.raid",
+            json!({"from_broadcaster_user_name":"Other_Channel","viewers":3}),
         ));
-        rig.until("the follow", |s| s.events.len() == 1);
-        assert_eq!(rig.http.count(REFRESH), 0);
+        rig.until("the raid", |s| s.events.len() == 1);
+
+        // A fresh session's subscriptions replace the list.
+        drop(conn);
+        rig.welcome("synthetic-session-2");
+        rig.until("no refusals", |s| s.refused.is_empty());
     }
 
     #[test]

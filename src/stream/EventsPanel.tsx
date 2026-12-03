@@ -2,6 +2,7 @@ import { Button } from '@crawfordyoung/ui'
 import { twitchSignOut, type TwitchState } from '../api'
 import { Panel } from '../code/Panel'
 import { EventList } from './EventList'
+import { CHAT_SUBSCRIPTION, Refusals } from './Refusals'
 import { TwitchSignIn } from './TwitchSignIn'
 
 /**
@@ -27,6 +28,7 @@ export function EventsPanel({ twitch }: { twitch: TwitchState }) {
               Sign out
             </Button>
           </div>
+          <Refusals refused={twitch.refused.filter((r) => r.subscription !== CHAT_SUBSCRIPTION)} />
           <EventList events={twitch.events} />
         </div>
       ) : (

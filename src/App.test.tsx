@@ -77,6 +77,7 @@ beforeEach(() => {
     chat: [],
     events: [],
     viewers: null,
+    refused: [],
   })
   vi.mocked(api.focusTerminal).mockReset()
   vi.mocked(api.focusTerminal).mockResolvedValue(undefined)

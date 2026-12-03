@@ -71,6 +71,7 @@ export const TWITCH_CHECKING: TwitchState = {
   chat: [],
   events: [],
   viewers: null,
+  refused: [],
 }
 
 /** The backend's OBS state, kept current by `obs-state` events. */

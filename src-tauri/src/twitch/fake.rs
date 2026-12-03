@@ -2,7 +2,7 @@
 
 use std::collections::VecDeque;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 use super::http::{Http, Request, Response};
@@ -120,17 +120,25 @@ impl FakeHttp {
 pub struct Conn {
     pub url: String,
     tx: Sender<String>,
+    /// Dies with the worker's end of the socket.
+    alive: Weak<()>,
 }
 
 impl Conn {
     pub fn send(&self, text: impl Into<String>) {
         let _ = self.tx.send(text.into());
     }
+
+    /// Whether the worker still holds its end.
+    pub fn is_open(&self) -> bool {
+        self.alive.strong_count() > 0
+    }
 }
 
 struct FakeSocket {
     rx: Receiver<String>,
     poll: Duration,
+    _alive: Arc<()>,
 }
 
 impl Socket for FakeSocket {
@@ -163,11 +171,17 @@ impl FakeEventSub {
                 return Err(message);
             }
             let (server, rx) = mpsc::channel();
+            let alive = Arc::new(());
             let _ = tx.lock().unwrap().send(Conn {
                 url: url.to_string(),
                 tx: server,
+                alive: Arc::downgrade(&alive),
             });
-            Ok(Box::new(FakeSocket { rx, poll }) as Box<dyn Socket>)
+            Ok(Box::new(FakeSocket {
+                rx,
+                poll,
+                _alive: alive,
+            }) as Box<dyn Socket>)
         });
         (
             Self {
@@ -205,6 +219,7 @@ impl FakeEventSub {
 struct StoreInner {
     tokens: Option<Tokens>,
     fail: Option<String>,
+    fail_saves: Option<String>,
     calls: usize,
 }
 
@@ -230,6 +245,11 @@ impl MemoryStore {
         self.inner.lock().unwrap().fail = message.map(String::from);
     }
 
+    /// Fail only `save` with `message` (or stop failing with `None`).
+    pub fn fail_saves(&self, message: Option<&str>) {
+        self.inner.lock().unwrap().fail_saves = message.map(String::from);
+    }
+
     pub fn calls(&self) -> usize {
         self.inner.lock().unwrap().calls
     }
@@ -250,6 +270,9 @@ impl TokenStore for MemoryStore {
     }
 
     fn save(&self, tokens: &Tokens) -> Result<(), String> {
+        if let Some(message) = self.inner.lock().unwrap().fail_saves.clone() {
+            return Err(message);
+        }
         self.call(|stored| *stored = Some(tokens.clone()))
     }
 
