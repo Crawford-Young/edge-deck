@@ -1,0 +1,229 @@
+import { badgeVariants } from '@crawfordyoung/ui'
+import { act, fireEvent, render, screen, within } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { ObsConnection, ObsState } from '../api'
+import * as api from '../api'
+import { END_CONFIRM_MS, ObsPanel } from './ObsPanel'
+
+vi.mock('../api', () => ({
+  obsSetScene: vi.fn(),
+  obsSetMute: vi.fn(),
+  obsStream: vi.fn(),
+  obsRecord: vi.fn(),
+}))
+
+const idle = (connection: ObsConnection): ObsState => ({
+  connection,
+  streaming: false,
+  recording: false,
+  scenes: [],
+  programScene: null,
+  mic: null,
+  desktop: null,
+  health: null,
+})
+
+const live = (extra: Partial<ObsState> = {}): ObsState => ({
+  ...idle('connected'),
+  scenes: ['Scene Alpha', 'Scene Beta', 'Scene Gamma'],
+  programScene: 'Scene Beta',
+  mic: { name: 'Mic Placeholder', muted: false },
+  desktop: { name: 'Desktop Placeholder', muted: false },
+  ...extra,
+})
+
+const show = (obs: ObsState) => {
+  const r = render(<ObsPanel obs={obs} />)
+  return { ...r, region: screen.getByRole('region', { name: 'OBS' }) }
+}
+
+// 96px = Tailwind h-24 / min-h-24 (happy-dom has no layout; real size is live QA).
+const TOUCH = /\b(min-)?h-24\b/
+
+// The library's Badge carries tone only in its variant classes.
+const warningTokens = badgeVariants({ variant: 'warning' })
+  .split(' ')
+  .filter((t) => t.includes('warning') && !t.startsWith('hover:'))
+
+beforeEach(() => {
+  vi.resetAllMocks()
+  vi.mocked(api.obsSetScene).mockResolvedValue(undefined)
+  vi.mocked(api.obsSetMute).mockResolvedValue(undefined)
+  vi.mocked(api.obsStream).mockResolvedValue(undefined)
+  vi.mocked(api.obsRecord).mockResolvedValue(undefined)
+})
+
+afterEach(() => {
+  vi.useRealTimers()
+})
+
+describe('ObsPanel', () => {
+  it('is the OBS region with its heading', () => {
+    const { region } = show(live())
+    expect(within(region).getByRole('heading', { name: 'OBS' })).toBeInTheDocument()
+  })
+
+  it.each<[ObsConnection, RegExp]>([
+    ['off', /OBS isn't running/],
+    ['auth-failed', /OBS refused the password/],
+    ['connecting', /Connecting to OBS/],
+  ])('when %s it says so and offers no controls', (connection, text) => {
+    const { region } = show(idle(connection))
+    expect(within(region).getByText(text)).toBeInTheDocument()
+    expect(within(region).queryAllByRole('button')).toEqual([])
+  })
+
+  it('names how each not-connected state recovers', () => {
+    const off = show(idle('off'))
+    expect(screen.getByText(/connects on its own/i)).toBeInTheDocument()
+    off.unmount()
+    show(idle('auth-failed'))
+    expect(screen.getByText(/WebSocket Server Settings/)).toBeInTheDocument()
+  })
+
+  describe('scenes', () => {
+    it('has one touch-sized button per scene, in the order given', () => {
+      show(live())
+      const group = screen.getByRole('group', { name: 'Scenes' })
+      const buttons = within(group).getAllByRole('button')
+      expect(buttons.map((b) => b.textContent)).toEqual([
+        'Scene Alpha',
+        'Scene Beta',
+        'Scene Gamma',
+      ])
+      for (const b of buttons) expect(b.className).toMatch(TOUCH)
+    })
+
+    it('marks only the program scene as pressed', () => {
+      show(live())
+      expect(screen.getByRole('button', { name: 'Scene Beta' })).toHaveAttribute(
+        'aria-pressed',
+        'true',
+      )
+      expect(screen.getByRole('button', { name: 'Scene Alpha' })).toHaveAttribute(
+        'aria-pressed',
+        'false',
+      )
+      expect(screen.getByRole('button', { name: 'Scene Gamma' })).toHaveAttribute(
+        'aria-pressed',
+        'false',
+      )
+    })
+
+    it('switches scene on a tap', () => {
+      show(live())
+      fireEvent.click(screen.getByRole('button', { name: 'Scene Gamma' }))
+      expect(api.obsSetScene).toHaveBeenCalledWith('Scene Gamma')
+    })
+  })
+
+  describe('audio', () => {
+    it('shows a live mic and desktop as pressed toggles, without a warning', () => {
+      const { region } = show(live())
+      const mic = screen.getByRole('button', { name: /^Mic/ })
+      const desktop = screen.getByRole('button', { name: /^Desktop/ })
+      expect(mic).toHaveAttribute('aria-pressed', 'true')
+      expect(desktop).toHaveAttribute('aria-pressed', 'true')
+      expect(mic.className).toMatch(TOUCH)
+      expect(desktop.className).toMatch(TOUCH)
+      expect(within(region).queryByText('Muted')).toBeNull()
+    })
+
+    it('reads a muted source as a warning: Muted text in the warning tone', () => {
+      show(live({ mic: { name: 'Mic Placeholder', muted: true } }))
+      const mic = screen.getByRole('button', { name: /^Mic/ })
+      expect(mic).toHaveAttribute('aria-pressed', 'false')
+      expect(mic).toHaveAccessibleName('Mic Muted')
+      const muted = within(mic).getByText('Muted')
+      for (const t of warningTokens) expect(muted.className).toContain(t)
+      expect(screen.getByRole('button', { name: /^Desktop/ })).not.toHaveTextContent('Muted')
+    })
+
+    it('mutes a live source and unmutes a muted one by its OBS name', () => {
+      show(live({ desktop: { name: 'Desktop Placeholder', muted: true } }))
+      fireEvent.click(screen.getByRole('button', { name: /^Mic/ }))
+      fireEvent.click(screen.getByRole('button', { name: /^Desktop/ }))
+      expect(vi.mocked(api.obsSetMute).mock.calls).toEqual([
+        ['Mic Placeholder', true],
+        ['Desktop Placeholder', false],
+      ])
+    })
+
+    it('leaves out a source OBS does not have', () => {
+      show(live({ mic: null }))
+      expect(screen.queryByRole('button', { name: /^Mic/ })).toBeNull()
+      expect(screen.getByRole('button', { name: /^Desktop/ })).toBeInTheDocument()
+    })
+  })
+
+  describe('stream and recording', () => {
+    it('starts the stream and the recording', () => {
+      show(live())
+      const start = screen.getByRole('button', { name: 'Start stream' })
+      expect(start.className).toMatch(TOUCH)
+      fireEvent.click(start)
+      fireEvent.click(screen.getByRole('button', { name: 'Start recording' }))
+      expect(api.obsStream).toHaveBeenCalledWith(true)
+      expect(api.obsRecord).toHaveBeenCalledWith(true)
+    })
+
+    it('stops the recording with one tap', () => {
+      show(live({ recording: true }))
+      fireEvent.click(screen.getByRole('button', { name: 'Stop recording' }))
+      expect(api.obsRecord).toHaveBeenCalledWith(false)
+    })
+
+    it('ends the stream only on a second tap', () => {
+      show(live({ streaming: true }))
+      fireEvent.click(screen.getByRole('button', { name: 'End stream' }))
+      expect(api.obsStream).not.toHaveBeenCalled()
+      const confirm = screen.getByRole('button', { name: 'Tap again to end' })
+      expect(confirm.className).toMatch(TOUCH)
+      fireEvent.click(confirm)
+      expect(api.obsStream).toHaveBeenCalledWith(false)
+      expect(api.obsStream).toHaveBeenCalledTimes(1)
+    })
+
+    it('reverts the armed End stream after the confirm window', () => {
+      vi.useFakeTimers()
+      show(live({ streaming: true }))
+      fireEvent.click(screen.getByRole('button', { name: 'End stream' }))
+      act(() => vi.advanceTimersByTime(END_CONFIRM_MS - 1))
+      expect(screen.getByRole('button', { name: 'Tap again to end' })).toBeInTheDocument()
+      act(() => vi.advanceTimersByTime(1))
+      fireEvent.click(screen.getByRole('button', { name: 'End stream' }))
+      expect(api.obsStream).not.toHaveBeenCalled()
+    })
+
+    it('gives a few seconds to confirm', () => {
+      expect(END_CONFIRM_MS).toBeGreaterThanOrEqual(2000)
+      expect(END_CONFIRM_MS).toBeLessThanOrEqual(6000)
+    })
+
+    it('forgets an armed End stream once the stream ends elsewhere', () => {
+      const { rerender } = show(live({ streaming: true }))
+      fireEvent.click(screen.getByRole('button', { name: 'End stream' }))
+      rerender(<ObsPanel obs={live()} />)
+      rerender(<ObsPanel obs={live({ streaming: true })} />)
+      expect(screen.getByRole('button', { name: 'End stream' })).toBeInTheDocument()
+    })
+
+    it('marks the panel live and recording in its header', () => {
+      const { region, rerender } = show(live())
+      expect(within(region).queryByText('Live')).toBeNull()
+      expect(within(region).queryByText('Recording')).toBeNull()
+      rerender(<ObsPanel obs={live({ streaming: true, recording: true })} />)
+      expect(within(region).getByText('Live')).toBeInTheDocument()
+      expect(within(region).getByText('Recording')).toBeInTheDocument()
+    })
+  })
+
+  it("shows a refused command's message as an alert and clears it on the next tap", async () => {
+    vi.mocked(api.obsSetScene).mockRejectedValueOnce('OBS is not connected')
+    show(live())
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Scene Alpha' })))
+    expect(screen.getByRole('alert')).toHaveTextContent('OBS is not connected')
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Scene Gamma' })))
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+})

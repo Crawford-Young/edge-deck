@@ -1,0 +1,105 @@
+import { badgeVariants } from '@crawfordyoung/ui'
+import { render, screen, within } from '@testing-library/react'
+import { describe, expect, it } from 'vitest'
+import type { ObsConnection, ObsHealth, ObsState } from '../api'
+import { HealthPanel } from './HealthPanel'
+
+const health = (extra: Partial<ObsHealth> = {}): ObsHealth => ({
+  cpuPct: 4.5,
+  renderMs: 1.5,
+  renderSkippedPct: 0,
+  droppedPct: 0.2,
+  droppedWarnPct: 1,
+  bitrateKbps: 6000,
+  uptimeMs: 3_723_000,
+  ...extra,
+})
+
+const obs = (extra: Partial<ObsState> = {}): ObsState => ({
+  connection: 'connected',
+  streaming: true,
+  recording: false,
+  scenes: [],
+  programScene: null,
+  mic: null,
+  desktop: null,
+  health: health(),
+  ...extra,
+})
+
+const show = (state: ObsState, viewers: number | null = 1234) => {
+  render(<HealthPanel obs={state} viewers={viewers} />)
+  return screen.getByRole('region', { name: 'Health' })
+}
+
+/** The value shown for the stat labelled `label`. */
+const stat = (region: HTMLElement, label: string) => {
+  const term = within(region).getByText(label, { selector: 'dt' })
+  return term.closest('dl') as HTMLElement
+}
+
+const warningTokens = badgeVariants({ variant: 'warning' })
+  .split(' ')
+  .filter((t) => t.includes('warning') && !t.startsWith('hover:'))
+
+describe('HealthPanel', () => {
+  it('is the Health region with its heading', () => {
+    const region = show(obs())
+    expect(within(region).getByRole('heading', { name: 'Health' })).toBeInTheDocument()
+  })
+
+  it.each<ObsConnection>(['off', 'auth-failed', 'connecting'])(
+    'is empty while OBS is %s',
+    (connection) => {
+      const region = show(obs({ connection, health: null }))
+      expect(within(region).getByText('No stats until OBS connects')).toBeInTheDocument()
+      expect(region.querySelector('dl')).toBeNull()
+    },
+  )
+
+  it('waits for the first sample of a connection', () => {
+    const region = show(obs({ health: null }))
+    expect(within(region).getByText('Waiting for the first OBS sample…')).toBeInTheDocument()
+    expect(region.querySelector('dl')).toBeNull()
+  })
+
+  it('shows uptime, viewers, bitrate, dropped frames, CPU and render time while live', () => {
+    const region = show(obs())
+    expect(stat(region, 'Uptime')).toHaveTextContent('1:02:03')
+    expect(stat(region, 'Viewers')).toHaveTextContent('1,234')
+    expect(stat(region, 'Bitrate')).toHaveTextContent('6,000 kb/s')
+    expect(stat(region, 'Dropped frames')).toHaveTextContent('0.2%')
+    expect(stat(region, 'CPU')).toHaveTextContent('4.5%')
+    expect(stat(region, 'Render time')).toHaveTextContent('1.5 ms')
+  })
+
+  it('shows a dash for viewers when Twitch has no count', () => {
+    const region = show(obs(), null)
+    expect(stat(region, 'Viewers')).toHaveTextContent('—')
+  })
+
+  it('says the stream stats wait for a stream when not live, and keeps CPU and render time', () => {
+    const region = show(obs({ streaming: false, health: health({ bitrateKbps: 0, uptimeMs: 0 }) }))
+    for (const label of ['Uptime', 'Bitrate', 'Dropped frames'])
+      expect(stat(region, label)).toHaveTextContent('Not live')
+    expect(stat(region, 'CPU')).toHaveTextContent('4.5%')
+    expect(stat(region, 'Render time')).toHaveTextContent('1.5 ms')
+  })
+
+  it("warns about dropped frames past the backend's threshold, in words and the warning tone", () => {
+    const region = show(obs({ health: health({ droppedPct: 2.5, droppedWarnPct: 2 }) }))
+    const dropped = stat(region, 'Dropped frames')
+    const note = within(dropped).getByText('Over 2%')
+    for (const t of warningTokens) expect(note.className).toContain(t)
+  })
+
+  it('does not warn at or under the threshold, whatever the threshold is', () => {
+    const region = show(obs({ health: health({ droppedPct: 2.5, droppedWarnPct: 3 }) }))
+    expect(within(stat(region, 'Dropped frames')).queryByText(/^Over/)).toBeNull()
+  })
+
+  it('does not warn exactly at the threshold', () => {
+    const region = show(obs({ health: health({ droppedPct: 1, droppedWarnPct: 1 }) }))
+    expect(within(stat(region, 'Dropped frames')).queryByText(/^Over/)).toBeNull()
+  })
+})

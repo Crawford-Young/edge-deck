@@ -1,0 +1,56 @@
+import { render, screen, within } from '@testing-library/react'
+import { describe, expect, it, vi } from 'vitest'
+import type { TwitchChatMessage, TwitchState } from '../api'
+import { ChatPanel } from './ChatPanel'
+
+vi.mock('../api', () => ({ twitchSignIn: vi.fn() }))
+
+const line = (n: number): TwitchChatMessage => ({
+  id: `c${n}`,
+  user: `viewer_${n}`,
+  color: null,
+  text: `synthetic line ${n}`,
+  atMs: n,
+})
+
+const state = (extra: Partial<TwitchState>): TwitchState => ({
+  auth: { status: 'signed-in', login: 'synthetic_streamer' },
+  chat: [],
+  events: [],
+  viewers: null,
+  ...extra,
+})
+
+const show = (twitch: TwitchState) => {
+  render(<ChatPanel twitch={twitch} />)
+  return screen.getByRole('region', { name: 'Chat' })
+}
+
+describe('ChatPanel', () => {
+  it('is the Chat region with its heading', () => {
+    const region = show(state({}))
+    expect(within(region).getByRole('heading', { name: 'Chat' })).toBeInTheDocument()
+  })
+
+  it('stands in for the chat list with a placeholder and the message count once signed in', () => {
+    const region = show(state({ chat: [line(1), line(2), line(3)] }))
+    expect(within(region).getByText('Chat appears here')).toBeInTheDocument()
+    expect(within(region).getByText('3 messages so far')).toBeInTheDocument()
+  })
+
+  it('counts one message in the singular', () => {
+    const region = show(state({ chat: [line(1)] }))
+    expect(within(region).getByText('1 message so far')).toBeInTheDocument()
+  })
+
+  it('shows the sign-in state instead of the list when not signed in', () => {
+    const region = show(state({ auth: { status: 'signed-out' } }))
+    expect(within(region).getByRole('button', { name: 'Sign in to Twitch' })).toBeInTheDocument()
+    expect(within(region).queryByText('Chat appears here')).toBeNull()
+  })
+
+  it('shows the checking state while saved tokens validate', () => {
+    const region = show(state({ auth: { status: 'checking' } }))
+    expect(within(region).getByText('Checking Twitch sign-in…')).toBeInTheDocument()
+  })
+})

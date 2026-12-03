@@ -67,6 +67,8 @@ pub const SCOPES: &str =
 pub enum Auth {
     /// No client ID compiled in.
     NotConfigured,
+    /// Saved tokens are being validated; ends at the first validate's answer.
+    Checking,
     /// No tokens, or Twitch no longer accepts them.
     SignedOut,
     /// Waiting for the user to enter `user_code` at `verification_uri`.
@@ -187,6 +189,7 @@ mod tests {
         let cases = [
             (Auth::NotConfigured, json!({"status":"not-configured"})),
             (Auth::SignedOut, json!({"status":"signed-out"})),
+            (Auth::Checking, json!({"status":"checking"})),
             (
                 Auth::Pending {
                     user_code: "ABCD-EFGH".into(),

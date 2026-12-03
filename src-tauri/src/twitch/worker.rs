@@ -113,9 +113,13 @@ impl Twitch {
     where
         S: Fn(TwitchState) + Send + 'static,
     {
-        let initial = match deps.client_id {
+        // Read the store before the thread starts, so no saved tokens reads
+        // signed-out at once and saved ones read checking until they validate.
+        let first = deps.client_id.as_ref().map(|_| saved(deps.store.as_ref()));
+        let initial = match &first {
             None => Auth::NotConfigured,
-            Some(_) => Auth::SignedOut,
+            Some(Phase::SignedOut) => Auth::SignedOut,
+            Some(_) => Auth::Checking,
         };
         let shared = Arc::new(Shared {
             state: Mutex::new(TwitchState::empty(initial)),
@@ -125,7 +129,7 @@ impl Twitch {
         let worker_shared = Arc::clone(&shared);
         let worker = thread::Builder::new()
             .name("twitch".into())
-            .spawn(move || work(&worker_shared, deps, &sink))
+            .spawn(move || work(&worker_shared, deps, first, &sink))
             .expect("spawn the Twitch thread");
         Self {
             shared,
@@ -260,7 +264,17 @@ struct Worker<'a> {
     failures: u32,
 }
 
-fn work(shared: &Shared, deps: Deps, sink: &dyn Fn(TwitchState)) {
+/// Where the saved tokens put us.
+fn saved(store: &dyn TokenStore) -> Phase {
+    match store.load() {
+        Ok(Some(tokens)) => Phase::SignedIn(tokens),
+        Ok(None) => Phase::SignedOut,
+        Err(message) => Phase::Error(message),
+    }
+}
+
+/// `first`: where the saved tokens put us; `None` when not configured.
+fn work(shared: &Shared, deps: Deps, first: Option<Phase>, sink: &dyn Fn(TwitchState)) {
     let Deps {
         client_id,
         http,
@@ -269,7 +283,7 @@ fn work(shared: &Shared, deps: Deps, sink: &dyn Fn(TwitchState)) {
         now_ms,
         timing,
     } = deps;
-    let Some(client_id) = client_id else {
+    let (Some(client_id), Some(first)) = (client_id, first) else {
         // Not configured: nothing to do but wait for the stop.
         while !matches!(shared.wait(None), Wake::Stop) {}
         return;
@@ -285,7 +299,7 @@ fn work(shared: &Shared, deps: Deps, sink: &dyn Fn(TwitchState)) {
         timing,
         failures: 0,
     };
-    let mut phase = worker.saved();
+    let mut phase = first;
     while let Some(next) = worker.step(phase) {
         phase = next;
     }
@@ -313,13 +327,8 @@ impl Worker<'_> {
         (self.http)(request)
     }
 
-    /// Where the saved tokens put us.
     fn saved(&self) -> Phase {
-        match self.store.load() {
-            Ok(Some(tokens)) => Phase::SignedIn(tokens),
-            Ok(None) => Phase::SignedOut,
-            Err(message) => Phase::Error(message),
-        }
+        saved(self.store.as_ref())
     }
 
     fn sign_out(&self) -> Phase {
@@ -748,17 +757,6 @@ mod tests {
         }
 
         /// Wait until `route` has seen `n` requests.
-        /// Wait until the saved tokens are gone. A worker started with saved
-        /// tokens shows signed-out until they validate, so a sign-out from
-        /// there publishes nothing new; the emptied store is the signal.
-        fn until_forgotten(&self) {
-            let deadline = Instant::now() + WAIT;
-            while self.store.tokens().is_some() {
-                assert!(Instant::now() < deadline, "tokens never forgotten");
-                thread::sleep(POLL);
-            }
-        }
-
         fn until_requests(&self, route: &str, n: usize) {
             let deadline = Instant::now() + WAIT;
             while self.http.count(route) < n {
@@ -977,6 +975,72 @@ mod tests {
     }
 
     #[test]
+    fn saved_tokens_read_checking_until_the_first_validate_answers() {
+        let fake = FakeHttp::new();
+        fake.reply(VALIDATE_URL, 200, USER);
+        fake.reply(STREAMS_URL, 200, OFFLINE);
+        let answer = fake.transport();
+        // Every request waits for the gate; dropping the sender opens it for good.
+        let (open, gate) = mpsc::channel::<()>();
+        let gate = Mutex::new(gate);
+        let (es, connect) = FakeEventSub::new(POLL);
+        let (tx, rx) = mpsc::channel();
+        let twitch = Twitch::spawn(
+            Deps {
+                client_id: Some("synthetic-client".into()),
+                http: Box::new(move |request| {
+                    let _ = lock(&gate).recv();
+                    answer(request)
+                }),
+                connect,
+                store: Box::new(MemoryStore::with(Some(tokens(1)))),
+                now_ms: Box::new(|| NOW_MS),
+                timing: fast(),
+            },
+            move |state| {
+                let _ = tx.send(state);
+            },
+        );
+        // Rebound after `twitch` so it drops first: a failed assert opens the
+        // gate before the drop joins the worker.
+        let open = open;
+        assert_eq!(twitch.current(), TwitchState::empty(Auth::Checking));
+        match rx.recv_timeout(QUIET) {
+            Err(RecvTimeoutError::Timeout) => {}
+            other => panic!("expected no state while validating, got {other:?}"),
+        }
+        drop(open);
+        let first = rx.recv_timeout(WAIT).expect("a state once validated");
+        assert_eq!(first.auth, signed_in());
+        drop(es);
+        twitch.stop();
+    }
+
+    #[test]
+    fn without_saved_tokens_the_state_is_signed_out_from_the_start() {
+        let rig = Rig::start(Some("synthetic-client"), None, fast());
+        assert_eq!(rig.twitch.current(), TwitchState::empty(Auth::SignedOut));
+        rig.assert_quiet();
+        assert_eq!(rig.http.total(), 0);
+    }
+
+    #[test]
+    fn rejected_saved_tokens_go_from_checking_to_signed_out() {
+        let http = FakeHttp::new();
+        http.reply(VALIDATE_URL, 401, "");
+        http.reply(REFRESH, 400, r#"{"message":"Invalid refresh token"}"#);
+        let rig = Rig::with(
+            Some("synthetic-client"),
+            MemoryStore::with(Some(tokens(1))),
+            http,
+            fast(),
+        );
+        let out = rig.until_auth(&Auth::SignedOut);
+        assert_eq!(out, TwitchState::empty(Auth::SignedOut));
+        assert_eq!(rig.store.tokens(), None);
+    }
+
+    #[test]
     fn an_expired_access_token_is_refreshed_once_and_the_rotated_tokens_saved() {
         let http = FakeHttp::new();
         http.reply(VALIDATE_URL, 401, "");
@@ -1016,7 +1080,7 @@ mod tests {
             http,
             fast(),
         );
-        rig.until_forgotten();
+        rig.until_auth(&Auth::SignedOut);
         assert_eq!(rig.twitch.current(), TwitchState::empty(Auth::SignedOut));
 
         rig.http.reply(DEVICE_URL, 200, DEVICE);
@@ -1038,7 +1102,7 @@ mod tests {
             http,
             fast(),
         );
-        rig.until_forgotten();
+        rig.until_auth(&Auth::SignedOut);
         rig.assert_quiet();
         assert_eq!(rig.twitch.current().auth, Auth::SignedOut);
         assert_eq!(rig.http.count(REFRESH), 1);

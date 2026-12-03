@@ -46,6 +46,29 @@ export function obsState(): Promise<ObsState> {
   return invoke<ObsState>('obs_state')
 }
 
+// OBS commands queue a change for the connected socket and reject with the
+// backend's message when OBS is not connected; the result arrives as `obs-state`.
+
+/** Switch OBS's program scene. */
+export function obsSetScene(scene: string): Promise<void> {
+  return invoke<undefined>('obs_set_scene', { scene })
+}
+
+/** Mute or unmute an OBS input by its OBS name. */
+export function obsSetMute(input: string, muted: boolean): Promise<void> {
+  return invoke<undefined>('obs_set_mute', { input, muted })
+}
+
+/** Start (`true`) or stop the stream. */
+export function obsStream(active: boolean): Promise<void> {
+  return invoke<undefined>('obs_stream', { active })
+}
+
+/** Start (`true`) or stop recording. */
+export function obsRecord(active: boolean): Promise<void> {
+  return invoke<undefined>('obs_record', { active })
+}
+
 /**
  * Bring the session's terminal tab or window to the front, or open a terminal
  * attached to a background session. Rejects with the backend's message.
@@ -102,11 +125,13 @@ export function onGithubState(cb: (state: GithubState) => void): Promise<Unliste
 
 /**
  * Where Twitch sign-in stands. "not-configured": no client ID compiled in.
+ * "checking": saved tokens are being validated (at startup, until Twitch answers).
  * "pending": the user enters `userCode` at `verificationUri` before `expiresAtMs`.
  * "error": Twitch or the credential store failed; the backend retries.
  */
 export type TwitchAuth =
   | { status: 'not-configured' }
+  | { status: 'checking' }
   | { status: 'signed-out' }
   | { status: 'pending'; userCode: string; verificationUri: string; expiresAtMs: number }
   | { status: 'signed-in'; login: string }

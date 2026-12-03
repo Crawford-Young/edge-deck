@@ -5,7 +5,11 @@ import {
   type CodeSnapshot,
   focusTerminal,
   githubState,
+  obsRecord,
+  obsSetMute,
+  obsSetScene,
   obsState,
+  obsStream,
   onGithubState,
   onObsState,
   onTwitchState,
@@ -64,6 +68,43 @@ describe('obsState', () => {
     invoke.mockResolvedValueOnce(state)
     await expect(obsState()).resolves.toEqual(state)
     expect(invoke).toHaveBeenCalledWith('obs_state')
+  })
+})
+
+describe('OBS commands', () => {
+  it('switches the program scene by name', async () => {
+    invoke.mockResolvedValueOnce(undefined)
+    await expect(obsSetScene('Scene Two')).resolves.toBeUndefined()
+    expect(invoke).toHaveBeenCalledWith('obs_set_scene', { scene: 'Scene Two' })
+  })
+
+  it('mutes or unmutes an input by its OBS name', async () => {
+    invoke.mockResolvedValue(undefined)
+    await obsSetMute('Mic Placeholder', true)
+    await obsSetMute('Desktop Placeholder', false)
+    expect(invoke.mock.calls).toEqual([
+      ['obs_set_mute', { input: 'Mic Placeholder', muted: true }],
+      ['obs_set_mute', { input: 'Desktop Placeholder', muted: false }],
+    ])
+  })
+
+  it('starts and stops the stream and the recording', async () => {
+    invoke.mockResolvedValue(undefined)
+    await obsStream(true)
+    await obsStream(false)
+    await obsRecord(true)
+    await obsRecord(false)
+    expect(invoke.mock.calls).toEqual([
+      ['obs_stream', { active: true }],
+      ['obs_stream', { active: false }],
+      ['obs_record', { active: true }],
+      ['obs_record', { active: false }],
+    ])
+  })
+
+  it("rejects with the backend's message when OBS is not connected", async () => {
+    invoke.mockRejectedValueOnce('OBS is not connected')
+    await expect(obsSetScene('Scene One')).rejects.toBe('OBS is not connected')
   })
 })
 
