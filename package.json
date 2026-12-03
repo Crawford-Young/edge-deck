@@ -28,7 +28,7 @@
   "dependencies": {
     "@crawfordyoung/ui": "^0.39.0",
     "@tauri-apps/api": "^2.12.5",
-    "@xyflow/react": "^12.12.0",
+    "@xyflow/react": "^13.0.3",
     "d3-force": "^3.0.1",
     "lucide-react": "^1.84.0",
     "react": "^19.3.1",
