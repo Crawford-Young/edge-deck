@@ -73,7 +73,7 @@ type ClusterFlowNode = Node<ClusterNodeData, 'cluster'>
 type WebNode = AgentFlowNode | ClusterFlowNode
 
 /** An island's tap target behind its nodes: tapping it frames that island. */
-function ClusterNode({ data }: NodeProps<ClusterFlowNode>) {
+export function ClusterNode({ data }: NodeProps<ClusterFlowNode>) {
   return (
     <button
       type="button"

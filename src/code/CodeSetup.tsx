@@ -1,8 +1,17 @@
-import type { CodeSnapshot } from '../api'
+import type { CloudData, CodeSnapshot } from '../api'
 import { AgentsPanel } from './AgentsPanel'
 import { GitHubPanel } from './GitHubPanel'
 import { Header } from './Header'
 import { NeedsYouPanel } from './NeedsYouPanel'
+
+/** Before the first snapshot, the roster is not read yet. */
+const NO_ROSTER: CloudData = {
+  status: 'off',
+  reason: null,
+  writtenAtMs: null,
+  liveCloud: 0,
+  islands: [],
+}
 
 export interface CodeSetupProps {
   snapshot: CodeSnapshot | null
@@ -28,6 +37,7 @@ export function CodeSetup({ snapshot, error }: CodeSetupProps) {
           <AgentsPanel
             islands={snapshot?.graphs ?? []}
             liveAgents={snapshot?.header.liveAgents ?? 0}
+            cloud={snapshot?.cloud ?? NO_ROSTER}
           />
         </div>
         <div className="flex w-[640px] shrink-0 flex-col">

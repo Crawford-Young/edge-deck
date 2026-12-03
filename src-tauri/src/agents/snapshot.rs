@@ -10,13 +10,19 @@ use std::time::{Duration, Instant};
 
 use rusqlite::Connection;
 use serde::Serialize;
+use strate_core::cloud;
 use strate_core::store::Store;
-use strate_core::store::views::{self, AgentState, GraphAgent, LiveGraph, NeedsYou, Workstream};
+use strate_core::store::views::{
+    self, AgentState, CloudRoster, GraphAgent, LiveGraph, NeedsYou, Workstream,
+};
 
 use crate::focus::SessionKind;
 
 /// The label of a wait with no session to name it by.
 const UNKNOWN: &str = "unknown session";
+
+/// What a blocked cloud session waits for: the roster says no more.
+const CLOUD_WAIT: &str = "blocked in the cloud";
 
 /// Everything the Code setup's graph, needs-you panel and header show.
 #[derive(Debug, Clone, Serialize)]
@@ -24,9 +30,12 @@ const UNKNOWN: &str = "unknown session";
 pub struct Snapshot {
     /// One island per live root session, oldest root first.
     pub graphs: Vec<Island>,
-    /// Every wait on the user, longest first.
+    /// Every wait on the user, local and cloud, longest first.
     pub needs_you: Vec<Wait>,
+    /// This PC's sessions only, but `needYou` counts every wait.
     pub header: Header,
+    /// The cloud company, apart from this PC's sessions.
+    pub cloud: Cloud,
 }
 
 /// One live root session's running tree.
@@ -74,7 +83,105 @@ pub struct Wait {
     pub label: String,
     pub waiting_for: Option<String>,
     pub since_ms: Option<i64>,
+    /// Always `None` on a cloud wait.
     pub focus: Option<Focus>,
+    pub source: WaitSource,
+    /// A cloud wait's claude.ai page; `None` on a local wait.
+    pub url: Option<String>,
+}
+
+/// Where a wait comes from: this PC's sessions or the cloud roster.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WaitSource {
+    Local,
+    Cloud,
+}
+
+/// The cloud company as its roster last told it.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Cloud {
+    pub status: RosterStatus,
+    /// Why the last read failed; `None` unless `unavailable`.
+    pub reason: Option<String>,
+    /// The last good roster's `written_at`; `None` before one.
+    pub written_at_ms: Option<i64>,
+    /// Sessions neither completed nor failed, across every island.
+    pub live_cloud: usize,
+    /// One per top-level session, first seen first (roster order among
+    /// those seen together), finished trees too.
+    pub islands: Vec<CloudIsland>,
+}
+
+/// How the roster stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RosterStatus {
+    /// Read, and written within strate-core's `STALE_AFTER`.
+    Ok,
+    /// Read, but written `STALE_AFTER` ago or more; still drawn.
+    Stale,
+    /// The last read failed; the last good roster (if any) is still drawn.
+    Unavailable,
+    /// Never read: the first read has not landed, or the lane is off.
+    Off,
+}
+
+/// One top-level cloud session and every session under it.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudIsland {
+    /// The top-level session's id.
+    pub session_id: String,
+    pub nodes: Vec<CloudNode>,
+    pub edges: Vec<CloudEdge>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudNode {
+    /// Stable across roster rewrites and never reused (strate-core's
+    /// negated row id).
+    pub id: i64,
+    pub title: String,
+    pub status: CloudStatus,
+    pub model: Option<String>,
+    /// Its claude.ai/code page; `None` when the roster gives none.
+    pub url: Option<String>,
+    /// Steps from the island's top-level session, which is 0.
+    pub depth: u32,
+}
+
+/// A cloud session's status, as claude.ai buckets it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CloudStatus {
+    Working,
+    Blocked,
+    ReviewReady,
+    Completed,
+    Failed,
+}
+
+impl From<cloud::Status> for CloudStatus {
+    fn from(status: cloud::Status) -> Self {
+        match status {
+            cloud::Status::Working => CloudStatus::Working,
+            cloud::Status::Blocked => CloudStatus::Blocked,
+            cloud::Status::ReviewReady => CloudStatus::ReviewReady,
+            cloud::Status::Completed => CloudStatus::Completed,
+            cloud::Status::Failed => CloudStatus::Failed,
+        }
+    }
+}
+
+/// A parent session directing a child.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudEdge {
+    pub parent: i64,
+    pub child: i64,
 }
 
 /// The oldest live root's start and $, plus totals.
@@ -189,7 +296,10 @@ impl Reader {
 pub fn snapshot(conn: &Connection, now_ms: i64) -> strate_core::store::Result<Snapshot> {
     let tabs = views::workstreams(conn)?;
     let mut graphs = Vec::new();
-    for tab in tabs.iter().filter(|t| t.live && t.director.is_none()) {
+    for tab in tabs
+        .iter()
+        .filter(|t| !t.cloud && t.live && t.director.is_none())
+    {
         if let Some(graph) = views::live_graph(conn, tab.id)? {
             graphs.push(graph);
         }
@@ -198,9 +308,26 @@ pub fn snapshot(conn: &Connection, now_ms: i64) -> strate_core::store::Result<Sn
         wait_order(a.started_at_ms, b.started_at_ms).then_with(|| a.session_id.cmp(&b.session_id))
     });
     let focus = focus_by_session(&tabs, &graphs);
+    let mut trees = Vec::new();
+    for tab in tabs.iter().filter(|t| t.cloud) {
+        if let Some(tree) = views::live_graph(conn, tab.id)? {
+            trees.push((tab.id.unsigned_abs(), tree));
+        }
+    }
+    trees.sort_by_key(|(order, _)| *order);
+    let trees: Vec<LiveGraph> = trees.into_iter().map(|(_, tree)| tree).collect();
     let mut waits = views::needs_you(conn)?;
     waits.sort_by(|a, b| wait_order(a.since_ms, b.since_ms));
-    let needs_you: Vec<Wait> = waits.iter().map(|w| wait(w, &graphs, &focus)).collect();
+    let needs_you: Vec<Wait> = waits
+        .iter()
+        .map(|w| {
+            if w.source == "cloud" {
+                cloud_wait(w, &trees)
+            } else {
+                wait(w, &graphs, &focus)
+            }
+        })
+        .collect();
     let graphs: Vec<Island> = graphs.iter().map(|g| island(g, &focus)).collect();
     let live_agents = graphs
         .iter()
@@ -220,7 +347,84 @@ pub fn snapshot(conn: &Connection, now_ms: i64) -> strate_core::store::Result<Sn
         graphs,
         needs_you,
         header,
+        cloud: cloud_side(views::cloud_roster(conn)?.as_ref(), &trees, now_ms),
     })
+}
+
+/// The cloud side: the roster's standing at `now_ms` and its trees.
+fn cloud_side(roster: Option<&CloudRoster>, trees: &[LiveGraph], now_ms: i64) -> Cloud {
+    let (status, reason) = match roster {
+        None => (RosterStatus::Off, None),
+        Some(r) if r.error.is_some() => (RosterStatus::Unavailable, r.error.clone()),
+        Some(r) if r.stale(now_ms) => (RosterStatus::Stale, None),
+        Some(_) => (RosterStatus::Ok, None),
+    };
+    let islands: Vec<CloudIsland> = trees.iter().map(cloud_island).collect();
+    let live_cloud = islands
+        .iter()
+        .flat_map(|i| &i.nodes)
+        .filter(|n| !matches!(n.status, CloudStatus::Completed | CloudStatus::Failed))
+        .count();
+    Cloud {
+        status,
+        reason,
+        written_at_ms: roster.and_then(|r| r.written_at_ms),
+        live_cloud,
+        islands,
+    }
+}
+
+fn cloud_island(tree: &LiveGraph) -> CloudIsland {
+    let parents: HashMap<i64, Option<i64>> = tree.agents.iter().map(|a| (a.id, a.parent)).collect();
+    CloudIsland {
+        session_id: tree.session_id.clone(),
+        nodes: tree
+            .agents
+            .iter()
+            .filter_map(|a| {
+                let roster = a.cloud.as_ref()?;
+                Some(CloudNode {
+                    id: a.id,
+                    title: a.name.clone().unwrap_or_else(|| a.session_id.clone()),
+                    status: roster.status.into(),
+                    model: a.model.clone(),
+                    url: roster.url.clone(),
+                    depth: depth(a.id, &parents),
+                })
+            })
+            .collect(),
+        edges: tree
+            .edges
+            .iter()
+            .map(|e| CloudEdge {
+                parent: e.parent,
+                child: e.child,
+            })
+            .collect(),
+    }
+}
+
+/// A blocked cloud session's wait, named by its title, opening its page.
+fn cloud_wait(row: &NeedsYou, trees: &[LiveGraph]) -> Wait {
+    let session = row.session_id.as_deref().and_then(|s| {
+        trees
+            .iter()
+            .flat_map(|t| &t.agents)
+            .find(|a| a.session_id == s)
+    });
+    Wait {
+        label: session
+            .and_then(|a| a.name.clone())
+            .or_else(|| row.session_id.clone())
+            .unwrap_or_else(|| UNKNOWN.to_owned()),
+        waiting_for: Some(CLOUD_WAIT.to_owned()),
+        since_ms: row.since_ms,
+        focus: None,
+        source: WaitSource::Cloud,
+        url: session
+            .and_then(|a| a.cloud.as_ref())
+            .and_then(|c| c.url.clone()),
+    }
 }
 
 /// Each drawn session's terminal: its tab's pid and kind (a background
@@ -236,6 +440,7 @@ fn focus_by_session(tabs: &[Workstream], graphs: &[LiveGraph]) -> HashMap<String
         .filter_map(|a| Some((a.session_id.clone(), a.name.clone()?)))
         .collect();
     tabs.iter()
+        .filter(|tab| !tab.cloud)
         .filter_map(|tab| {
             let session = tab.session_id.as_deref()?;
             let pid = tab.pid.and_then(|p| u32::try_from(p).ok());
@@ -345,6 +550,8 @@ fn wait(row: &NeedsYou, graphs: &[LiveGraph], focus: &HashMap<String, Focus>) ->
         }),
         since_ms: row.since_ms,
         focus,
+        source: WaitSource::Local,
+        url: None,
     }
 }
 

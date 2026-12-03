@@ -12,12 +12,14 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use strate_core::cloud;
 use strate_core::discovery::resolve_config_dir;
 use strate_core::engine::{Config, Engine};
 use strate_core::registry::{PollOptions, cli_runner};
 
 pub use snapshot::{
-    Agent, Edge, Focus, Header, Island, Reader, Snapshot, Wait, snapshot, wait_order,
+    Agent, Cloud, CloudEdge, CloudIsland, CloudNode, CloudStatus, Edge, Focus, Header, Island,
+    Reader, RosterStatus, Snapshot, Wait, WaitSource, snapshot, wait_order,
 };
 
 /// How often the engine polls `claude agents --json --all`. Left at the
@@ -26,6 +28,10 @@ pub const POLL_EVERY: Duration = Duration::from_secs(1);
 
 /// The event emitted, with no payload, each time the store changed.
 pub const CHANGED_EVENT: &str = "code-changed";
+
+/// The issue whose roster comment (`<!-- strate-roster -->`) lists the
+/// cloud company's sessions, as strate-core's `owner/repo#N`.
+pub const CLOUD_ROSTER: &str = "Crawford-Young/docs#5";
 
 /// edge-deck's own store file; never strate's.
 const STORE_FILE: &str = "edge-deck-agents.db";
@@ -43,11 +49,22 @@ pub fn config_root(claude_config_dir: Option<OsString>, home: Option<PathBuf>) -
 
 /// The engine config: the config dir at `root`, the store at
 /// [`store_path`], the registry on when a `claude` binary is given, polled
-/// every [`POLL_EVERY`]. GitHub and hooks stay off; debounce and tail keep
-/// the engine defaults.
-pub fn engine_config(root: PathBuf, app_data: &Path, claude: Option<PathBuf>) -> Config {
+/// every [`POLL_EVERY`], and the cloud lane reading [`CLOUD_ROSTER`]
+/// through `gh` (the GitHub panel's own `gh`, so edge-deck holds no token)
+/// every [`cloud::EVERY`]. GitHub issues and hooks stay off; debounce and
+/// tail keep the engine defaults.
+pub fn engine_config(
+    root: PathBuf,
+    app_data: &Path,
+    claude: Option<PathBuf>,
+    gh: cloud::Runner,
+) -> Config {
+    let source = CLOUD_ROSTER
+        .parse()
+        .expect("CLOUD_ROSTER is an owner/repo#N source");
     Config {
         registry: claude.map(cli_runner),
+        cloud: Some(cloud::Options::new(source, gh)),
         poll: PollOptions {
             every: POLL_EVERY,
             ..PollOptions::default()

@@ -1,5 +1,6 @@
+import { Badge } from '@crawfordyoung/ui'
 import { useState } from 'react'
-import { focusTerminal } from '../api'
+import { focusTerminal, openUrl } from '../api'
 import { age } from './format'
 import { Panel } from './Panel'
 import type { Wait } from './types'
@@ -17,11 +18,21 @@ function longestFirst(a: Wait, b: Wait): number {
 const ROW =
   'flex min-h-24 w-full flex-col justify-center gap-2 rounded-lg border border-border bg-background p-4 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring'
 
+const TERMINAL_FAILED = 'Could not bring that terminal forward'
+const PAGE_FAILED = 'Could not open that page'
+
 function Row({ wait, now }: { wait: Wait; now: number }) {
   return (
     <>
       <div className="flex items-baseline justify-between gap-3">
-        <span className="text-[26px] font-semibold">{wait.label}</span>
+        <span className="flex items-baseline gap-3">
+          <span className="text-[26px] font-semibold">{wait.label}</span>
+          {wait.source === 'cloud' && (
+            <Badge asChild variant="outline" className="text-lg">
+              <span>cloud</span>
+            </Badge>
+          )}
+        </span>
         <span className="font-mono text-2xl font-semibold tabular-nums text-warning">
           {wait.sinceMs === null ? UNKNOWN : age(now - wait.sinceMs)}
         </span>
@@ -31,17 +42,19 @@ function Row({ wait, now }: { wait: Wait; now: number }) {
   )
 }
 
+/** What a tap on the row does: bring a local terminal forward, or open a cloud page; null = none. */
+const tapOf = (wait: Wait): { run: () => Promise<void>; failure: string } | null => {
+  const { focus, url } = wait
+  if (focus !== null) return { run: () => focusTerminal(focus), failure: TERMINAL_FAILED }
+  if (wait.source === 'cloud' && url !== null)
+    return { run: () => openUrl(url), failure: PAGE_FAILED }
+  return null
+}
+
 export function NeedsYouPanel({ waits }: { waits: readonly Wait[] }) {
   const now = useNow()
-  const [failed, setFailed] = useState(false)
+  const [failed, setFailed] = useState<string | null>(null)
   const sorted = [...waits].sort(longestFirst)
-
-  const tap = (focus: NonNullable<Wait['focus']>) => {
-    focusTerminal(focus).then(
-      () => setFailed(false),
-      () => setFailed(true),
-    )
-  }
 
   return (
     <Panel title="Needs you" count={<span>{waits.length}</span>}>
@@ -50,15 +63,24 @@ export function NeedsYouPanel({ waits }: { waits: readonly Wait[] }) {
       ) : (
         <ul className="flex flex-col gap-3">
           {sorted.map((w, i) => {
-            const focus = w.focus
+            const tap = tapOf(w)
             return (
               <li key={`${i}-${w.label}`}>
-                {focus === null ? (
+                {tap === null ? (
                   <div className={ROW}>
                     <Row wait={w} now={now} />
                   </div>
                 ) : (
-                  <button type="button" className={ROW} onClick={() => tap(focus)}>
+                  <button
+                    type="button"
+                    className={ROW}
+                    onClick={() => {
+                      tap.run().then(
+                        () => setFailed(null),
+                        () => setFailed(tap.failure),
+                      )
+                    }}
+                  >
                     <Row wait={w} now={now} />
                   </button>
                 )}
@@ -67,9 +89,9 @@ export function NeedsYouPanel({ waits }: { waits: readonly Wait[] }) {
           })}
         </ul>
       )}
-      {failed && (
+      {failed !== null && (
         <p role="alert" className="mt-3 text-xl text-destructive">
-          Could not bring that terminal forward
+          {failed}
         </p>
       )}
     </Panel>

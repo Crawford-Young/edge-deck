@@ -29,6 +29,8 @@ const live = (): CodeSnapshot => ({
       waitingFor: 'approve the plan',
       sinceMs: Date.now() - 30_000,
       focus: { pid: 11, sessionId: 'sess-a', kind: 'interactive', title: 'demo' },
+      source: 'local',
+      url: null,
     },
   ],
   header: {
@@ -38,6 +40,7 @@ const live = (): CodeSnapshot => ({
     liveAgents: 4,
     needYou: 1,
   },
+  cloud: { status: 'off', reason: null, writtenAtMs: null, liveCloud: 0, islands: [] },
 })
 const obsOff: ObsState = {
   connection: 'off',
@@ -101,7 +104,9 @@ describe('App', () => {
     expect(screen.getByRole('heading', { level: 1, name: 'Code' })).toBeInTheDocument()
     expect(screen.getByText('No live session')).toBeInTheDocument()
     expect(screen.getByText('Nothing needs you')).toBeInTheDocument()
-    expect(screen.getByText('No agents running')).toBeInTheDocument()
+    expect(within(agents).getByText('Reading the cloud roster…')).toBeInTheDocument()
+    fireEvent.click(within(agents).getByRole('radio', { name: 'Local' }))
+    expect(within(agents).getByText('No agents running')).toBeInTheDocument()
     expect(screen.getByText('Loading GitHub…')).toBeInTheDocument()
   })
 
@@ -142,9 +147,9 @@ describe('App', () => {
     expect(screen.getByText('1 need you')).toBeInTheDocument()
     const needs = screen.getByRole('region', { name: 'Needs you' })
     expect(within(needs).getByText('approve the plan')).toBeInTheDocument()
-    expect(
-      within(screen.getByRole('region', { name: 'Agents' })).getByText('4'),
-    ).toBeInTheDocument()
+    const agents = screen.getByRole('region', { name: 'Agents' })
+    fireEvent.click(within(agents).getByRole('radio', { name: 'Local' }))
+    expect(within(agents).getByText('4')).toBeInTheDocument()
   })
 
   it('tapping a needs-you row focuses that session', async () => {
@@ -166,6 +171,7 @@ describe('App', () => {
       graphs: [],
       needsYou: [],
       header: { startedAtMs: null, sessionCostUsd: null, todayUsd: 0, liveAgents: 0, needYou: 0 },
+      cloud: { status: 'off', reason: null, writtenAtMs: null, liveCloud: 0, islands: [] },
     })
     await act(async () => codeChanged())
     expect(screen.getByText('Nothing needs you')).toBeInTheDocument()

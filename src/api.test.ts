@@ -13,6 +13,7 @@ import {
   onGithubState,
   onObsState,
   onTwitchState,
+  openUrl,
   twitchSignIn,
   twitchSignOut,
   twitchState,
@@ -219,9 +220,49 @@ const codeSample: CodeSnapshot = {
       waitingFor: 'approve the plan',
       sinceMs: 1000,
       focus: { pid: 0, sessionId: 's-1', kind: 'background', title: 'demo' },
+      source: 'local',
+      url: null,
+    },
+    {
+      label: 'repo-director_demo',
+      waitingFor: 'blocked in the cloud',
+      sinceMs: 2000,
+      focus: null,
+      source: 'cloud',
+      url: 'https://claude.ai/code/session_demo',
     },
   ],
-  header: { startedAtMs: null, sessionCostUsd: null, todayUsd: 0, liveAgents: 0, needYou: 1 },
+  header: { startedAtMs: null, sessionCostUsd: null, todayUsd: 0, liveAgents: 0, needYou: 2 },
+  cloud: {
+    status: 'stale',
+    reason: null,
+    writtenAtMs: 900,
+    liveCloud: 1,
+    islands: [
+      {
+        sessionId: 'c-root',
+        nodes: [
+          {
+            id: -1,
+            title: 'director_demo',
+            status: 'review-ready',
+            model: null,
+            url: 'https://claude.ai/code/session_root',
+            depth: 0,
+          },
+          {
+            id: -2,
+            title: 'repo-director_demo',
+            status: 'blocked',
+            model: 'model-a',
+            url: 'https://claude.ai/code/session_demo',
+            depth: 1,
+          },
+        ],
+        edges: [{ parent: -1, child: -2 }],
+      },
+    ],
+  },
 }
 
 describe('codeSnapshot', () => {
@@ -234,6 +275,21 @@ describe('codeSnapshot', () => {
   it('rejects with the backend error message', async () => {
     invoke.mockRejectedValueOnce('the Code store did not open')
     await expect(codeSnapshot()).rejects.toBe('the Code store did not open')
+  })
+})
+
+describe('openUrl', () => {
+  it('asks the backend to open the page in the default browser', async () => {
+    invoke.mockResolvedValueOnce(undefined)
+    await expect(openUrl('https://claude.ai/code/session_demo')).resolves.toBeUndefined()
+    expect(invoke).toHaveBeenCalledWith('open_url', { url: 'https://claude.ai/code/session_demo' })
+  })
+
+  it('rejects with the backend error message', async () => {
+    invoke.mockRejectedValueOnce('only a https://claude.ai/ page opens')
+    await expect(openUrl('https://example.com/')).rejects.toBe(
+      'only a https://claude.ai/ page opens',
+    )
   })
 })
 

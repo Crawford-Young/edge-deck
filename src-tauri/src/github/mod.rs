@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use serde::Serialize;
 
-pub use gh::{Gh, run_gh};
+pub use gh::{Gh, roster_runner, run_gh};
 pub use parse::{classify_failure, parse_snapshot};
 pub use refresher::Refresher;
 
