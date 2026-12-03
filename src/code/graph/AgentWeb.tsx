@@ -21,6 +21,7 @@ import {
   childCounts,
   DENSE_MIN_NODE_PX,
   isDense,
+  isRootOrHub,
   isTapJitter,
   isTappable,
   MIN_TAP_PX,
@@ -151,13 +152,16 @@ const buildNodes = (
       const key = nodeKey(island.sessionId, agent.id)
       const kept = old.get(key)
       const position = placed?.positions.get(key) ?? (kept?.position as Point)
+      const childCount = counts.get(agent.id) as number
       agents.push({
         ...kept,
         id: key,
         type: 'agent',
         position,
-        data: { agent, dense, childCount: counts.get(agent.id) as number },
+        data: { agent, dense, childCount },
         focusable: false,
+        // A dense root's or hub's name hangs below its disc; lift it over neighbouring discs.
+        zIndex: dense && isRootOrHub(agent.depth, childCount) ? 1 : 0,
       } as AgentFlowNode)
     })
   })
