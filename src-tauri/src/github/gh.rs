@@ -35,6 +35,8 @@ fn login_args() -> Vec<String> {
     ["api", "user", "--jq", ".login"].map(String::from).to_vec()
 }
 
+/// The PR search is the user's own PRs anywhere; the issue search is every in-progress issue
+/// the user is involved in (author, assignee, mentioned or commenter), in any repo or org (#10).
 fn snapshot_args(login: &str) -> Vec<String> {
     vec![
         "api".into(),
@@ -45,7 +47,7 @@ fn snapshot_args(login: &str) -> Vec<String> {
         format!("prQuery=is:pr is:open author:{login} archived:false sort:updated-desc"),
         "-f".into(),
         format!(
-            "issueQuery=is:issue is:open label:in-progress user:{login} archived:false sort:updated-desc"
+            "issueQuery=is:issue is:open label:in-progress involves:{login} archived:false sort:updated-desc"
         ),
     ]
 }
@@ -362,7 +364,7 @@ mod tests {
                 "-f",
                 "prQuery=is:pr is:open author:octo-cat archived:false sort:updated-desc",
                 "-f",
-                "issueQuery=is:issue is:open label:in-progress user:octo-cat archived:false sort:updated-desc",
+                "issueQuery=is:issue is:open label:in-progress involves:octo-cat archived:false sort:updated-desc",
             ])
         );
         assert!(QUERY.contains("search(query:$prQuery"));

@@ -243,6 +243,15 @@ mod tests {
     }
 
     #[test]
+    fn an_issue_in_an_org_repo_parses_with_its_owner() {
+        let json = snapshot(&[], &[issue_node(7, "example-org/shared-tools")]);
+        let (_, issues) = parse_snapshot(&json).unwrap();
+        assert_eq!(issues.len(), 1);
+        assert_eq!(issues[0].number, 7);
+        assert_eq!(issues[0].repo, "example-org/shared-tools");
+    }
+
+    #[test]
     fn empty_result_is_ok_and_empty() {
         let (prs, issues) = parse_snapshot(&snapshot(&[], &[])).unwrap();
         assert!(prs.is_empty());
