@@ -3,8 +3,10 @@
 //! scripted fake.
 
 use std::io::ErrorKind;
-use std::net::{TcpStream, ToSocketAddrs};
-use std::time::Duration;
+use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
+use std::sync::mpsc;
+use std::thread;
+use std::time::{Duration, Instant};
 
 use tungstenite::client::IntoClientRequest;
 use tungstenite::stream::MaybeTlsStream;
@@ -28,8 +30,8 @@ pub trait Socket: Send {
 /// Open a socket to a `ws://` or `wss://` URL.
 pub type Connect = Box<dyn Fn(&str) -> Result<Box<dyn Socket>, String> + Send>;
 
-/// The real transport: TCP within `timeout`, the TLS and WebSocket handshakes
-/// within `timeout`, then reads that wait at most `poll` so the worker can
+/// The real transport: DNS and TCP within `timeout` together, the TLS and
+/// WebSocket handshakes within `timeout`, then reads that wait at most `poll` so the worker can
 /// check its clocks and commands.
 pub fn connect(timeout: Duration, poll: Duration) -> Connect {
     Box::new(move |url| {
@@ -54,10 +56,21 @@ fn open(
         } else {
             80
         });
-    let addrs = (host, port).to_socket_addrs().map_err(|e| e.to_string())?;
+    // DNS and every TCP attempt share one `timeout`, so a stalled network
+    // can't hold the worker (and app exit) for a timeout per address.
+    let deadline = Instant::now() + timeout;
+    let target = (host.to_string(), port);
+    let addrs = resolve_within(
+        move || target.to_socket_addrs().map(Vec::from_iter),
+        timeout,
+    )?;
     let mut last = String::from("no address");
     for addr in addrs {
-        match TcpStream::connect_timeout(&addr, timeout) {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err("connect timed out".into());
+        }
+        match TcpStream::connect_timeout(&addr, left) {
             Ok(stream) => {
                 stream
                     .set_read_timeout(Some(timeout))
@@ -77,6 +90,25 @@ fn open(
         }
     }
     Err(last)
+}
+
+/// Run the DNS `lookup`, giving up after `timeout`. The system resolver has no
+/// timeout of its own, so it runs on a thread that is left to finish alone.
+fn resolve_within<F>(lookup: F, timeout: Duration) -> Result<Vec<SocketAddr>, String>
+where
+    F: FnOnce() -> std::io::Result<Vec<SocketAddr>> + Send + 'static,
+{
+    let (tx, rx) = mpsc::channel();
+    thread::Builder::new()
+        .name("twitch-dns".into())
+        .spawn(move || {
+            let _ = tx.send(lookup());
+        })
+        .map_err(|e| e.to_string())?;
+    match rx.recv_timeout(timeout) {
+        Ok(found) => found.map_err(|e| e.to_string()),
+        Err(_) => Err("DNS lookup timed out".into()),
+    }
 }
 
 /// The TCP socket under a plain or rustls stream (the only two built here;
@@ -111,9 +143,6 @@ impl Socket for Tungstenite {
 mod tests {
     use super::*;
     use std::net::TcpListener;
-    use std::sync::mpsc;
-    use std::thread;
-    use std::time::Instant;
     use tungstenite::protocol::CloseFrame;
     use tungstenite::protocol::frame::coding::CloseCode;
 
@@ -189,6 +218,37 @@ mod tests {
         let url = format!("ws://{}/ws", listener.local_addr().unwrap());
         drop(listener);
         assert!(open(&url).is_err());
+    }
+
+    #[test]
+    fn a_dns_lookup_that_stalls_gives_up_at_the_timeout() {
+        let began = Instant::now();
+        let stalled = resolve_within(
+            || {
+                thread::sleep(Duration::from_secs(3));
+                Ok(Vec::new())
+            },
+            Duration::from_millis(50),
+        );
+        assert!(
+            began.elapsed() < Duration::from_secs(1),
+            "{:?}",
+            began.elapsed()
+        );
+        assert_eq!(stalled, Err("DNS lookup timed out".to_string()));
+
+        let local: SocketAddr = "127.0.0.1:4455".parse().unwrap();
+        assert_eq!(
+            resolve_within(move || Ok(vec![local]), Duration::from_secs(1)),
+            Ok(vec![local])
+        );
+        assert_eq!(
+            resolve_within(
+                || Err(std::io::Error::other("synthetic no such host")),
+                Duration::from_secs(1)
+            ),
+            Err("synthetic no such host".to_string())
+        );
     }
 
     #[test]

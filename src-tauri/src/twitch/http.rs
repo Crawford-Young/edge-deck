@@ -1,6 +1,7 @@
 //! The HTTP transport the worker is handed: a request in, the status and body
 //! out. Production is `ureq_http`; tests pass a scripted fake.
 
+use std::fmt;
 use std::time::Duration;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -9,7 +10,7 @@ pub enum Method {
     Post,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum Body {
     None,
     /// `application/x-www-form-urlencoded`.
@@ -18,12 +19,60 @@ pub enum Body {
     Json(String),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Request {
     pub method: Method,
     pub url: String,
     pub headers: Vec<(&'static str, String)>,
     pub body: Body,
+}
+
+const REDACTED: &str = "<redacted>";
+/// Form fields that carry a token or a one-time code.
+const SECRET_FIELDS: [&str; 3] = ["refresh_token", "device_code", "access_token"];
+
+/// `pairs` with the value of each `secret` name replaced.
+fn redacted<'a>(
+    pairs: &'a [(&'static str, String)],
+    secret: impl Fn(&str) -> bool + 'a,
+) -> impl Iterator<Item = (&'static str, &'a str)> + 'a {
+    pairs.iter().map(move |(name, value)| {
+        (
+            *name,
+            if secret(name) {
+                REDACTED
+            } else {
+                value.as_str()
+            },
+        )
+    })
+}
+
+// Debug never prints a token: requests end up in error messages and logs.
+impl fmt::Debug for Body {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Body::None => f.write_str("None"),
+            Body::Form(fields) => f
+                .debug_tuple("Form")
+                .field(&redacted(fields, |n| SECRET_FIELDS.contains(&n)).collect::<Vec<_>>())
+                .finish(),
+            Body::Json(json) => f.debug_tuple("Json").field(json).finish(),
+        }
+    }
+}
+
+impl fmt::Debug for Request {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let headers: Vec<_> =
+            redacted(&self.headers, |n| n.eq_ignore_ascii_case("authorization")).collect();
+        f.debug_struct("Request")
+            .field("method", &self.method)
+            .field("url", &self.url)
+            .field("headers", &headers)
+            .field("body", &self.body)
+            .finish()
+    }
 }
 
 impl Request {
@@ -281,5 +330,40 @@ mod tests {
         assert_eq!(request.form_value("a"), Some("1"));
         assert_eq!(request.form_value("b"), None);
         assert_eq!(Request::get("u").form_value("a"), None);
+    }
+
+    #[test]
+    fn debug_redacts_the_token_header_and_the_secret_form_fields() {
+        let request = Request::post(
+            "https://example.test/token",
+            Body::Form(vec![
+                ("client_id", "synthetic-client".into()),
+                ("grant_type", "refresh_token".into()),
+                ("refresh_token", "synthetic-refresh-secret".into()),
+                ("device_code", "synthetic-device-secret".into()),
+                ("access_token", "synthetic-access-secret".into()),
+            ]),
+        )
+        .header("Authorization", "Bearer synthetic-bearer-secret")
+        .header("Client-Id", "synthetic-client");
+        let shown = format!("{request:?}");
+        for secret in [
+            "synthetic-refresh-secret",
+            "synthetic-device-secret",
+            "synthetic-access-secret",
+            "synthetic-bearer-secret",
+        ] {
+            assert!(!shown.contains(secret), "{secret} in {shown}");
+        }
+        assert!(shown.contains("synthetic-client"), "{shown}");
+        assert!(shown.contains("https://example.test/token"), "{shown}");
+        assert!(shown.contains("grant_type"), "{shown}");
+        assert!(shown.contains("<redacted>"), "{shown}");
+        // A lower-case header name is the same header.
+        let lower = Request::get("u").header("authorization", "OAuth synthetic-oauth-secret");
+        assert!(!format!("{lower:?}").contains("synthetic-oauth-secret"));
+        // A body shown on its own is redacted too.
+        let body = Body::Form(vec![("refresh_token", "synthetic-refresh-secret".into())]);
+        assert!(!format!("{body:?}").contains("synthetic-refresh-secret"));
     }
 }

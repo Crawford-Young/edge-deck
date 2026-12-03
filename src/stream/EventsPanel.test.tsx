@@ -21,6 +21,7 @@ const state = (extra: Partial<TwitchState>): TwitchState => ({
   chat: [],
   events: [],
   viewers: null,
+  refused: [],
   ...extra,
 })
 
@@ -49,6 +50,42 @@ describe('EventsPanel', () => {
   it('counts one event in the singular', () => {
     const region = show(state({ events: [event(1)] }))
     expect(within(region).getByText('1 event so far')).toBeInTheDocument()
+  })
+
+  it('says which event kinds Twitch refused, by name, and leaves chat to the Chat panel', () => {
+    const region = show(
+      state({
+        refused: [
+          { subscription: 'channel.chat.message', reason: 'synthetic chat reason' },
+          { subscription: 'channel.follow', reason: 'synthetic missing scope' },
+          { subscription: 'channel.subscription.gift', reason: 'HTTP 400' },
+          { subscription: 'channel.future.kind', reason: 'synthetic unknown' },
+        ],
+      }),
+    )
+    expect(
+      within(region).getByText("Follows won't show: synthetic missing scope"),
+    ).toBeInTheDocument()
+    expect(within(region).getByText("Gift subs won't show: HTTP 400")).toBeInTheDocument()
+    expect(
+      within(region).getByText("channel.future.kind won't show: synthetic unknown"),
+    ).toBeInTheDocument()
+    expect(within(region).queryByText(/synthetic chat reason/)).toBeNull()
+  })
+
+  it('names subs, resubs, raids and bits plainly', () => {
+    const region = show(
+      state({
+        refused: [
+          'channel.subscribe',
+          'channel.subscription.message',
+          'channel.raid',
+          'channel.cheer',
+        ].map((subscription) => ({ subscription, reason: 'r' })),
+      }),
+    )
+    for (const label of ['Subs', 'Resubs', 'Raids', 'Bits'])
+      expect(within(region).getByText(`${label} won't show: r`)).toBeInTheDocument()
   })
 
   it('names the signed-in account and signs out with a touch-sized button', () => {

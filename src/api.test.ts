@@ -242,6 +242,7 @@ const twitchSample: TwitchState = {
   chat: [{ id: 'c1', user: 'Viewer_One', color: null, text: 'hello', atMs: 5 }],
   events: [{ id: 'e1', kind: 'raid', user: 'Other_Channel', detail: '12 viewers', atMs: 6 }],
   viewers: 37,
+  refused: [],
 }
 
 describe('twitchState', () => {
@@ -288,6 +289,7 @@ describe('onTwitchState', () => {
       chat: [],
       events: [],
       viewers: null,
+      refused: [],
     }
     handler({ payload: pending })
     handler({ payload: twitchSample })

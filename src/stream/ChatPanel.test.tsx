@@ -18,6 +18,7 @@ const state = (extra: Partial<TwitchState>): TwitchState => ({
   chat: [],
   events: [],
   viewers: null,
+  refused: [],
   ...extra,
 })
 
@@ -41,6 +42,24 @@ describe('ChatPanel', () => {
   it('counts one message in the singular', () => {
     const region = show(state({ chat: [line(1)] }))
     expect(within(region).getByText('1 message so far')).toBeInTheDocument()
+  })
+
+  it('says why chat is empty when Twitch refused its subscription, and ignores event refusals', () => {
+    const region = show(
+      state({
+        refused: [
+          { subscription: 'channel.chat.message', reason: 'synthetic missing scope' },
+          { subscription: 'channel.follow', reason: 'synthetic other reason' },
+        ],
+      }),
+    )
+    expect(within(region).getByText("Chat won't show: synthetic missing scope")).toBeInTheDocument()
+    expect(within(region).queryByText(/synthetic other reason/)).toBeNull()
+  })
+
+  it('says nothing about refusals when there are none', () => {
+    const region = show(state({}))
+    expect(within(region).queryByText(/won't show/)).toBeNull()
   })
 
   it('shows the sign-in state instead of the list when not signed in', () => {
