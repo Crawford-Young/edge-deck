@@ -4,6 +4,7 @@ mod focus;
 mod github;
 mod obs;
 mod placement;
+mod twitch;
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -191,6 +192,32 @@ fn start_obs_watcher(app: &tauri::App) {
     app.manage(watcher);
 }
 
+/// Current Twitch state, for a webview that mounts after the last `twitch-state` event.
+#[tauri::command]
+fn twitch_state(twitch: tauri::State<'_, twitch::Twitch>) -> twitch::TwitchState {
+    twitch.current()
+}
+
+/// Start Twitch sign-in; the device code arrives in `twitch-state`.
+#[tauri::command]
+fn twitch_sign_in(twitch: tauri::State<'_, twitch::Twitch>) {
+    twitch.sign_in();
+}
+
+/// Forget the Twitch tokens and feeds.
+#[tauri::command]
+fn twitch_sign_out(twitch: tauri::State<'_, twitch::Twitch>) {
+    twitch.sign_out();
+}
+
+/// Start the Twitch worker; with no client ID compiled in it stays `not-configured`.
+fn start_twitch(app: &tauri::App) {
+    let handle = app.handle().clone();
+    app.manage(twitch::start(now_ms, move |state| {
+        let _ = handle.emit("twitch-state", state);
+    }));
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -198,11 +225,15 @@ pub fn run() {
             obs_state,
             github_state,
             focus_terminal,
-            code_snapshot
+            code_snapshot,
+            twitch_state,
+            twitch_sign_in,
+            twitch_sign_out
         ])
         .setup(|app| {
             start_obs_watcher(app);
             start_github_refresher(app);
+            start_twitch(app);
             manage_code_engine(app);
             let placement = place_main_window(app)?;
             start_cursor_restore(app, &placement);
@@ -217,6 +248,9 @@ pub fn run() {
                 }
                 if let Some(refresher) = app.try_state::<Refresher>() {
                     refresher.stop();
+                }
+                if let Some(twitch) = app.try_state::<twitch::Twitch>() {
+                    twitch.stop();
                 }
                 if let Some(restorer) = app.try_state::<cursor::Restorer>() {
                     restorer.stop();

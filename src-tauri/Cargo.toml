@@ -18,7 +18,12 @@ base64 = "0.23.1"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 sha2 = "0.11.1"
-tungstenite = "0.30.0"
+# wss for Twitch EventSub; rustls with webpki roots, the ring provider ureq enables.
+tungstenite = { version = "0.30.0", features = ["rustls-tls-webpki-roots"] }
+# Twitch OAuth and Helix calls: a small blocking HTTP client over rustls.
+ureq = { version = "3.5.2", default-features = false, features = ["rustls"] }
+# Twitch tokens in the OS credential store (the store itself is per-platform below).
+keyring-core = "1.1.0"
 # The ingest engine and live views behind the Code setup. Pinned to strate main.
 strate-core = { git = "https://github.com/Crawford-Young/strate", rev = "00569e9" }
 # The reader connection type strate-core's views take; same version strate-core locks.
@@ -27,6 +32,8 @@ rusqlite = "0.41.1"
 # Terminal focus and the cursor restore. Same version tauri already locks, so no
 # second copy builds.
 [target.'cfg(windows)'.dependencies]
+# Windows Credential Manager behind keyring-core, for the Twitch tokens.
+windows-native-keyring-store = { version = "1.1.0", default-features = false }
 windows = { version = "0.62.2", features = [
   "Win32_Foundation",
   "Win32_Graphics_Gdi",
