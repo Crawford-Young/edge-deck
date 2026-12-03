@@ -113,7 +113,7 @@ const seededRandom = (): (() => number) => {
 
 /**
  * Dense bounds count only the height of a root's or hub's label, whose width depends on its text.
- * An agent that needs you is labelled too, but its state moves no node, so it never re-lays out.
+ * A needs-you state changes no label room (leaves are never labelled), so it never re-lays out.
  */
 const boundsOf = (nodes: readonly SimNode[], dense: boolean): Bounds => {
   if (nodes.length === 0) return { x: 0, y: 0, width: 0, height: 0 }
