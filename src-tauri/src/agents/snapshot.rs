@@ -5,6 +5,7 @@ use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use rusqlite::Connection;
 use serde::Serialize;
@@ -119,6 +120,22 @@ pub fn wait_order(a: Option<i64>, b: Option<i64>) -> Ordering {
 pub struct Reader {
     db: PathBuf,
     conn: Mutex<Option<Connection>>,
+    started: Instant,
+    seen_live: Mutex<bool>,
+}
+
+/// The one log line for #16's timed probe: how long after the reader was
+/// made the first snapshot with a live agent came back. `None` before that
+/// and every time after.
+pub fn first_live_line(seen: &mut bool, live_agents: usize, since: Duration) -> Option<String> {
+    if *seen || live_agents == 0 {
+        return None;
+    }
+    *seen = true;
+    Some(format!(
+        "edge-deck: first live agents ({live_agents}) {} ms after start",
+        since.as_millis()
+    ))
 }
 
 impl Reader {
@@ -126,6 +143,8 @@ impl Reader {
         Self {
             db,
             conn: Mutex::new(None),
+            started: Instant::now(),
+            seen_live: Mutex::new(false),
         }
     }
 
@@ -139,10 +158,20 @@ impl Reader {
             *slot = Some(conn);
         }
         let conn = slot.as_ref().expect("the reader was just opened");
-        snapshot(conn, now_ms).map_err(|e| {
+        let snap = snapshot(conn, now_ms).map_err(|e| {
             *slot = None;
             format!("the Code store did not read: {e}")
-        })
+        })?;
+        let mut seen = self
+            .seen_live
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(line) =
+            first_live_line(&mut seen, snap.header.live_agents, self.started.elapsed())
+        {
+            eprintln!("{line}");
+        }
+        Ok(snap)
     }
 }
 
@@ -307,5 +336,24 @@ fn wait(row: &NeedsYou, graphs: &[LiveGraph], focus: &HashMap<String, Focus>) ->
         }),
         since_ms: row.since_ms,
         focus,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn first_live_line_logs_once_at_the_first_live_agent() {
+        let mut seen = false;
+        let at = Duration::from_millis(4_250);
+        assert_eq!(first_live_line(&mut seen, 0, at), None, "nothing live yet");
+        assert!(!seen);
+        assert_eq!(
+            first_live_line(&mut seen, 3, at).as_deref(),
+            Some("edge-deck: first live agents (3) 4250 ms after start")
+        );
+        assert_eq!(first_live_line(&mut seen, 5, at * 2), None, "only once");
+        assert_eq!(first_live_line(&mut seen, 0, at * 3), None);
     }
 }
