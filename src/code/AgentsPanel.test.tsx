@@ -248,7 +248,7 @@ describe('AgentsPanel cloud roster states', () => {
     ).toBeVisible()
   })
 
-  it('keeps the status line to one line: truncated with an ellipsis, clear of Re-fit, full text on hover', () => {
+  it('keeps the status line to one line: truncated with an ellipsis, clear of Re-fit', () => {
     const reason = 'a very long reason '.repeat(20).trim()
     const down = cloud({ status: 'unavailable', reason, writtenAtMs: null, islands: [] })
     render(<AgentsPanel islands={[]} liveAgents={0} cloud={down} />)
