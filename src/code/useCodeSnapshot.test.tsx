@@ -14,6 +14,7 @@ const snap = (needYou: number): CodeSnapshot => ({
   graphs: [],
   needsYou: [],
   header: { startedAtMs: null, sessionCostUsd: null, todayUsd: 0, liveAgents: 0, needYou },
+  cloud: { status: 'off', reason: null, writtenAtMs: null, liveCloud: 0, islands: [] },
 })
 
 async function mount(wrapper?: typeof StrictMode) {

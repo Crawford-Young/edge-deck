@@ -11,10 +11,12 @@
 //!     // `strate-dev.db`
 //! pub fn config_root(claude_config_dir: Option<OsString>, home: Option<PathBuf>)
 //!     -> Option<PathBuf>                    // the way strate resolves it
-//! pub fn engine_config(root: PathBuf, app_data: &Path, claude: Option<PathBuf>)
-//!     -> strate_core::engine::Config
+//! pub const CLOUD_ROSTER: &str              // "Crawford-Young/docs#5"
+//! pub fn engine_config(root: PathBuf, app_data: &Path, claude: Option<PathBuf>,
+//!     gh: strate_core::cloud::Runner) -> strate_core::engine::Config
 //!     // root, db = store_path(app_data), poll.every = POLL_EVERY, registry =
-//!     // cli_runner(claude) when given, github and hooks off, debounce default
+//!     // cli_runner(claude) when given, cloud = CLOUD_ROSTER read through `gh`
+//!     // every cloud::EVERY, github and hooks off, debounce default
 //! pub fn start(config: Config, on_change: impl FnMut() + Send + 'static)
 //!     -> Result<Engine, String>             // Err, never a panic
 //! pub fn snapshot(conn: &rusqlite::Connection, now_ms: i64)
@@ -28,16 +30,27 @@
 //! ```
 //!
 //! `Snapshot: Serialize`, camelCase:
-//! `{ graphs, needsYou, header }`.
+//! `{ graphs, needsYou, header, cloud }`.
 //! - `graphs[]`: `{ sessionId, startedAtMs, sessionCostUsd, agents[], edges[] }`,
-//!   one per live root session, oldest root (smallest `startedAtMs`, null
-//!   last, then sessionId) first.
+//!   one per live root session on this PC (never a cloud one), oldest root
+//!   (smallest `startedAtMs`, null last, then sessionId) first.
 //! - `agents[]`: `{ id, parent, kind, role, chargeKey, name, state, costUsd,
 //!   contextPct, depth, focus }`; `depth` is 0 on the root orchestrator.
 //! - `edges[]`: `{ parent, child, kind }`.
-//! - `needsYou[]`: `{ label, waitingFor, sinceMs, focus }`, longest wait first.
+//! - `needsYou[]`: `{ label, waitingFor, sinceMs, focus, source, url }`, local
+//!   and cloud, longest wait first; `source` is `local` or `cloud`; a cloud
+//!   wait is labelled by its session's title, waits "blocked in the cloud",
+//!   has no focus and carries its claude.ai `url`.
 //! - `header`: `{ startedAtMs, sessionCostUsd, todayUsd, liveAgents, needYou }`
-//!   of the oldest live root; `todayUsd` is 0 with no spend.
+//!   of the oldest live local root; `todayUsd` is 0 with no spend; `needYou`
+//!   counts every row of `needsYou`.
+//! - `cloud`: `{ status, reason, writtenAtMs, liveCloud, islands[] }`; status
+//!   `off` before any roster read, `unavailable` (with `reason`) after a
+//!   failed one, `stale` past strate-core's `STALE_AFTER`, else `ok`; the
+//!   last good roster stays drawn. `islands[]`: `{ sessionId, nodes[],
+//!   edges[] }` per top-level session; `nodes[]`: `{ id, title, status,
+//!   model, url, depth }` with status `working | blocked | review-ready |
+//!   completed | failed`; `edges[]`: `{ parent, child }`.
 //! - `focus`: `{ pid, sessionId, kind, title }` or null; `pid` is a u32 (0 when
 //!   the session has no pid), `kind` is `interactive` or `background`
 //!   (the registry's kind); a background session's `sessionId` is its bg id.
@@ -55,6 +68,7 @@ use std::time::Duration;
 use edge_deck_lib::agents;
 use rusqlite::{Connection, params};
 use serde_json::{Value, json};
+use strate_core::cloud;
 use strate_core::discovery::{AgentRef, Graph, Link, SubagentMeta, SubagentNode};
 use strate_core::engine::{DEBOUNCE, Engine};
 use strate_core::hooks::{Hook, HookEvent};
@@ -1067,7 +1081,7 @@ fn the_config_dir_resolves_like_strate_does() {
 #[test]
 fn the_engine_config_puts_the_store_in_app_data_and_keeps_default_timing() {
     let app_data = Path::new("/app-data/edge-deck");
-    let config = agents::engine_config(PathBuf::from("/cfg/root"), app_data, None);
+    let config = agents::engine_config(PathBuf::from("/cfg/root"), app_data, None, no_gh());
     assert_eq!(config.root, PathBuf::from("/cfg/root"));
     assert_eq!(config.db, agents::store_path(app_data));
     assert_eq!(config.poll.every, agents::POLL_EVERY);
@@ -1080,6 +1094,7 @@ fn the_engine_config_puts_the_store_in_app_data_and_keeps_default_timing() {
         PathBuf::from("/cfg/root"),
         app_data,
         Some(PathBuf::from("/bin/claude")),
+        no_gh(),
     );
     assert!(with_claude.registry.is_some());
 }
@@ -1088,7 +1103,7 @@ fn the_engine_config_puts_the_store_in_app_data_and_keeps_default_timing() {
 fn the_engine_starts_into_its_own_store_and_stops() {
     let root = scratch("engine-root");
     let app_data = scratch("engine-data");
-    let config = agents::engine_config(root.to_path_buf(), &app_data, None);
+    let config = agents::engine_config(root.to_path_buf(), &app_data, None, no_gh());
     let engine: Engine = agents::start(config, || {}).expect("engine starts");
     assert!(agents::store_path(&app_data).is_file());
     engine.stop();
@@ -1099,8 +1114,337 @@ fn a_store_that_cannot_open_is_an_error_the_app_survives() {
     let root = scratch("bad-root");
     let data = scratch("bad-data");
     let app_data = data.join("no-such-dir");
-    let config = agents::engine_config(root.to_path_buf(), &app_data, None);
+    let config = agents::engine_config(root.to_path_buf(), &app_data, None, no_gh());
     let started = agents::start(config, || {});
     assert!(started.is_err());
     assert!(!started.err().expect("error").is_empty());
+}
+
+/// A `gh` that is never there: the engine's cloud thread reads no roster.
+fn no_gh() -> cloud::Runner {
+    Box::new(|_| Err(std::io::Error::other("no gh in tests")))
+}
+
+#[test]
+fn the_cloud_lane_reads_the_company_roster_through_the_gh_it_is_given() {
+    assert_eq!(agents::CLOUD_ROSTER, "Crawford-Young/docs#5");
+    let seen: Arc<std::sync::Mutex<Vec<Vec<String>>>> = Arc::default();
+    let calls = Arc::clone(&seen);
+    let gh: cloud::Runner = Box::new(move |args| {
+        calls.lock().expect("calls").push(args.to_vec());
+        Ok(b"[]".to_vec())
+    });
+    let config = agents::engine_config(
+        PathBuf::from("/cfg/root"),
+        Path::new("/app-data/edge-deck"),
+        None,
+        gh,
+    );
+    let mut options = config.cloud.expect("the cloud lane is on");
+    assert_eq!(options.source.to_string(), agents::CLOUD_ROSTER);
+    assert_eq!(options.every, cloud::EVERY);
+    let err = cloud::fetch(&mut options.runner, &options.source).expect_err("no comments");
+    assert!(err.contains("no roster comment"), "{err}");
+    let calls = seen.lock().expect("calls");
+    assert_eq!(calls.len(), 1, "one page through the injected gh");
+    assert_eq!(calls[0][0], "api");
+    assert!(
+        calls[0][1].starts_with("repos/Crawford-Young/docs/issues/5/comments"),
+        "{:?}",
+        calls[0]
+    );
+}
+
+// ---- cloud ----
+
+// 2026-10-08T11:59:00Z: a minute before NOW_MS.
+const FRESH: &str = "2026-10-08T11:59:00Z";
+const FRESH_MS: i64 = NOW_MS - 60_000;
+// 2026-10-08T11:29:00Z: 31 minutes before NOW_MS, past STALE_AFTER.
+const OLD: &str = "2026-10-08T11:29:00Z";
+// When each session last changed: 2026-10-08T11:58:00Z.
+const CHANGED_AT: &str = "2026-10-08T11:58:00Z";
+const CHANGED_MS: i64 = NOW_MS - 120_000;
+
+fn session(
+    id: &str,
+    parent: Option<&str>,
+    title: &str,
+    status: cloud::Status,
+    model: Option<&str>,
+    url: Option<&str>,
+) -> cloud::Session {
+    cloud::Session {
+        id: id.into(),
+        parent_id: parent.map(Into::into),
+        title: title.into(),
+        status,
+        model: model.map(Into::into),
+        tags: Vec::new(),
+        updated_at: CHANGED_AT.into(),
+        url: url.map(Into::into),
+    }
+}
+
+/// A synthetic company, in roster order:
+/// - `c-lead` (working, a url) directs `c-dir-a` (blocked, a url) and
+///   `c-dir-b` (review-ready, a model, no url); `c-dir-a` directs `c-w1`
+///   (completed).
+/// - `c-solo`: a second root, failed.
+fn roster(written_at: &str) -> cloud::Roster {
+    use cloud::Status::{Blocked, Completed, Failed, ReviewReady, Working};
+    cloud::Roster {
+        comment_id: 1,
+        written_at: written_at.into(),
+        written_at_ms: cloud::parse_time(written_at).expect("an RFC 3339 stamp"),
+        sessions: vec![
+            session(
+                "c-lead",
+                None,
+                "director_company",
+                Working,
+                Some("model-a"),
+                Some("https://claude.ai/code/session_lead"),
+            ),
+            session(
+                "c-dir-a",
+                Some("c-lead"),
+                "repo-director_alpha",
+                Blocked,
+                None,
+                Some("https://claude.ai/code/session_dira"),
+            ),
+            session(
+                "c-w1",
+                Some("c-dir-a"),
+                "implementer_one",
+                Completed,
+                None,
+                None,
+            ),
+            session(
+                "c-dir-b",
+                Some("c-lead"),
+                "repo-director_beta",
+                ReviewReady,
+                Some("model-b"),
+                None,
+            ),
+            session("c-solo", None, "solo_run", Failed, None, None),
+        ],
+    }
+}
+
+/// The snapshot of a store holding the [`fill`] sessions when `local`, then
+/// each of `reads` stored in turn (a roster, or a failed read's reason).
+fn cloud_fixture(tag: &str, local: bool, reads: &[Result<cloud::Roster, &str>]) -> Value {
+    let dir = scratch(tag);
+    let db = dir.join("cloud.db");
+    let mut store = Store::open(&db).expect("store");
+    if local {
+        fill(&mut store);
+    }
+    for read in reads {
+        match read {
+            Ok(roster) => store
+                .cloud_replace(agents::CLOUD_ROSTER, roster, NOW_MS)
+                .expect("roster"),
+            Err(error) => store
+                .cloud_record_error(agents::CLOUD_ROSTER, error, NOW_MS)
+                .expect("error"),
+        }
+    }
+    let conn = Store::open_reader(&db).expect("reader");
+    serde_json::to_value(agents::snapshot(&conn, NOW_MS).expect("snapshot")).expect("json")
+}
+
+fn node<'a>(island: &'a Value, title: &str) -> &'a Value {
+    island["nodes"]
+        .as_array()
+        .expect("nodes")
+        .iter()
+        .find(|n| n["title"] == title)
+        .unwrap_or_else(|| panic!("no node {title}: {island}"))
+}
+
+#[test]
+fn with_no_roster_read_the_cloud_is_off_and_empty() {
+    let snap = cloud_fixture("cloud-off", false, &[]);
+    assert_eq!(
+        snap["cloud"],
+        json!({
+            "status": "off",
+            "reason": null,
+            "writtenAtMs": null,
+            "liveCloud": 0,
+            "islands": [],
+        })
+    );
+}
+
+#[test]
+fn a_fresh_roster_is_ok_with_one_island_per_top_level_session_in_roster_order() {
+    let snap = cloud_fixture("cloud-ok", false, &[Ok(roster(FRESH))]);
+    let cloud = &snap["cloud"];
+    assert_eq!(cloud["status"], "ok");
+    assert_eq!(cloud["reason"], Value::Null);
+    assert_eq!(cloud["writtenAtMs"], FRESH_MS);
+    let islands = cloud["islands"].as_array().expect("islands");
+    let roots: Vec<&str> = islands
+        .iter()
+        .map(|i| i["sessionId"].as_str().expect("sessionId"))
+        .collect();
+    assert_eq!(roots, ["c-lead", "c-solo"]);
+    assert_eq!(islands[0]["nodes"].as_array().expect("nodes").len(), 4);
+    assert_eq!(islands[1]["nodes"].as_array().expect("nodes").len(), 1);
+}
+
+#[test]
+fn a_cloud_node_carries_title_status_model_url_and_depth_only() {
+    let snap = cloud_fixture("cloud-nodes", false, &[Ok(roster(FRESH))]);
+    let company = &snap["cloud"]["islands"][0];
+    let lead = node(company, "director_company");
+    let mut keys: Vec<&str> = lead
+        .as_object()
+        .expect("a node object")
+        .keys()
+        .map(String::as_str)
+        .collect();
+    keys.sort_unstable();
+    assert_eq!(keys, ["depth", "id", "model", "status", "title", "url"]);
+    assert!(lead["id"].is_i64());
+    assert_eq!(lead["status"], "working");
+    assert_eq!(lead["model"], "model-a");
+    assert_eq!(lead["url"], "https://claude.ai/code/session_lead");
+    assert_eq!(lead["depth"], 0);
+    let dir_a = node(company, "repo-director_alpha");
+    assert_eq!(
+        (&dir_a["status"], &dir_a["depth"], &dir_a["model"]),
+        (&json!("blocked"), &json!(1), &Value::Null)
+    );
+    let worker = node(company, "implementer_one");
+    assert_eq!(
+        (&worker["status"], &worker["depth"], &worker["url"]),
+        (&json!("completed"), &json!(2), &Value::Null)
+    );
+    let dir_b = node(company, "repo-director_beta");
+    assert_eq!(dir_b["status"], "review-ready");
+    assert_eq!(dir_b["model"], "model-b");
+    assert_eq!(dir_b["url"], Value::Null);
+    let solo = node(&snap["cloud"]["islands"][1], "solo_run");
+    assert_eq!(
+        (&solo["status"], &solo["depth"]),
+        (&json!("failed"), &json!(0))
+    );
+}
+
+#[test]
+fn cloud_edges_run_parent_to_child_by_node_id() {
+    let snap = cloud_fixture("cloud-edges", false, &[Ok(roster(FRESH))]);
+    let company = &snap["cloud"]["islands"][0];
+    let id = |title: &str| node(company, title)["id"].clone();
+    let key = |e: &Value| (e["parent"].as_i64(), e["child"].as_i64());
+    let mut edges: Vec<Value> = company["edges"].as_array().expect("edges").clone();
+    edges.sort_by_key(key);
+    let mut want = vec![
+        json!({"parent": id("director_company"), "child": id("repo-director_alpha")}),
+        json!({"parent": id("director_company"), "child": id("repo-director_beta")}),
+        json!({"parent": id("repo-director_alpha"), "child": id("implementer_one")}),
+    ];
+    want.sort_by_key(key);
+    assert_eq!(edges, want);
+    assert_eq!(snap["cloud"]["islands"][1]["edges"], json!([]));
+}
+
+#[test]
+fn live_cloud_counts_the_sessions_not_completed_or_failed() {
+    let snap = cloud_fixture("cloud-live", false, &[Ok(roster(FRESH))]);
+    // Working, blocked and review-ready; completed and failed run no more.
+    assert_eq!(snap["cloud"]["liveCloud"], 3);
+}
+
+#[test]
+fn an_old_roster_is_stale_and_still_drawn() {
+    let snap = cloud_fixture("cloud-stale", false, &[Ok(roster(OLD))]);
+    let cloud = &snap["cloud"];
+    assert_eq!(cloud["status"], "stale");
+    assert_eq!(cloud["reason"], Value::Null);
+    assert_eq!(cloud["writtenAtMs"], cloud::parse_time(OLD).expect("stamp"));
+    assert_eq!(cloud["islands"].as_array().expect("islands").len(), 2);
+}
+
+#[test]
+fn a_failed_read_is_unavailable_with_its_reason_and_keeps_the_last_roster() {
+    let snap = cloud_fixture(
+        "cloud-failed",
+        false,
+        &[Ok(roster(FRESH)), Err("gh: signed out")],
+    );
+    let cloud = &snap["cloud"];
+    assert_eq!(cloud["status"], "unavailable");
+    assert_eq!(cloud["reason"], "gh: signed out");
+    assert_eq!(cloud["writtenAtMs"], FRESH_MS);
+    assert_eq!(cloud["islands"].as_array().expect("islands").len(), 2);
+}
+
+#[test]
+fn a_roster_never_read_is_unavailable_with_its_reason() {
+    let snap = cloud_fixture(
+        "cloud-never",
+        false,
+        &[Err("no roster comment on the issue")],
+    );
+    assert_eq!(
+        snap["cloud"],
+        json!({
+            "status": "unavailable",
+            "reason": "no roster comment on the issue",
+            "writtenAtMs": null,
+            "liveCloud": 0,
+            "islands": [],
+        })
+    );
+}
+
+#[test]
+fn cloud_sessions_never_join_the_local_graphs_or_header() {
+    let snap = cloud_fixture("cloud-local", true, &[Ok(roster(FRESH))]);
+    let sessions: Vec<&str> = snap["graphs"]
+        .as_array()
+        .expect("graphs")
+        .iter()
+        .map(|g| g["sessionId"].as_str().expect("sessionId"))
+        .collect();
+    assert_eq!(sessions, ["s-beta", "s-alpha", "s-gamma"]);
+    assert_eq!(snap["header"]["liveAgents"], 5);
+    assert_eq!(snap["header"]["startedAtMs"], 1_790_999_000_000_i64);
+    assert_eq!(
+        snap["cloud"]["islands"].as_array().expect("islands").len(),
+        2
+    );
+}
+
+#[test]
+fn a_blocked_cloud_session_is_a_cloud_wait_with_its_page() {
+    let snap = cloud_fixture("cloud-wait", true, &[Ok(roster(FRESH))]);
+    let rows = snap["needsYou"].as_array().expect("needsYou");
+    assert_eq!(rows.len(), 3, "{rows:?}");
+    assert_eq!(snap["header"]["needYou"], 3);
+    // The local waits start at 5000 and 6000; the cloud one long after.
+    assert_eq!(
+        rows[2],
+        json!({
+            "label": "repo-director_alpha",
+            "waitingFor": "blocked in the cloud",
+            "sinceMs": CHANGED_MS,
+            "focus": null,
+            "source": "cloud",
+            "url": "https://claude.ai/code/session_dira",
+        })
+    );
+    for local in &rows[..2] {
+        assert_eq!(local["source"], "local", "{local}");
+        assert_eq!(local["url"], Value::Null, "{local}");
+        assert!(local["focus"].is_object(), "{local}");
+    }
 }

@@ -25,6 +25,8 @@ const wait = (
   waitingFor,
   sinceMs: ageSec === null ? null : NOW - ageSec * 1000,
   focus: withFocus,
+  source: 'local',
+  url: null,
 })
 
 beforeEach(() => {

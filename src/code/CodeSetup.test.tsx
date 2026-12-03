@@ -17,6 +17,7 @@ const snapshot = (over: Partial<CodeSnapshot> = {}): CodeSnapshot => ({
   graphs: [],
   needsYou: [],
   header: { startedAtMs: NOW - 5_000, sessionCostUsd: 1.2, todayUsd: 3, liveAgents: 2, needYou: 1 },
+  cloud: { status: 'off', reason: null, writtenAtMs: null, liveCloud: 0, islands: [] },
   ...over,
 })
 
@@ -91,6 +92,8 @@ describe('CodeSetup', () => {
               waitingFor: 'approve the plan',
               sinceMs: NOW - 45_000,
               focus: null,
+              source: 'local',
+              url: null,
             },
           ],
           graphs: [
@@ -135,7 +138,16 @@ describe('CodeSetup', () => {
     render(
       <CodeSetup
         snapshot={snapshot({
-          needsYou: [{ label: 'Builder', waitingFor: 'pick one', sinceMs: NOW - 9_000, focus: f }],
+          needsYou: [
+            {
+              label: 'Builder',
+              waitingFor: 'pick one',
+              sinceMs: NOW - 9_000,
+              focus: f,
+              source: 'local',
+              url: null,
+            },
+          ],
         })}
       />,
     )

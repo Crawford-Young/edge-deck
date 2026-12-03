@@ -1,8 +1,30 @@
 import { invoke } from '@tauri-apps/api/core'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
-import type { CodeSnapshot, FocusTarget, SessionKind } from './code/types'
+import type {
+  CloudData,
+  CloudEdge,
+  CloudIsland,
+  CloudNode,
+  CloudRosterStatus,
+  CloudStatus,
+  CodeSnapshot,
+  FocusTarget,
+  SessionKind,
+  WaitSource,
+} from './code/types'
 
-export type { CodeSnapshot, FocusTarget, SessionKind }
+export type {
+  CloudData,
+  CloudEdge,
+  CloudIsland,
+  CloudNode,
+  CloudRosterStatus,
+  CloudStatus,
+  CodeSnapshot,
+  FocusTarget,
+  SessionKind,
+  WaitSource,
+}
 
 /** "off" covers OBS closed, its WebSocket server disabled, or no OBS settings file. */
 export type ObsConnection = 'off' | 'connecting' | 'connected' | 'auth-failed'
@@ -76,6 +98,14 @@ export function obsRecord(active: boolean): Promise<void> {
 export function focusTerminal(session: FocusTarget): Promise<void> {
   const { pid, sessionId, title, kind } = session
   return invoke<undefined>('focus_terminal', { pid, sessionId, title, kind })
+}
+
+/**
+ * Open a claude.ai page in the default browser. Rejects with the backend's
+ * message for any URL that is not a plain https://claude.ai/ page.
+ */
+export function openUrl(url: string): Promise<void> {
+  return invoke<undefined>('open_url', { url })
 }
 
 /** Call `cb` on every OBS state change; resolves to the unsubscribe function. */

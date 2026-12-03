@@ -29,7 +29,7 @@ strate-core = { git = "https://github.com/Crawford-Young/strate", rev = "ab33897
 # The reader connection type strate-core's views take; same version strate-core locks.
 rusqlite = "0.43.0"
 
-# Terminal focus and the cursor restore. Same version tauri already locks, so no
+# Terminal focus, the cursor restore and opening claude.ai pages. Same version tauri already locks, so no
 # second copy builds.
 [target.'cfg(windows)'.dependencies]
 # Windows Credential Manager behind keyring-core, for the Twitch tokens.
@@ -45,5 +45,6 @@ windows = { version = "0.62.2", features = [
   "Win32_System_Variant",
   "Win32_UI_Accessibility",
   "Win32_UI_Input",
+  "Win32_UI_Shell",
   "Win32_UI_WindowsAndMessaging",
 ] }

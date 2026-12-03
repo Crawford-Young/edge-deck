@@ -116,6 +116,27 @@ pub fn run_gh(args: &[String]) -> Result<String, GithubStatus> {
     )
 }
 
+/// `run` (a `gh` invocation, [`run_gh`] in the app) as strate-core's cloud
+/// roster runner, so the roster is read through the same `gh` and login as
+/// this panel. A failure becomes a few words strate-core shows after `gh: `.
+pub fn roster_runner(
+    run: impl Fn(&[String]) -> Result<String, GithubStatus> + Send + 'static,
+) -> strate_core::cloud::Runner {
+    Box::new(move |args| {
+        run(args)
+            .map(String::into_bytes)
+            .map_err(|status| std::io::Error::other(roster_failure(status)))
+    })
+}
+
+fn roster_failure(status: GithubStatus) -> &'static str {
+    match status {
+        GithubStatus::GhMissing => "not installed",
+        GithubStatus::SignedOut => "signed out",
+        GithubStatus::Loading | GithubStatus::Ok | GithubStatus::Error => "the request failed",
+    }
+}
+
 /// The retry logic of `run_gh`, with the process `run`ner and the file check
 /// injected: `gh` first, and only when it is missing the install under
 /// `program_files`, if that file exists. Any other first result is returned as is.
@@ -556,5 +577,31 @@ mod tests {
             Err(GithubStatus::Error)
         );
         assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn the_roster_runner_passes_args_through_and_returns_stdout_bytes() {
+        let seen: Calls = Arc::default();
+        let calls = Arc::clone(&seen);
+        let mut runner = roster_runner(move |args: &[String]| {
+            calls.lock().unwrap().push(args.to_vec());
+            Ok("[]".to_string())
+        });
+        let args = strings(&["api", "repos/octo/widgets/issues/1/comments"]);
+        assert_eq!(runner(&args).expect("stdout"), b"[]".to_vec());
+        assert_eq!(*seen.lock().unwrap(), [args]);
+    }
+
+    #[test]
+    fn the_roster_runner_says_why_gh_failed_in_a_few_words() {
+        for (status, reason) in [
+            (GithubStatus::GhMissing, "not installed"),
+            (GithubStatus::SignedOut, "signed out"),
+            (GithubStatus::Error, "the request failed"),
+        ] {
+            let mut runner = roster_runner(move |_: &[String]| Err(status));
+            let err = runner(&strings(&["api"])).expect_err("a failure");
+            assert_eq!(err.to_string(), reason, "{status:?}");
+        }
     }
 }
