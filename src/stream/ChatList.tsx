@@ -1,19 +1,36 @@
+import { LiveFeed } from '@crawfordyoung/ui'
 import type { TwitchChatMessage } from '../api'
+import { readableNameColor } from './nameColor'
 import { Notice } from './Notice'
 
 /**
- * The chat list. A stand-in until @crawfordyoung/ui ships its live-follow feed
- * (component-library#191); swapping that in changes only this file. It fills its
- * slot (a flex column of bounded height) and owns any scrolling inside it.
+ * Live chat, oldest at the top and newest at the bottom, in the library's `LiveFeed`: it
+ * follows new messages until scrolled up, then offers "Back to live". It fills its slot
+ * (a flex column of bounded height) and its log owns the scrolling. The log stays mounted
+ * while empty so a screen reader hears the first message arrive.
  */
 export function ChatList({ chat }: { chat: TwitchChatMessage[] }) {
   return (
-    // Never taller than the slot: a placeholder too long for it clips instead of
-    // pushing the panel or the page.
-    <div className="min-h-0 flex-1 overflow-hidden">
-      <Notice title="Chat appears here">
-        {`${chat.length} ${chat.length === 1 ? 'message' : 'messages'} so far`}
-      </Notice>
-    </div>
+    <LiveFeed
+      size="touch"
+      aria-label="Chat messages"
+      className="flex-1"
+      viewportProps={{ className: 'touch-pan-y' }}
+    >
+      {chat.length === 0 ? (
+        <Notice title="No chat yet" />
+      ) : (
+        <ul className="flex flex-col gap-2 pb-2">
+          {chat.map((message) => (
+            <li key={message.id} className="text-xl break-words">
+              <span className="font-semibold" style={{ color: readableNameColor(message.color) }}>
+                {message.user}
+              </span>{' '}
+              <span>{message.text}</span>
+            </li>
+          ))}
+        </ul>
+      )}
+    </LiveFeed>
   )
 }

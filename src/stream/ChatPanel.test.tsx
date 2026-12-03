@@ -45,15 +45,11 @@ describe('ChatPanel', () => {
     expect(within(region).getByRole('heading', { name: 'Chat' })).toBeInTheDocument()
   })
 
-  it('stands in for the chat list with a placeholder and the message count once signed in', () => {
-    const region = show(state({ chat: [line(1), line(2), line(3)] }))
-    expect(within(region).getByText('Chat appears here')).toBeInTheDocument()
-    expect(within(region).getByText('3 messages so far')).toBeInTheDocument()
-  })
-
-  it('counts one message in the singular', () => {
-    const region = show(state({ chat: [line(1)] }))
-    expect(within(region).getByText('1 message so far')).toBeInTheDocument()
+  it('shows the live chat log once signed in', () => {
+    const region = show(state({ chat: [line(1), line(2)] }))
+    const log = within(region).getByRole('log', { name: 'Chat messages' })
+    expect(within(log).getByText('synthetic line 1')).toBeInTheDocument()
+    expect(within(log).getByText('synthetic line 2')).toBeInTheDocument()
   })
 
   it('says why chat is empty when Twitch refused its subscription, and ignores event refusals', () => {
@@ -77,7 +73,7 @@ describe('ChatPanel', () => {
   it('shows the sign-in state instead of the list when not signed in', () => {
     const region = show(state({ auth: { status: 'signed-out' } }))
     expect(within(region).getByRole('button', { name: 'Sign in to Twitch' })).toBeInTheDocument()
-    expect(within(region).queryByText('Chat appears here')).toBeNull()
+    expect(within(region).queryByRole('log')).toBeNull()
   })
 
   it('shows the checking state while saved tokens validate', () => {
@@ -88,10 +84,11 @@ describe('ChatPanel', () => {
   it('hands scrolling to the list once signed in: the panel body stops scrolling', () => {
     const region = show(state({}))
     expect(within(region).queryByRole('group', { name: 'Chat' })).toBeNull()
-    const list = within(region).getByText('Chat appears here').closest<HTMLElement>(SCROLL_BOX)
+    const list = within(region).getByRole('log', { name: 'Chat messages' })
     // The list's own box, inside the panel body rather than being it.
-    expect(list?.parentElement?.closest(SCROLL_BOX)).not.toBeNull()
-    expectHeightChain(list as HTMLElement, region)
+    expect(list.matches(SCROLL_BOX)).toBe(true)
+    expect(list.parentElement?.closest(SCROLL_BOX)).not.toBeNull()
+    expectHeightChain(list, region)
   })
 
   it('keeps the panel body scrolling for the sign-in states', () => {
