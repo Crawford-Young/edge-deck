@@ -205,7 +205,12 @@ describe('AgentsPanel cloud roster states', () => {
   })
 
   it('says why the roster is unavailable in one line, and opens on Local instead', () => {
-    const down = cloud({ status: 'unavailable', reason: 'gh is signed out', islands: [] })
+    const down = cloud({
+      status: 'unavailable',
+      reason: 'gh is signed out',
+      writtenAtMs: null,
+      islands: [],
+    })
     render(<AgentsPanel islands={[]} liveAgents={0} cloud={down} />)
     expect(tab('Local')).toBeChecked()
     fireEvent.click(tab('Cloud'))
@@ -213,10 +218,75 @@ describe('AgentsPanel cloud roster states', () => {
   })
 
   it('says the roster is unavailable without a reason', () => {
-    const down = cloud({ status: 'unavailable', reason: null, islands: [] })
+    const down = cloud({ status: 'unavailable', reason: null, writtenAtMs: null, islands: [] })
     render(<AgentsPanel islands={[]} liveAgents={0} cloud={down} />)
     fireEvent.click(tab('Cloud'))
     expect(within(region()).getByText('Cloud roster unavailable')).toBeVisible()
+  })
+
+  it('keeps the last good roster’s age beside the reason after a failed read', () => {
+    const down = cloud({
+      status: 'unavailable',
+      reason: 'gh is signed out',
+      writtenAtMs: NOW - 45 * 60_000,
+    })
+    render(<AgentsPanel islands={[]} liveAgents={0} cloud={down} />)
+    fireEvent.click(tab('Cloud'))
+    expect(
+      within(region()).getByText(
+        'Cloud roster unavailable: gh is signed out · roster from 45m 00s ago',
+      ),
+    ).toBeVisible()
+  })
+
+  it('keeps the age without a reason too', () => {
+    const down = cloud({ status: 'unavailable', reason: null, writtenAtMs: NOW - 90_000 })
+    render(<AgentsPanel islands={[]} liveAgents={0} cloud={down} />)
+    fireEvent.click(tab('Cloud'))
+    expect(
+      within(region()).getByText('Cloud roster unavailable · roster from 1m 30s ago'),
+    ).toBeVisible()
+  })
+
+  it('keeps the status line to one line: truncated with an ellipsis, clear of Re-fit, full text on hover', () => {
+    const reason = 'a very long reason '.repeat(20).trim()
+    const down = cloud({ status: 'unavailable', reason, writtenAtMs: null, islands: [] })
+    render(<AgentsPanel islands={[]} liveAgents={0} cloud={down} />)
+    fireEvent.click(tab('Cloud'))
+    const line = within(region()).getByText(`Cloud roster unavailable: ${reason}`)
+    expect(line).toHaveClass('truncate', 'min-w-0')
+    expect(line).toHaveAttribute('title', `Cloud roster unavailable: ${reason}`)
+    // The band ends 128px from the right: Re-fit is 96px plus React Flow's 15px panel margin.
+    expect(line.parentElement).toHaveClass('right-32')
+  })
+
+  it('stays on Cloud when the roster was fine at open and fails later, saying why', () => {
+    const { rerender } = render(<AgentsPanel islands={[]} liveAgents={0} cloud={OFF} />)
+    rerender(<AgentsPanel islands={[]} liveAgents={0} cloud={cloud()} />)
+    expect(tab('Cloud')).toBeChecked()
+    rerender(
+      <AgentsPanel
+        islands={[]}
+        liveAgents={0}
+        cloud={cloud({ status: 'unavailable', reason: 'gh missing', writtenAtMs: null })}
+      />,
+    )
+    expect(tab('Cloud')).toBeChecked()
+    expect(within(region()).getByText('Cloud roster unavailable: gh missing')).toBeVisible()
+  })
+
+  it('stays on Cloud when the first read is stale and a later one fails', () => {
+    const { rerender } = render(
+      <AgentsPanel islands={[]} liveAgents={0} cloud={cloud({ status: 'stale' })} />,
+    )
+    rerender(
+      <AgentsPanel
+        islands={[]}
+        liveAgents={0}
+        cloud={cloud({ status: 'unavailable', reason: 'gh missing' })}
+      />,
+    )
+    expect(tab('Cloud')).toBeChecked()
   })
 
   it('switches to Local only once, then stays wherever the user puts it', () => {
@@ -250,7 +320,7 @@ describe('AgentsPanel cloud roster states', () => {
     const down = cloud({ status: 'unavailable', reason: 'gh missing' })
     render(<AgentsPanel islands={[]} liveAgents={0} cloud={down} />)
     fireEvent.click(tab('Cloud'))
-    expect(within(region()).getByText('Cloud roster unavailable: gh missing')).toBeVisible()
+    expect(within(region()).getByText(/^Cloud roster unavailable: gh missing/)).toBeVisible()
     expect(screen.getByRole('button', { name: /^Director/ })).toBeVisible()
   })
 })

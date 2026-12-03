@@ -211,6 +211,14 @@ describe('CloudWeb node tap', () => {
     expect(centerCalls).toHaveLength(1)
     expect((centerCalls[0]?.zoom ?? 0) * size).toBeGreaterThanOrEqual(MIN_TAP_PX)
   })
+
+  it('gives a session with no page no tap at all: no open and no zoom, even drawn small', () => {
+    setZoom(0.4)
+    render(<CloudWeb islands={[island('a', 3)]} />)
+    fireEvent.click(nodeButton('a', 2))
+    expect(openUrl).not.toHaveBeenCalled()
+    expect(centerCalls).toHaveLength(0)
+  })
 })
 
 describe('CloudWeb layout', () => {
@@ -301,7 +309,8 @@ describe('CloudWeb auto-fit', () => {
   }
   for (const [name, signal] of Object.entries(disarms)) {
     it(`${name} turns auto-fit off until Re-fit`, () => {
-      const { rerender } = render(<CloudWeb islands={[island('a', 3)]} />)
+      // Sessions with pages: only those take a tap, tap-zoom included.
+      const { rerender } = render(<CloudWeb islands={[island('a', 3, { url: PAGE })]} />)
       act(signal)
       fitView.mockClear()
       grow(rerender)

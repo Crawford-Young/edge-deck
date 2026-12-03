@@ -176,6 +176,9 @@ function Web({ islands }: { islands: readonly CloudIsland[] }) {
       return
     }
     const { node: session, dense } = node.data
+    // A session with no page is not tappable: no open, and no zoom toward a tap it can't take.
+    const { url } = session
+    if (url === null) return
     const size = nodeSizePx(session.depth, dense)
     if (!isTappable(size, getZoom())) {
       stop()
@@ -185,8 +188,7 @@ function Web({ islands }: { islands: readonly CloudIsland[] }) {
       })
       return
     }
-    if (session.url === null) return
-    openUrl(session.url).then(
+    openUrl(url).then(
       () => setFailed(false),
       () => setFailed(true),
     )

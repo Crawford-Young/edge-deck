@@ -23,10 +23,16 @@ function cloudNote(cloud: CloudData, now: number): string | null {
   switch (cloud.status) {
     case 'off':
       return 'Reading the cloud roster…'
-    case 'unavailable':
-      return cloud.reason === null
-        ? 'Cloud roster unavailable'
-        : `Cloud roster unavailable: ${cloud.reason}`
+    case 'unavailable': {
+      const why =
+        cloud.reason === null
+          ? 'Cloud roster unavailable'
+          : `Cloud roster unavailable: ${cloud.reason}`
+      // A failed read still draws the last good roster, so say how old it is.
+      return cloud.writtenAtMs === null
+        ? why
+        : `${why} · roster from ${age(now - cloud.writtenAtMs)} ago`
+    }
     case 'stale':
       return cloud.writtenAtMs === null
         ? 'Roster is stale'
@@ -59,11 +65,12 @@ function Pane({ name, shown, children }: { name: Tab; shown: boolean; children: 
 export function AgentsPanel({ islands, liveAgents, cloud }: AgentsPanelProps) {
   const now = useNow()
   const [tab, setTab] = useState<Tab>('cloud')
-  // Until the user picks a tab, an unavailable roster opens the setup on Local, once.
+  // The first roster read decides the opening tab: unavailable opens on Local. A later failure,
+  // or anything after the user picks a tab, never moves it.
   const [settled, setSettled] = useState(false)
-  if (!settled && cloud.status === 'unavailable') {
+  if (!settled && cloud.status !== 'off') {
     setSettled(true)
-    setTab('local')
+    if (cloud.status === 'unavailable') setTab('local')
   }
 
   const { total, working, finished, depth } = webCounts(islands)
@@ -87,11 +94,14 @@ export function AgentsPanel({ islands, liveAgents, cloud }: AgentsPanelProps) {
       </Pane>
       {/* Every whole-web fit keeps the canvas's top band clear for Re-fit, so the switch and its
           one status line sit there and cost the webs no height. */}
-      <div className="absolute top-0 left-0 z-10 flex items-center gap-6">
+      {/* The band stops 128px short of the right edge, clear of Re-fit (96px plus React Flow's
+          15px panel margin); it lets drags through to the canvas outside the switch. */}
+      <div className="pointer-events-none absolute top-0 right-32 left-0 z-10 flex items-center gap-6">
         <ToggleGroup
           type="single"
           size="touch"
           aria-label="Agents shown"
+          className="pointer-events-auto shrink-0"
           value={tab}
           onValueChange={(value) => {
             // Radix emits '' when the pressed tab is tapped again: one tab stays shown.
@@ -103,7 +113,11 @@ export function AgentsPanel({ islands, liveAgents, cloud }: AgentsPanelProps) {
           <ToggleGroupItem value="cloud">Cloud</ToggleGroupItem>
           <ToggleGroupItem value="local">Local</ToggleGroupItem>
         </ToggleGroup>
-        {note !== null && <p className="text-xl text-muted-foreground">{note}</p>}
+        {note !== null && (
+          <p title={note} className="min-w-0 truncate text-xl text-muted-foreground">
+            {note}
+          </p>
+        )}
       </div>
     </Panel>
   )
