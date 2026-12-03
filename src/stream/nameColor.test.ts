@@ -33,6 +33,12 @@ describe('readableNameColor', () => {
     expect(readableNameColor('#FF0000')).toBeUndefined()
   })
 
+  it('keeps a colour just over AA (4.5:1) and drops one just under', () => {
+    expect(contrastRatio('#FF2020', '#18181B')).toBeGreaterThan(4.5)
+    expect(readableNameColor('#FF2020')).toBe('#FF2020')
+    expect(contrastRatio('#FF0000', '#18181B')).toBeLessThan(4.5)
+  })
+
   it('drops no colour and anything that is not #RRGGBB', () => {
     expect(readableNameColor(null)).toBeUndefined()
     expect(readableNameColor('')).toBeUndefined()
