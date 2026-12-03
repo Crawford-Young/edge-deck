@@ -11,7 +11,17 @@ const KEY = 'edge-deck.setup'
 let cb: (s: ObsState) => void
 const spies: { mockRestore: () => void }[] = []
 let unlisten: ReturnType<typeof vi.fn>
-const ev = (streaming: boolean): ObsState => ({ connection: 'connected', streaming })
+const obsOff: ObsState = {
+  connection: 'off',
+  streaming: false,
+  recording: false,
+  scenes: [],
+  programScene: null,
+  mic: null,
+  desktop: null,
+  health: null,
+}
+const ev = (streaming: boolean): ObsState => ({ ...obsOff, connection: 'connected', streaming })
 
 async function mount(wrapper?: typeof StrictMode) {
   const r = renderHook(() => useSetups(), wrapper ? { wrapper } : undefined)
@@ -26,7 +36,7 @@ beforeEach(() => {
     cb = fn
     return Promise.resolve(unlisten as never)
   })
-  vi.mocked(api.obsState).mockResolvedValue({ connection: 'off', streaming: false })
+  vi.mocked(api.obsState).mockResolvedValue(obsOff)
 })
 
 afterEach(() => {

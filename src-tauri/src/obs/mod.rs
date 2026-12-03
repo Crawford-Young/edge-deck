@@ -1,10 +1,13 @@
-//! Watches OBS over obs-websocket v5 and reports whether it is streaming.
+//! Watches and drives OBS over obs-websocket v5: scenes, mic and desktop mute,
+//! stream and record state, and once-a-second stream health.
 //!
-//! Pure pieces (config parsing, auth, message handling, backoff) are plain
-//! functions; `session` drives one WebSocket connection and `watcher` owns the
-//! reconnecting worker thread. The Tauri glue lives in `lib.rs`.
+//! Pure pieces (config parsing, auth, message building and parsing, the state
+//! reducer, backoff) are plain functions; `session` drives one WebSocket
+//! connection and `watcher` owns the reconnecting worker thread and the command
+//! channel. The Tauri glue lives in `lib.rs`.
 
 mod config;
+mod model;
 mod protocol;
 mod session;
 mod watcher;
@@ -17,6 +20,9 @@ use serde::Serialize;
 pub use config::{default_config_path, read_config};
 pub use watcher::{Timing, Watcher};
 
+/// Stream dropped frames above this percentage read as a warning.
+pub const DROPPED_WARN_PCT: f64 = 1.0;
+
 /// How far the watcher has got with OBS.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
 #[serde(rename_all = "kebab-case")]
@@ -26,64 +32,138 @@ pub enum Connection {
     Off,
     /// A socket is open and the Hello/Identify handshake is in progress.
     Connecting,
-    /// Identified; `streaming` is live.
+    /// Identified; the rest of the state is live.
     Connected,
     /// OBS rejected the password from its own settings file.
     AuthFailed,
 }
 
-/// What the webview sees: the `obs_state` command result and `obs-state` event payload.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
+/// One of OBS's special audio inputs (`mic1`, `desktop1`), by its OBS name.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Input {
+    pub name: String,
+    pub muted: bool,
+}
+
+/// Once-a-second stream health from `GetStats` and `GetStreamStatus`.
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Health {
+    pub cpu_pct: f64,
+    /// Average time OBS takes to render a frame.
+    pub render_ms: f64,
+    /// Frames the renderer skipped, as a share of all rendered frames.
+    pub render_skipped_pct: f64,
+    /// Stream frames dropped by the output, as a share of its frames; 0 when not streaming.
+    pub dropped_pct: f64,
+    /// `DROPPED_WARN_PCT`, so the webview reads the threshold instead of copying it.
+    pub dropped_warn_pct: f64,
+    /// Over the last sample interval; 0 when not streaming or on the first sample.
+    pub bitrate_kbps: f64,
+    /// How long the stream has been live; 0 when not streaming.
+    pub uptime_ms: u64,
+}
+
+/// What the webview sees: the `obs_state` command result and `obs-state` event
+/// payload. Everything but `connection` is empty unless connected.
+#[derive(Debug, Clone, PartialEq, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ObsState {
     pub connection: Connection,
     pub streaming: bool,
+    pub recording: bool,
+    /// Scene names in the current collection, in OBS's list order (top first).
+    pub scenes: Vec<String>,
+    pub program_scene: Option<String>,
+    pub mic: Option<Input>,
+    pub desktop: Option<Input>,
+    /// `None` until the first stats sample of a connection.
+    pub health: Option<Health>,
+}
+
+impl ObsState {
+    /// Nothing known but how far the connection got.
+    pub fn only(connection: Connection) -> Self {
+        Self {
+            connection,
+            ..Self::default()
+        }
+    }
+}
+
+/// A change the webview asks OBS to make.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Command {
+    SetScene(String),
+    SetMute { input: String, muted: bool },
+    Stream(bool),
+    Record(bool),
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::{Value, json};
+
+    fn to_json(state: &ObsState) -> Value {
+        serde_json::to_value(state).unwrap()
+    }
 
     #[test]
-    fn starts_off_and_not_streaming() {
+    fn starts_off_with_nothing_known() {
         assert_eq!(
-            ObsState::default(),
-            ObsState {
-                connection: Connection::Off,
-                streaming: false
-            }
+            to_json(&ObsState::default()),
+            json!({"connection":"off","streaming":false,"recording":false,"scenes":[],
+                "programScene":null,"mic":null,"desktop":null,"health":null})
         );
     }
 
     #[test]
-    fn serializes_to_the_webview_shape() {
+    fn connection_values_keep_the_webview_spelling() {
         let cases = [
-            (
-                Connection::Off,
-                false,
-                r#"{"connection":"off","streaming":false}"#,
-            ),
-            (
-                Connection::Connecting,
-                false,
-                r#"{"connection":"connecting","streaming":false}"#,
-            ),
-            (
-                Connection::Connected,
-                true,
-                r#"{"connection":"connected","streaming":true}"#,
-            ),
-            (
-                Connection::AuthFailed,
-                false,
-                r#"{"connection":"auth-failed","streaming":false}"#,
-            ),
+            (Connection::Off, "off"),
+            (Connection::Connecting, "connecting"),
+            (Connection::Connected, "connected"),
+            (Connection::AuthFailed, "auth-failed"),
         ];
-        for (connection, streaming, json) in cases {
-            let state = ObsState {
-                connection,
-                streaming,
-            };
-            assert_eq!(serde_json::to_string(&state).unwrap(), json);
+        for (connection, text) in cases {
+            let state = ObsState::only(connection);
+            assert_eq!(to_json(&state)["connection"], text);
+            assert_eq!(state.scenes, Vec::<String>::new());
+            assert_eq!(state.health, None);
         }
+    }
+
+    #[test]
+    fn a_live_state_serializes_in_camel_case() {
+        let state = ObsState {
+            connection: Connection::Connected,
+            streaming: true,
+            recording: true,
+            scenes: vec!["Synthetic A".into(), "Synthetic B".into()],
+            program_scene: Some("Synthetic B".into()),
+            mic: Some(Input {
+                name: "Mic Placeholder".into(),
+                muted: true,
+            }),
+            desktop: None,
+            health: Some(Health {
+                cpu_pct: 4.5,
+                render_ms: 1.25,
+                render_skipped_pct: 0.5,
+                dropped_pct: 2.0,
+                dropped_warn_pct: DROPPED_WARN_PCT,
+                bitrate_kbps: 6000.0,
+                uptime_ms: 90_000,
+            }),
+        };
+        assert_eq!(
+            to_json(&state),
+            json!({"connection":"connected","streaming":true,"recording":true,
+                "scenes":["Synthetic A","Synthetic B"],"programScene":"Synthetic B",
+                "mic":{"name":"Mic Placeholder","muted":true},"desktop":null,
+                "health":{"cpuPct":4.5,"renderMs":1.25,"renderSkippedPct":0.5,"droppedPct":2.0,
+                    "droppedWarnPct":1.0,"bitrateKbps":6000.0,"uptimeMs":90000}})
+        );
     }
 }

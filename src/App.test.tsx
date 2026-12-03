@@ -35,7 +35,17 @@ const live = (): CodeSnapshot => ({
     needYou: 1,
   },
 })
-const ev = (streaming: boolean): ObsState => ({ connection: 'connected', streaming })
+const obsOff: ObsState = {
+  connection: 'off',
+  streaming: false,
+  recording: false,
+  scenes: [],
+  programScene: null,
+  mic: null,
+  desktop: null,
+  health: null,
+}
+const ev = (streaming: boolean): ObsState => ({ ...obsOff, connection: 'connected', streaming })
 
 async function mount() {
   render(<App />)
@@ -48,7 +58,7 @@ beforeEach(() => {
     cb = fn
     return Promise.resolve((() => {}) as never)
   })
-  vi.mocked(api.obsState).mockResolvedValue({ connection: 'off', streaming: false })
+  vi.mocked(api.obsState).mockResolvedValue(obsOff)
   vi.mocked(api.onGithubState).mockResolvedValue((() => {}) as never)
   vi.mocked(api.githubState).mockResolvedValue({ status: 'loading', prs: [], issues: [] })
   vi.mocked(api.onCodeChanged).mockImplementation((fn) => {
