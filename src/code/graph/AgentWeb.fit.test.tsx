@@ -1,14 +1,16 @@
 // edge-deck#3 pass 2d, items 1 and 2: when the view fits again, and what a fit frames.
 //
 // How a user-made viewport change differs from a programmatic one, in node_modules:
-// @xyflow/system/dist/esm/index.mjs:2843-2858 (createPanZoomStartHandler) and 2861-2870
-// (createPanZoomHandler) hand `event.sourceEvent` to onMoveStart / onMove. A real pan, zoom or
-// pinch carries the DOM event (mousedown, touchstart, wheel). fitView / setCenter / setViewport
-// run through d3 with no source event (null), or an `internal` / `sync` marker that is swallowed
-// before the callbacks (2845, 2864, 2867). @xyflow/react/dist/esm/index.mjs:1323-1329 forwards
-// it as `onMoveStart(event, viewport)` / `onMove(event, viewport)`. So: event non-null = the
-// user moved the view; event null = the library did. A node drag is `onNodeDragStart`.
+// @xyflow/system src/xypanzoom/eventhandler.ts (createPanZoomStartHandler, createPanZoomHandler)
+// hands `event.sourceEvent` to onMoveStart / onMove. A real pan, zoom or pinch carries the DOM
+// event (mousedown, touchstart, wheel); with the flow's `paneDragThreshold={0}` a press starts
+// the pan, and onMoveStart, at once. fitView / setCenter / setViewport run through d3 with no
+// source event (null), or an `internal` / `sync` marker that is swallowed before the callbacks.
+// @xyflow/react forwards it as `onMoveStart(event, viewport)` / `onMove(event, viewport)`. So:
+// event non-null = the user moved the view; event null = the library did. A node drag is
+// `onNodeDragStart`.
 import { act, fireEvent, render, screen } from '@testing-library/react'
+import { getViewportForBounds, NodeChangeset } from '@xyflow/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { centerCalls, fitView, flowProps, resetFlow, setZoom } from '../../../tests/xyflow-mock'
 import { focusTerminal } from '../../api'
@@ -157,9 +159,11 @@ const userSignals: Record<string, () => void> = {
       'an agent node',
     )
     flowProps().onNodeDragStart?.(new MouseEvent('mousedown'), node, [node])
-    flowProps().onNodesChange?.([
-      { id: node.id, type: 'position', position: { x: 9, y: 9 }, dragging: true },
-    ])
+    flowProps().onNodesChange?.(
+      new NodeChangeset([
+        { id: node.id, type: 'position', position: { x: 9, y: 9 }, dragging: true },
+      ]),
+    )
   },
   'a cluster zoom': () => {
     fireEvent.click(screen.getByRole('button', { name: /^Zoom to cluster.*role-a-1/ }))
@@ -316,6 +320,23 @@ describe('AgentWeb framing', () => {
     expect((flowProps().fitViewOptions as FitOptions).padding).toMatchObject({ top: '127px' })
     fireEvent.click(screen.getByRole('button', { name: 'Re-fit' }))
     expect((fitCalls().at(-1) as FitOptions).padding).toMatchObject({ top: '127px' })
+  })
+
+  it('leaves the other sides a share of the view: the frame fills 1/1.1 of a wide view', () => {
+    render(<AgentWeb islands={[island('a', 3)]} />)
+    const { padding } = flowProps().fitViewOptions as FitOptions
+    // A wide frame in a 2200x700 view: width bounds the zoom, so the frame spans 2200/1.1 px.
+    const view = getViewportForBounds(
+      { x: 0, y: 0, width: 1000, height: 100 },
+      2200,
+      700,
+      0,
+      100,
+      padding as Parameters<typeof getViewportForBounds>[5],
+    )
+    // React Flow floors each side's padding to whole pixels.
+    expect(Math.abs(view.zoom * 1000 - 2000)).toBeLessThanOrEqual(2)
+    expect(Math.abs(view.x - 100)).toBeLessThanOrEqual(1)
   })
 
   it('a cluster target contains every node disc, its label footprint and the pad', () => {

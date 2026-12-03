@@ -1,5 +1,5 @@
 import { AgentNodeRing, type AgentNodeState } from '@crawfordyoung/ui'
-import { Handle, Position, useStore, type Node, type NodeProps } from '@xyflow/react'
+import { Handle, Position, useViewportStore, type Node, type NodeProps } from '@xyflow/react'
 import type { AgentState, GraphAgent } from '../types'
 import {
   LABEL_FONT_PX,
@@ -36,10 +36,12 @@ export function AgentNode({ data }: NodeProps<AgentFlowNode>) {
   const { agent, dense, childCount } = data
   // Selecting the label decision and the scale (not the viewport) re-renders a node only
   // when one of them changes: a pan never does, and only a root's scale follows the zoom.
-  const shown = useStore((s) =>
+  const shown = useViewportStore((s) =>
     dense ? denseLabel(agent.depth, isHub(childCount), agent.state, s.transform[2]) : 'none',
   )
-  const scale = useStore((s) => (dense && agent.depth === 0 ? labelScale(s.transform[2]) : 1))
+  const scale = useViewportStore((s) =>
+    dense && agent.depth === 0 ? labelScale(s.transform[2]) : 1,
+  )
   const size = nodeSizePx(agent.depth, dense)
   const name = agentLabel(agent)
   const ring = {

@@ -1,4 +1,4 @@
-import type { NodeChange } from '@xyflow/react'
+import { NodeChangeset } from '@xyflow/react'
 import { act, fireEvent, render, screen } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { centerCalls, fitView, flowProps, resetFlow, setZoom } from '../../../tests/xyflow-mock'
@@ -120,7 +120,9 @@ describe('CloudWeb surface', () => {
     }
     expect(p.nodesConnectable).toBe(false)
     expect(p.deleteKeyCode ?? null).toBeNull()
-    expect(p.colorMode).toBe('dark')
+    expect(p.forceColorMode).toBe('dark')
+    // A press starts the pan at once, so onMoveStart sees where it began (the tap slop's origin).
+    expect(p.paneDragThreshold).toBe(0)
     expect(p.fitView).toBe(true)
     expect(p.fitViewOptions).toEqual({
       nodes: clusterIds().map((id) => ({ id })),
@@ -241,9 +243,9 @@ describe('CloudWeb layout', () => {
     const a = island('a', 3)
     const { rerender } = render(<CloudWeb islands={[a]} />)
     expect(layoutWeb).toHaveBeenCalledTimes(1)
-    const dragged: NodeChange[] = [
+    const dragged = new NodeChangeset([
       { id: nodeKey('a', 2), type: 'position', position: { x: 999, y: -7 }, dragging: true },
-    ]
+    ])
     act(() => flowProps().onNodesChange?.(dragged))
     rerender(<CloudWeb islands={[withNode(a, 2, { status: 'failed' })]} />)
     expect(layoutWeb).toHaveBeenCalledTimes(1)

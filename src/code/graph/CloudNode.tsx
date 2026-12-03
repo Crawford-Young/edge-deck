@@ -1,5 +1,5 @@
 import { AgentNodeRing, Badge, type AgentNodeState, type BadgeProps } from '@crawfordyoung/ui'
-import { Handle, Position, useStore, type Node, type NodeProps } from '@xyflow/react'
+import { Handle, Position, useViewportStore, type Node, type NodeProps } from '@xyflow/react'
 import type { CloudNode as CloudSession, CloudStatus } from '../types'
 import { cloudState } from './cloudLayout'
 import {
@@ -44,12 +44,14 @@ export function CloudNode({ data }: NodeProps<CloudFlowNode>) {
   const { node, dense, childCount } = data
   // The local web's dense rule (`denseLabel`): selecting the decision and the scale, not the
   // viewport, re-renders a node only when one of them changes.
-  const shown = useStore((s) =>
+  const shown = useViewportStore((s) =>
     dense
       ? denseLabel(node.depth, isHub(childCount), cloudState(node.status), s.transform[2])
       : 'none',
   )
-  const scale = useStore((s) => (dense && node.depth === 0 ? labelScale(s.transform[2]) : 1))
+  const scale = useViewportStore((s) =>
+    dense && node.depth === 0 ? labelScale(s.transform[2]) : 1,
+  )
   const size = nodeSizePx(node.depth, dense)
   const { words, variant } = STATUS[node.status]
   const ring = {
