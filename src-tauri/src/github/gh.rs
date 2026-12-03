@@ -202,7 +202,6 @@ mod tests {
     use super::*;
     use std::collections::VecDeque;
     use std::sync::Arc;
-    use std::time::Instant;
 
     #[test]
     fn gh_fallback_is_the_default_install_under_program_files() {
