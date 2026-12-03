@@ -53,7 +53,19 @@ The window starts hidden and is placed before it is shown. If an attached displa
 
 ## Cursor restore
 
-Windows moves the mouse cursor to the touch point, so a tap on the Edge would leave the cursor there. When the window is fullscreen on the Edge, one background thread puts the cursor back at the last position the real mouse had off the Edge once a touch ends. A touch on the webview never reaches a mouse hook, so the thread hears touch through raw input instead: a hidden message-only window registered for the touchscreen (HID usage page 0x0D, usage 0x04, `RIDEV_INPUTSINK`). The touchscreen sends reports while any finger is down and stops when all lift, so every report restarts a 50 ms timer (`RESTORE_DELAY_MS`) and the timer firing means the touch ended. Drags, holds and pinches keep reporting, so nothing moves mid-gesture. The reports themselves are not parsed. A low-level mouse hook on the same thread keeps the real mouse's last position off the Edge. Events that carry the pen/touch signature Windows writes into a promoted mouse event's extra info never count, and any real mouse event cancels a pending restore so a mouse in use is never moved. When the timer fires the cursor moves back only if it is on the Edge and a position off the Edge is known: a real mouse moved onto the Edge with no touch is left alone, and nothing moves until the real mouse has been seen off the Edge. A failed start is logged to stderr and leaves the cursor alone. Every decision is the pure `Tracker` in `src-tauri/src/cursor/plan.rs`; the Win32 side is `src-tauri/src/cursor/windows.rs`. Other platforms build it as a no-op.
+Windows moves the mouse cursor to the touch point, so a tap on the Edge would leave the cursor there. When the window is fullscreen on the Edge, one background thread puts the cursor back at the last position the real mouse had off the Edge once a touch ends. A touch on the webview never reaches a mouse hook, so the thread hears touch through raw input instead: a hidden message-only window registered for the touchscreen (HID usage page 0x0D, usage 0x04, `RIDEV_INPUTSINK`). The touchscreen sends reports while any finger is down and stops when all lift, so every report restarts a 50 ms timer (`RESTORE_DELAY_MS`) and the timer firing means the touch ended. Drags, holds and pinches keep reporting, so nothing moves mid-gesture. The reports themselves are not parsed. A low-level mouse hook on the same thread keeps the real mouse's last position off the Edge. Events that carry the pen/touch signature Windows writes into a promoted mouse event's extra info never count, and any real mouse event cancels a pending restore so a mouse in use is never moved. When the timer fires the cursor moves back only if it is on the Edge and a position off the Edge is known: a real mouse moved onto the Edge with no touch is left alone, and nothing moves until the real mouse has been seen off the Edge. A real mouse moved while a finger stays down is not a lasting cancel: the finger's next report makes the restore due again, so the lift takes the cursor to the latest real position off the Edge, even if the mouse was moved onto the Edge mid-touch. A failed start is logged to stderr and leaves the cursor alone. Every decision is the pure `Tracker` in `src-tauri/src/cursor/plan.rs`; the Win32 side is `src-tauri/src/cursor/windows.rs`. Other platforms build it as a no-op.
+
+Every second (`CHECK_MS`) the thread re-reads the monitors and finds the Edge by the same size rule as the window placement, so a display re-arranged, unplugged or plugged back in at runtime moves or pauses the restore within a second. A message-only window gets no `WM_DISPLAYCHANGE` broadcast, hence the poll. When the Edge changes, the known position is dropped, and nothing moves until the real mouse has been seen off the Edge again. The window itself is not re-placed. The same tick watches the hook: Windows silently removes a low-level hook that once overran `LowLevelHooksTimeout`, so a cursor that moved since the last tick with no hook event, touch report or restore in between means the hook is reinstalled. Something else moving the cursor (another app's `SetCursorPos`, or input the hook can't see over an elevated window) reads the same and costs a needless reinstall. A hook that drops between ticks misses mouse moves for up to a second, and a restore in that window can use a stale position. Stopping the thread unregisters its window class, and a class already registered in the process is reused.
+
+### Control ride (#21)
+
+In #18's live QA the cursor never showed up on the Edge with the raw-input build, so nothing proved the restore's `SetCursorPos` moves anything. To settle it on the Windows machine with the Edge attached:
+
+1. Control: comment out the `SetCursorPos` call in `restore()` in `src-tauri/src/cursor/windows.rs` (local only), run `bun run tauri dev`, put the mouse on the main monitor, tap a rail button on the Edge, then nudge the mouse 1 px without lifting it. Note which monitor the cursor appears on (or read it with a 1 ms `GetCursorPos` poll, as in #18).
+2. Undo the edit (`git checkout -- src-tauri/src/cursor/windows.rs`), run again and repeat the tap.
+3. Read: cursor on the Edge in step 1 and back on the main monitor in step 2 means the restore works. On the main monitor in both means Windows (or the raw-input registration) never moves the cursor for a touch on the webview, so the restore is a safety net with nothing to undo; record that on #21.
+4. With the restore on: hold a finger on the Edge for 2 s while moving the mouse on the main monitor, then lift. The cursor should end where the mouse went.
+5. Re-arrange the displays (Settings > System > Display, drag the Edge to another side, Apply), wait 2 s, move the mouse on the main monitor, then tap the Edge. The cursor should go back to the main monitor.
 
 ## OBS state and control
 
@@ -87,6 +99,7 @@ strate-core is a git dependency in `src-tauri/Cargo.toml`, pinned by `rev`, so a
 - Windows 11 with WebView2 (preinstalled on Windows 11)
 - Rust stable, MSVC toolchain (`rust-toolchain.toml` pins the channel and components)
 - Visual Studio Build Tools with the "Desktop development with C++" workload
+- For the Rust coverage gate: `rustup component add llvm-tools-preview` and `cargo install cargo-llvm-cov --locked`
 - Bun 1.4.2+ (see `packageManager` in `package.json`); it is both package manager and runtime, no separate Node install needed
 - Windows maps a touch digitizer to the primary display, so touches on the Edge land on the main monitor until it is mapped. Run `multidigimon.exe -touch` and touch the Edge when the prompt is on that screen (one-time, per machine).
 
@@ -107,5 +120,12 @@ bun run build            # must run before cargo: Tauri embeds dist/
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
+bun run coverage:rust    # cargo-llvm-cov over src-tauri: lines >= 98%, regions >= 97%
 bun run tauri build --debug --no-bundle   # proves the app compiles
 ```
+
+`coverage:rust` keeps its thresholds in `package.json` and leaves out, by name, the files that only run against the live desktop:
+
+- `src-tauri/src/lib.rs` and `main.rs`: Tauri glue (window placement, commands, setup and exit) that needs a running app, a webview and real monitors.
+- `src-tauri/src/cursor/windows.rs`: the low-level mouse hook and touchscreen raw input on the real desktop.
+- `src-tauri/src/focus/windows.rs`: Win32 and UI Automation against real terminal windows.
