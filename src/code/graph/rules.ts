@@ -33,10 +33,10 @@ export const LABEL_GAP_PX = 4
  */
 export const MIN_DENSE_FIT_ZOOM = MIN_LABEL_SCREEN_PX / DENSE_MIN_NODE_PX
 /**
- * Dense look: from this zoom every node shows its label. It is 16/18, the zoom at which an 18px
- * label is already 16px on screen, so from here labels draw at their natural size. Below it a
- * label would need `labelScale` enlargement to stay readable, and enlarged labels pile up, so
- * only roots keep theirs there.
+ * Dense look: from this zoom hubs show their names too (leaves never do). It is 16/18, the zoom
+ * at which an 18px label is already 16px on screen, so from here labels draw at their natural
+ * size. Below it a label would need `labelScale` enlargement to stay readable, and enlarged
+ * labels pile up, so only roots keep theirs there.
  */
 export const DENSE_ALL_LABELS_ZOOM = MIN_LABEL_SCREEN_PX / LABEL_FONT_PX
 
@@ -74,20 +74,28 @@ export const nodeSizePx = (depth: number, dense: boolean): number => {
   return Math.max(DENSE_MIN_NODE_PX, DENSE_ROOT_NODE_PX - depth * DENSE_SHRINK_PER_DEPTH_PX)
 }
 
-/** A root or a hub: a node whose label the dense layout makes room for. */
+export const isHub = (childCount: number): boolean => childCount >= HUB_CHILD_COUNT
+
+/** A root or a hub: the only nodes a dense web ever names. */
 export const isRootOrHub = (depth: number, childCount: number): boolean =>
-  depth === 0 || childCount >= HUB_CHILD_COUNT
+  depth === 0 || isHub(childCount)
 
 /** What a dense node draws under its disc: nothing, its name, or its name and "needs you". */
 export type DenseLabel = 'none' | 'name' | 'name-and-tag'
 
 /**
- * The dense label at `zoom`. Below DENSE_ALL_LABELS_ZOOM only a root shows its name (enlarged
- * by `labelScale`); a node that needs you still shows it through the ring's needs-you halo.
- * From the threshold every node shows its name, and a node that needs you its tag too.
+ * The dense label at `zoom`. A root is named at every zoom (enlarged by `labelScale` below
+ * DENSE_ALL_LABELS_ZOOM), a hub from that zoom, a leaf never. A named node that needs you says
+ * so under its name; an unnamed one shows it only through the ring's needs-you state.
  */
-export const denseLabel = (depth: number, state: AgentState, zoom: number): DenseLabel => {
-  if (zoom < DENSE_ALL_LABELS_ZOOM) return depth === 0 ? 'name' : 'none'
+export const denseLabel = (
+  depth: number,
+  hub: boolean,
+  state: AgentState,
+  zoom: number,
+): DenseLabel => {
+  const named = depth === 0 || (hub && zoom >= DENSE_ALL_LABELS_ZOOM)
+  if (!named) return 'none'
   return state === 'needs_you' ? 'name-and-tag' : 'name'
 }
 

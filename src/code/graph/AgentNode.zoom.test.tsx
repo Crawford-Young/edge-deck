@@ -8,9 +8,10 @@ import { Profiler, type ReactNode } from 'react'
 import { describe, expect, it } from 'vitest'
 import type { GraphAgent } from '../types'
 import { AgentNode, type AgentFlowNode, type AgentNodeData } from './AgentNode'
-import { DENSE_ALL_LABELS_ZOOM, MIN_DENSE_FIT_ZOOM } from './rules'
+import { DENSE_ALL_LABELS_ZOOM, HUB_CHILD_COUNT, MIN_DENSE_FIT_ZOOM } from './rules'
 
-const leaf: GraphAgent = {
+/** A non-root agent: a hub or a leaf by the child count it is mounted with. */
+const member: GraphAgent = {
   id: 7,
   parent: 1,
   kind: 'subagent',
@@ -40,10 +41,10 @@ function Viewport({ onReady }: { onReady: (set: SetTransform) => void }): ReactN
   return null
 }
 
-const mount = (agent: GraphAgent) => {
+const mount = (agent: GraphAgent, childCount: number) => {
   let renders = 0
   let move: SetTransform = () => undefined
-  const data: AgentNodeData = { agent, dense: true, childCount: 0 }
+  const data: AgentNodeData = { agent, dense: true, childCount }
   const props = { id: 'k', data } as unknown as NodeProps<AgentFlowNode>
   const view = render(
     <ReactFlowProvider>
@@ -67,8 +68,8 @@ const mount = (agent: GraphAgent) => {
 }
 
 describe('AgentNode re-renders against the real flow store', () => {
-  it('a leaf does not re-render on a pan or on a zoom that keeps its label decision', () => {
-    const node = mount(leaf)
+  it('a hub does not re-render on a pan or on a zoom that keeps its label decision', () => {
+    const node = mount(member, HUB_CHILD_COUNT)
     node.at(0, 0, MIN_DENSE_FIT_ZOOM)
     const settled = node.renders()
     node.at(120, -40, MIN_DENSE_FIT_ZOOM)
@@ -78,8 +79,8 @@ describe('AgentNode re-renders against the real flow store', () => {
     expect(label(node.view.container)).toBeNull()
   })
 
-  it('a leaf re-renders once when the zoom crosses the threshold, then not while panning', () => {
-    const node = mount(leaf)
+  it('a hub re-renders once when the zoom crosses the threshold, then not while panning', () => {
+    const node = mount(member, HUB_CHILD_COUNT)
     node.at(0, 0, MIN_DENSE_FIT_ZOOM)
     const settled = node.renders()
     node.at(0, 0, DENSE_ALL_LABELS_ZOOM)
@@ -88,5 +89,16 @@ describe('AgentNode re-renders against the real flow store', () => {
     node.at(200, 200, 1.5)
     node.at(-200, 0, 2)
     expect(node.renders()).toBe(settled + 1)
+  })
+
+  it('a leaf never re-renders on a pan or zoom, the threshold crossing included', () => {
+    const node = mount(member, 0)
+    node.at(0, 0, MIN_DENSE_FIT_ZOOM)
+    const settled = node.renders()
+    node.at(120, -40, 0.5)
+    node.at(0, 0, DENSE_ALL_LABELS_ZOOM)
+    node.at(-200, 0, 2)
+    expect(node.renders()).toBe(settled)
+    expect(label(node.view.container)).toBeNull()
   })
 })

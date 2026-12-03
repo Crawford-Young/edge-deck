@@ -6,6 +6,7 @@ import {
   LABEL_GAP_PX,
   LABEL_LINE_HEIGHT,
   denseLabel,
+  isHub,
   labelScale,
   nodeSizePx,
 } from './rules'
@@ -32,11 +33,11 @@ const HANDLE_STYLE = { top: '50%' }
  * position (with a centred node origin) is the disc's centre; labels hang below.
  */
 export function AgentNode({ data }: NodeProps<AgentFlowNode>) {
-  const { agent, dense } = data
+  const { agent, dense, childCount } = data
   // Selecting the label decision and the scale (not the viewport) re-renders a node only
   // when one of them changes: a pan never does, and only a root's scale follows the zoom.
   const shown = useStore((s) =>
-    dense ? denseLabel(agent.depth, agent.state, s.transform[2]) : 'none',
+    dense ? denseLabel(agent.depth, isHub(childCount), agent.state, s.transform[2]) : 'none',
   )
   const scale = useStore((s) => (dense && agent.depth === 0 ? labelScale(s.transform[2]) : 1))
   const size = nodeSizePx(agent.depth, dense)

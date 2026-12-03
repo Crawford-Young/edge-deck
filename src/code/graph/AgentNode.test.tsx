@@ -152,17 +152,17 @@ describe('AgentNode, dense look', () => {
     expect(visibleText(container)).not.toMatch(/implementer/)
   })
 
-  it('a needs-you node shows no text when fitted', () => {
+  it('a needs-you hub shows no text when fitted', () => {
     setZoom(FITTED)
-    const { container } = renderNode(agent({ depth: 3, state: 'needs_you' }), true, 0)
+    const { container } = renderNode(agent({ depth: 2, state: 'needs_you' }), true, HUB_CHILD_COUNT)
     expect(visibleText(container).trim()).toBe('')
   })
 
-  it('a root that needs you shows its name but not the tag when fitted', () => {
+  it('a root that needs you shows its name and says it needs you when fitted', () => {
     setZoom(FITTED)
     const { container } = renderNode(agent({ depth: 0, state: 'needs_you' }), true, 0)
     expect(visibleText(container)).toMatch(/implementer/)
-    expect(visibleText(container)).not.toMatch(/needs you/i)
+    expect(visibleText(container)).toMatch(/needs you/i)
   })
 
   it.each([0.1, FITTED, BELOW, DENSE_ALL_LABELS_ZOOM, 2])(
@@ -183,26 +183,34 @@ describe('AgentNode, dense look', () => {
     expect(button().className).not.toMatch(/\bring-2\b/)
   })
 
-  it.each([
-    ['a hub', 2, HUB_CHILD_COUNT],
-    ['a leaf', 3, 0],
-  ])('%s shows its role from the all-labels zoom', (_, depth, children) => {
+  it('a hub shows its role from the threshold zoom', () => {
     setZoom(DENSE_ALL_LABELS_ZOOM)
-    const { container } = renderNode(agent({ depth }), true, children)
+    const { container } = renderNode(agent({ depth: 2 }), true, HUB_CHILD_COUNT)
     expect(visibleText(container)).toMatch(/implementer/)
     expect(visibleText(container)).not.toMatch(/needs you/i)
   })
 
-  it('a needs-you leaf shows its role and says it needs you from the all-labels zoom', () => {
+  it('a needs-you hub shows its role and says it needs you from the threshold zoom', () => {
     setZoom(DENSE_ALL_LABELS_ZOOM)
-    const { container } = renderNode(agent({ depth: 3, state: 'needs_you' }), true, 0)
+    const { container } = renderNode(agent({ depth: 2, state: 'needs_you' }), true, HUB_CHILD_COUNT)
     expect(visibleText(container)).toMatch(/implementer/)
     expect(visibleText(container)).toMatch(/needs you/i)
   })
 
-  it('a leaf label comes back at natural size, never enlarged', () => {
+  it.each([0.1, FITTED, BELOW, DENSE_ALL_LABELS_ZOOM, 2, 4])(
+    'a leaf, even one that needs you, shows no text at zoom %f but keeps its accessible name',
+    (zoom) => {
+      setZoom(zoom)
+      const { container } = renderNode(agent({ depth: 3, state: 'needs_you' }), true, 0)
+      expect(visibleText(container).trim()).toBe('')
+      expect(button()).toHaveAccessibleName(/implementer/)
+      expect(button()).toHaveAccessibleName(/needs you/)
+    },
+  )
+
+  it('a hub label at the threshold is natural size, never enlarged', () => {
     setZoom(DENSE_ALL_LABELS_ZOOM)
-    const { container } = renderNode(agent({ depth: 3 }), true, 0)
+    const { container } = renderNode(agent({ depth: 2 }), true, HUB_CHILD_COUNT)
     const scaled = [...container.querySelectorAll<HTMLElement>('[style]')].filter((el) =>
       /scale\((?!1\))/.test(el.style.transform),
     )

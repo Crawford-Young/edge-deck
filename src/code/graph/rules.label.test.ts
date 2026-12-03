@@ -51,23 +51,28 @@ describe('DENSE_ALL_LABELS_ZOOM', () => {
 
 describe('denseLabel', () => {
   it.each([
-    // Below the threshold only a root has a label, and it is the name alone.
-    [0, 'working', 0.1, 'name'],
-    [0, 'idle', BELOW, 'name'],
-    [0, 'needs_you', BELOW, 'name'],
-    [1, 'working', BELOW, 'none'],
-    [2, 'done', 1 / 3, 'none'],
-    [3, 'needs_you', 0.1, 'none'],
-    [3, 'needs_you', BELOW, 'none'],
-    // From the threshold every node has its name, and a needs-you node its tag too.
-    [0, 'working', DENSE_ALL_LABELS_ZOOM, 'name'],
-    [0, 'needs_you', DENSE_ALL_LABELS_ZOOM, 'name-and-tag'],
-    [1, 'working', DENSE_ALL_LABELS_ZOOM, 'name'],
-    [2, 'done', 2, 'name'],
-    [3, 'idle', DENSE_ALL_LABELS_ZOOM, 'name'],
-    [3, 'needs_you', DENSE_ALL_LABELS_ZOOM, 'name-and-tag'],
-    [3, 'needs_you', 2.5, 'name-and-tag'],
-  ] as const)('depth %i, %s, at zoom %f shows %s', (depth, state, zoom, shown) => {
-    expect(denseLabel(depth, state, zoom)).toBe(shown)
+    // A root is named at every zoom, and says it needs you wherever its name shows.
+    [0, false, 'working', 0.1, 'name'],
+    [0, false, 'idle', BELOW, 'name'],
+    [0, true, 'done', DENSE_ALL_LABELS_ZOOM, 'name'],
+    [0, false, 'needs_you', 0.1, 'name-and-tag'],
+    [0, false, 'needs_you', BELOW, 'name-and-tag'],
+    [0, false, 'needs_you', DENSE_ALL_LABELS_ZOOM, 'name-and-tag'],
+    // A hub is named from the threshold, not below it.
+    [1, true, 'working', 1 / 3, 'none'],
+    [1, true, 'working', BELOW, 'none'],
+    [2, true, 'needs_you', BELOW, 'none'],
+    [1, true, 'working', DENSE_ALL_LABELS_ZOOM, 'name'],
+    [2, true, 'done', 2, 'name'],
+    [2, true, 'needs_you', DENSE_ALL_LABELS_ZOOM, 'name-and-tag'],
+    // A leaf is never named; a needs-you leaf has only the ring's needs-you state.
+    [3, false, 'working', 0.1, 'none'],
+    [3, false, 'idle', BELOW, 'none'],
+    [3, false, 'needs_you', BELOW, 'none'],
+    [3, false, 'working', DENSE_ALL_LABELS_ZOOM, 'none'],
+    [3, false, 'needs_you', DENSE_ALL_LABELS_ZOOM, 'none'],
+    [3, false, 'needs_you', 2.5, 'none'],
+  ] as const)('depth %i, hub %s, %s, at zoom %f shows %s', (depth, hub, state, zoom, shown) => {
+    expect(denseLabel(depth, hub, state, zoom)).toBe(shown)
   })
 })
