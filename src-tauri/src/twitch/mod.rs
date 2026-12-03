@@ -90,6 +90,12 @@ pub enum Auth {
     Unavailable {
         message: String,
     },
+    /// The user signed out but the credential store kept the tokens. They are
+    /// never used again: sign-out retries the delete, and only a new sign-in's
+    /// tokens replace them.
+    SignOutFailed {
+        message: String,
+    },
 }
 
 /// One chat line.
@@ -235,6 +241,12 @@ mod tests {
                     message: "no network".into(),
                 },
                 json!({"status":"unavailable","message":"no network"}),
+            ),
+            (
+                Auth::SignOutFailed {
+                    message: "store locked".into(),
+                },
+                json!({"status":"sign-out-failed","message":"store locked"}),
             ),
         ];
         for (auth, expected) in cases {

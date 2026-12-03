@@ -130,6 +130,9 @@ export function onGithubState(cb: (state: GithubState) => void): Promise<Unliste
  * "error": the device flow failed; sign-in starts a new code.
  * "unavailable": a session or the credential store failed; the backend keeps the
  * saved tokens and retries them on its own.
+ * "sign-out-failed": the credential store refused to delete the tokens on
+ * sign-out; the backend never uses them again, `twitchSignOut()` retries the
+ * delete and only a new sign-in's tokens replace them.
  */
 export type TwitchAuth =
   | { status: 'not-configured' }
@@ -139,6 +142,7 @@ export type TwitchAuth =
   | { status: 'signed-in'; login: string }
   | { status: 'error'; message: string }
   | { status: 'unavailable'; message: string }
+  | { status: 'sign-out-failed'; message: string }
 
 export interface TwitchChatMessage {
   id: string
@@ -193,7 +197,10 @@ export function twitchSignIn(): Promise<void> {
   return invoke<undefined>('twitch_sign_in')
 }
 
-/** Forget the Twitch tokens, chat and events. */
+/**
+ * Forget the Twitch tokens, chat and events (and cancel a pending code); when
+ * the credential store refuses, the state reads "sign-out-failed".
+ */
 export function twitchSignOut(): Promise<void> {
   return invoke<undefined>('twitch_sign_out')
 }
