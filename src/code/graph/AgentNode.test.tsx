@@ -1,14 +1,22 @@
 import type { NodeProps } from '@xyflow/react'
-import { render, screen } from '@testing-library/react'
-import { describe, expect, it, vi } from 'vitest'
+import { cleanup, render, screen } from '@testing-library/react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { resetFlow, setZoom } from '../../../tests/xyflow-mock'
 import type { GraphAgent } from '../types'
 import { AgentNode, type AgentFlowNode, type AgentNodeData } from './AgentNode'
-import { HUB_CHILD_COUNT, nodeSizePx } from './rules'
+import { DENSE_ALL_LABELS_ZOOM, HUB_CHILD_COUNT, MIN_DENSE_FIT_ZOOM, nodeSizePx } from './rules'
 
 vi.mock('@xyflow/react', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@xyflow/react')>()),
   ...(await import('../../../tests/xyflow-mock')),
 }))
+
+afterEach(resetFlow)
+
+/** A dense web fitted at its floor zoom. */
+const FITTED = MIN_DENSE_FIT_ZOOM
+/** Just under the all-labels threshold. */
+const BELOW = DENSE_ALL_LABELS_ZOOM - 1e-9
 
 const agent = (over: Partial<GraphAgent> = {}): GraphAgent => ({
   id: 1,
@@ -121,6 +129,7 @@ describe('AgentNode, dense look', () => {
   )
 
   it('an unlabelled node shows no label text but keeps its full accessible name', () => {
+    setZoom(FITTED)
     const { container } = renderNode(agent({ depth: 2, state: 'working' }), true, 0)
     const text = visibleText(container)
     expect(text).not.toMatch(/implementer/)
@@ -131,29 +140,95 @@ describe('AgentNode, dense look', () => {
     expect(button()).toHaveAccessibleName(/working/)
   })
 
-  it('a root shows its role', () => {
+  it('a root shows its role when fitted', () => {
+    setZoom(FITTED)
     const { container } = renderNode(agent({ depth: 0 }), true, 0)
     expect(visibleText(container)).toMatch(/implementer/)
   })
 
-  it('a hub shows its role', () => {
+  it('a hub shows no label when fitted', () => {
+    setZoom(FITTED)
     const { container } = renderNode(agent({ depth: 2 }), true, HUB_CHILD_COUNT)
-    expect(visibleText(container)).toMatch(/implementer/)
-  })
-
-  it('a node just under the hub threshold is unlabelled', () => {
-    const { container } = renderNode(agent({ depth: 2 }), true, HUB_CHILD_COUNT - 1)
     expect(visibleText(container)).not.toMatch(/implementer/)
   })
 
-  it('a needs-you node shows its role and says it needs you', () => {
+  it('a needs-you node shows no text when fitted', () => {
+    setZoom(FITTED)
+    const { container } = renderNode(agent({ depth: 3, state: 'needs_you' }), true, 0)
+    expect(visibleText(container).trim()).toBe('')
+  })
+
+  it('a root that needs you shows its name but not the tag when fitted', () => {
+    setZoom(FITTED)
+    const { container } = renderNode(agent({ depth: 0, state: 'needs_you' }), true, 0)
+    expect(visibleText(container)).toMatch(/implementer/)
+    expect(visibleText(container)).not.toMatch(/needs you/i)
+  })
+
+  it.each([0.1, FITTED, BELOW, DENSE_ALL_LABELS_ZOOM, 2])(
+    'a node that needs you is never silent at zoom %f: the ring keeps its needs-you halo',
+    (zoom) => {
+      setZoom(zoom)
+      renderNode(agent({ depth: 3, state: 'needs_you' }), true, 0)
+      // The library's dense needs-you mark: a halo ring around the dot (shape, not colour alone).
+      expect(button()).toHaveAttribute('data-state', 'needs-you')
+      expect(button().className).toMatch(/\bring-2\b/)
+      expect(button()).toHaveAccessibleName(/needs you/)
+    },
+  )
+
+  it('a node that does not need you carries no halo', () => {
+    setZoom(FITTED)
+    renderNode(agent({ depth: 3, state: 'working' }), true, 0)
+    expect(button().className).not.toMatch(/\bring-2\b/)
+  })
+
+  it.each([
+    ['a hub', 2, HUB_CHILD_COUNT],
+    ['a leaf', 3, 0],
+  ])('%s shows its role from the all-labels zoom', (_, depth, children) => {
+    setZoom(DENSE_ALL_LABELS_ZOOM)
+    const { container } = renderNode(agent({ depth }), true, children)
+    expect(visibleText(container)).toMatch(/implementer/)
+    expect(visibleText(container)).not.toMatch(/needs you/i)
+  })
+
+  it('a needs-you leaf shows its role and says it needs you from the all-labels zoom', () => {
+    setZoom(DENSE_ALL_LABELS_ZOOM)
     const { container } = renderNode(agent({ depth: 3, state: 'needs_you' }), true, 0)
     expect(visibleText(container)).toMatch(/implementer/)
     expect(visibleText(container)).toMatch(/needs you/i)
   })
 
-  it('a labelled non-needs-you node does not claim it needs you', () => {
-    const { container } = renderNode(agent({ depth: 0, state: 'working' }), true, 0)
-    expect(visibleText(container)).not.toMatch(/needs you/i)
+  it('a leaf label comes back at natural size, never enlarged', () => {
+    setZoom(DENSE_ALL_LABELS_ZOOM)
+    const { container } = renderNode(agent({ depth: 3 }), true, 0)
+    const scaled = [...container.querySelectorAll<HTMLElement>('[style]')].filter((el) =>
+      /scale\((?!1\))/.test(el.style.transform),
+    )
+    expect(scaled).toEqual([])
+  })
+})
+
+describe('AgentNode, normal look at any zoom', () => {
+  it.each([0.1, FITTED, BELOW, DENSE_ALL_LABELS_ZOOM, 2])(
+    'renders the same markup at zoom %f as at zoom 1',
+    (zoom) => {
+      const node = agent({ depth: 2, state: 'needs_you' })
+      setZoom(1)
+      const atOne = renderNode(node).container.innerHTML
+      cleanup()
+      setZoom(zoom)
+      expect(renderNode(node).container.innerHTML).toBe(atOne)
+    },
+  )
+
+  it('draws no extra label beside the ring', () => {
+    setZoom(FITTED)
+    const { container } = renderNode(agent({ depth: 2 }))
+    const outsideRing = [...container.querySelectorAll('[aria-hidden="true"]')].filter(
+      (el) => !el.closest('button'),
+    )
+    expect(outsideRing).toEqual([])
   })
 })

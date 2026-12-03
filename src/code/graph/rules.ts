@@ -1,4 +1,4 @@
-import type { GraphAgent, Island } from '../types'
+import type { AgentState, Island } from '../types'
 import type { Point } from './layout'
 
 /** The web is dense when the total agent count is strictly greater than this. */
@@ -32,6 +32,13 @@ export const LABEL_GAP_PX = 4
  * screen as the smallest label (16px), so every agent's state still reads at a glance.
  */
 export const MIN_DENSE_FIT_ZOOM = MIN_LABEL_SCREEN_PX / DENSE_MIN_NODE_PX
+/**
+ * Dense look: from this zoom every node shows its label. It is 16/18, the zoom at which an 18px
+ * label is already 16px on screen, so from here labels draw at their natural size. Below it a
+ * label would need `labelScale` enlargement to stay readable, and enlarged labels pile up, so
+ * only roots keep theirs there.
+ */
+export const DENSE_ALL_LABELS_ZOOM = MIN_LABEL_SCREEN_PX / LABEL_FONT_PX
 
 export interface WebCounts {
   readonly total: number
@@ -60,19 +67,29 @@ export const isTappable = (sizePx: number, zoom: number): boolean => sizePx * zo
 
 /** Label scale at `zoom`: 1 when the label is legible, else exactly enough to reach the minimum. */
 export const labelScale = (zoom: number): number =>
-  zoom >= MIN_LABEL_SCREEN_PX / LABEL_FONT_PX ? 1 : MIN_LABEL_SCREEN_PX / (LABEL_FONT_PX * zoom)
+  zoom >= DENSE_ALL_LABELS_ZOOM ? 1 : MIN_LABEL_SCREEN_PX / (LABEL_FONT_PX * zoom)
 
 export const nodeSizePx = (depth: number, dense: boolean): number => {
   if (!dense) return depth === 0 ? ROOT_NODE_PX : DEFAULT_NODE_PX
   return Math.max(DENSE_MIN_NODE_PX, DENSE_ROOT_NODE_PX - depth * DENSE_SHRINK_PER_DEPTH_PX)
 }
 
-/** A root or a hub: labelled in the dense look whatever its state. */
+/** A root or a hub: a node whose label the dense layout makes room for. */
 export const isRootOrHub = (depth: number, childCount: number): boolean =>
   depth === 0 || childCount >= HUB_CHILD_COUNT
 
-export const isLabelled = (agent: GraphAgent, childCount: number, dense: boolean): boolean =>
-  !dense || isRootOrHub(agent.depth, childCount) || agent.state === 'needs_you'
+/** What a dense node draws under its disc: nothing, its name, or its name and "needs you". */
+export type DenseLabel = 'none' | 'name' | 'name-and-tag'
+
+/**
+ * The dense label at `zoom`. Below DENSE_ALL_LABELS_ZOOM only a root shows its name (enlarged
+ * by `labelScale`); a node that needs you still shows it through the ring's needs-you halo.
+ * From the threshold every node shows its name, and a node that needs you its tag too.
+ */
+export const denseLabel = (depth: number, state: AgentState, zoom: number): DenseLabel => {
+  if (zoom < DENSE_ALL_LABELS_ZOOM) return depth === 0 ? 'name' : 'none'
+  return state === 'needs_you' ? 'name-and-tag' : 'name'
+}
 
 export const webCounts = (islands: readonly Island[]): WebCounts => {
   let total = 0
