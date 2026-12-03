@@ -248,6 +248,9 @@ enum Phase {
     /// A session or the credential store failed: the saved tokens are kept
     /// and retried, and sign-in retries them at once.
     Unavailable(String),
+    /// The store refused to delete the tokens on sign-out: sign-out tries
+    /// again, sign-in starts a new code.
+    SignOutFailed(String),
 }
 
 /// Why a call that needs the tokens gave up.
@@ -280,6 +283,9 @@ struct Worker<'a> {
     failures: u32,
     /// Rotated tokens the store refused; used (and saved) before the store's.
     unsaved: RefCell<Option<Tokens>>,
+    /// The user signed out but the store kept the tokens: every path that would
+    /// read them retries the delete instead, until a new sign-in's are saved.
+    forget: bool,
 }
 
 /// Twitch's `message` for a refused call, else its status.
@@ -325,6 +331,7 @@ fn work(shared: &Shared, deps: Deps, first: Option<Phase>, sink: &dyn Fn(TwitchS
         timing,
         failures: 0,
         unsaved: RefCell::new(None),
+        forget: false,
     };
     let mut phase = first;
     while let Some(next) = worker.step(phase) {
@@ -355,8 +362,12 @@ impl Worker<'_> {
     }
 
     /// Where the tokens put us: rotated ones the store could not take (saved
-    /// now, or kept for the next try), else the saved ones.
-    fn saved(&self) -> Phase {
+    /// now, or kept for the next try), else the saved ones; after a refused
+    /// sign-out, none: the delete is retried.
+    fn saved(&mut self) -> Phase {
+        if self.forget {
+            return self.sign_out();
+        }
         let unsaved = self.unsaved.take();
         match unsaved {
             Some(tokens) => match self.store.save(&tokens) {
@@ -370,11 +381,14 @@ impl Worker<'_> {
         }
     }
 
-    fn sign_out(&self) -> Phase {
+    /// Forget the tokens; if the store refuses, never use them again.
+    fn sign_out(&mut self) -> Phase {
         self.unsaved.take();
-        match self.store.clear() {
+        let cleared = self.store.clear();
+        self.forget = cleared.is_err();
+        match cleared {
             Ok(()) => Phase::SignedOut,
-            Err(message) => Phase::Unavailable(message),
+            Err(message) => Phase::SignOutFailed(message),
         }
     }
 
@@ -404,6 +418,14 @@ impl Worker<'_> {
             Phase::SignedIn(tokens) => self.signed_in(tokens),
             Phase::Error(message) => self.retry(Auth::Error { message }),
             Phase::Unavailable(message) => self.retry(Auth::Unavailable { message }),
+            Phase::SignOutFailed(message) => {
+                self.reset(Auth::SignOutFailed { message });
+                match self.shared.wait(None) {
+                    Wake::Stop => None,
+                    Wake::Command(Command::SignIn) => Some(Phase::StartDevice),
+                    Wake::Command(Command::SignOut) | Wake::Timeout => Some(self.sign_out()),
+                }
+            }
         }
     }
 
@@ -441,7 +463,7 @@ impl Worker<'_> {
             match self.shared.wait(Some(interval)) {
                 Wake::Stop => return None,
                 Wake::Command(Command::SignIn) => return Some(Phase::StartDevice),
-                Wake::Command(Command::SignOut) => return Some(Phase::SignedOut),
+                Wake::Command(Command::SignOut) => return Some(self.sign_out()),
                 Wake::Timeout => {}
             }
             if started.elapsed() >= lifetime {
@@ -452,7 +474,10 @@ impl Worker<'_> {
                 Ok(Poll::Granted(tokens)) => {
                     self.unsaved.take();
                     return Some(match self.store.save(&tokens) {
-                        Ok(()) => Phase::SignedIn(tokens),
+                        Ok(()) => {
+                            self.forget = false;
+                            Phase::SignedIn(tokens)
+                        }
                         Err(message) => Phase::Error(message),
                     });
                 }
@@ -1942,16 +1967,155 @@ mod tests {
         assert_eq!(state.refused, []);
     }
 
+    fn sign_out_failed(message: &str) -> Auth {
+        Auth::SignOutFailed {
+            message: message.into(),
+        }
+    }
+
     #[test]
-    fn a_sign_out_the_store_cannot_save_is_unavailable() {
+    fn a_sign_out_the_store_refuses_is_stated_and_never_signs_back_in() {
+        let rig = Rig::signed_in(fast());
+        let conn = rig.welcome("synthetic-session");
+        conn.send(notification(
+            "m1",
+            "channel.follow",
+            json!({"user_name":"Viewer_One"}),
+        ));
+        rig.until("the follow", |s| s.events.len() == 1);
+        rig.store.fail(Some("synthetic store locked"));
+        rig.twitch.sign_out();
+        let failed = rig.until_auth(&sign_out_failed("synthetic store locked"));
+        assert_eq!(
+            failed,
+            TwitchState::empty(sign_out_failed("synthetic store locked"))
+        );
+        rig.until_closed(&conn);
+        // The store works again, but the tokens it still holds stay unused.
+        rig.store.fail(None);
+        let validates = rig.http.count(VALIDATE_URL);
+        rig.assert_quiet();
+        assert_eq!(rig.http.count(VALIDATE_URL), validates);
+        rig.es.assert_none(Duration::ZERO);
+        assert_eq!(rig.store.tokens(), Some(tokens(1)));
+    }
+
+    #[test]
+    fn try_again_after_a_refused_sign_out_deletes_the_tokens() {
         let rig = Rig::signed_in(fast());
         let _conn = rig.welcome("synthetic-session");
         rig.until_requests(SUBSCRIPTIONS_URL, 7);
         rig.store.fail(Some("synthetic store locked"));
         rig.twitch.sign_out();
-        rig.until_auth(&Auth::Unavailable {
-            message: "synthetic store locked".into(),
+        rig.until_auth(&sign_out_failed("synthetic store locked"));
+        rig.store.fail(Some("synthetic store still locked"));
+        rig.twitch.sign_out();
+        rig.until_auth(&sign_out_failed("synthetic store still locked"));
+        rig.store.fail(None);
+        rig.twitch.sign_out();
+        rig.until_auth(&Auth::SignedOut);
+        assert_eq!(rig.store.tokens(), None);
+    }
+
+    #[test]
+    fn a_sign_out_the_store_refuses_while_unavailable_never_retries_the_tokens() {
+        let http = FakeHttp::new();
+        http.fail(VALIDATE_URL, "synthetic network down");
+        http.reply(VALIDATE_URL, 200, USER);
+        http.reply(STREAMS_URL, 200, OFFLINE);
+        let rig = Rig::with(
+            Some("synthetic-client"),
+            MemoryStore::with(Some(tokens(1))),
+            http,
+            stalled(),
+        );
+        rig.until("unavailable", |s| {
+            matches!(s.auth, Auth::Unavailable { .. })
         });
+        rig.store.fail(Some("synthetic store locked"));
+        rig.twitch.sign_out();
+        rig.until_auth(&sign_out_failed("synthetic store locked"));
+        rig.store.fail(None);
+        rig.assert_quiet();
+        assert_eq!(rig.http.count(VALIDATE_URL), 1);
+        assert_eq!(rig.store.tokens(), Some(tokens(1)));
+    }
+
+    #[test]
+    fn sign_out_while_pending_deletes_the_saved_tokens() {
+        let rig = Rig::start(Some("synthetic-client"), None, fast());
+        rig.http.reply(DEVICE_URL, 200, DEVICE);
+        rig.http
+            .reply(DEVICE_GRANT, 400, r#"{"message":"authorization_pending"}"#);
+        // Tokens the store still holds while a new code is pending.
+        rig.store.save(&tokens(1)).unwrap();
+        rig.twitch.sign_in();
+        rig.until_auth(&pending());
+        rig.twitch.sign_out();
+        rig.until_auth(&Auth::SignedOut);
+        assert_eq!(rig.store.tokens(), None);
+    }
+
+    #[test]
+    fn a_sign_out_the_store_refuses_while_pending_is_stated() {
+        let rig = Rig::start(Some("synthetic-client"), None, fast());
+        rig.http.reply(DEVICE_URL, 200, DEVICE);
+        rig.http
+            .reply(DEVICE_GRANT, 400, r#"{"message":"authorization_pending"}"#);
+        rig.store.save(&tokens(1)).unwrap();
+        rig.twitch.sign_in();
+        rig.until_auth(&pending());
+        rig.store.fail(Some("synthetic store locked"));
+        rig.twitch.sign_out();
+        rig.until_auth(&sign_out_failed("synthetic store locked"));
+        let polls = rig.http.count(DEVICE_GRANT);
+        rig.store.fail(None);
+        rig.assert_quiet();
+        assert_eq!(rig.http.count(DEVICE_GRANT), polls);
+        assert_eq!(rig.http.count(VALIDATE_URL), 0);
+    }
+
+    #[test]
+    fn after_a_refused_sign_out_a_code_that_expires_retries_the_delete_not_the_tokens() {
+        let short = r#"{"device_code":"synthetic-device","expires_in":3,"interval":1,
+            "user_code":"ABCDEFGH","verification_uri":"https://example.test/activate"}"#;
+        let rig = Rig::signed_in(fast());
+        let _conn = rig.welcome("synthetic-session");
+        rig.until_requests(SUBSCRIPTIONS_URL, 7);
+        rig.store.fail(Some("synthetic store locked"));
+        rig.twitch.sign_out();
+        rig.until_auth(&sign_out_failed("synthetic store locked"));
+        rig.store.fail(None);
+        rig.http.reply(DEVICE_URL, 200, short);
+        rig.http.fail(DEVICE_GRANT, "synthetic network down");
+        let validates = rig.http.count(VALIDATE_URL);
+        rig.twitch.sign_in();
+        rig.until("pending", |s| matches!(s.auth, Auth::Pending { .. }));
+        rig.until_auth(&Auth::SignedOut);
+        assert_eq!(rig.store.tokens(), None);
+        assert_eq!(rig.http.count(VALIDATE_URL), validates);
+    }
+
+    #[test]
+    fn a_new_sign_in_after_a_refused_sign_out_uses_and_saves_the_new_tokens() {
+        let rig = Rig::signed_in(fast());
+        let _conn = rig.welcome("synthetic-session");
+        rig.until_requests(SUBSCRIPTIONS_URL, 7);
+        rig.store.fail(Some("synthetic store locked"));
+        rig.twitch.sign_out();
+        rig.until_auth(&sign_out_failed("synthetic store locked"));
+        rig.store.fail(None);
+        rig.http.reply(DEVICE_URL, 200, DEVICE);
+        rig.http.reply(DEVICE_GRANT, 200, &token_body(2));
+        rig.twitch.sign_in();
+        rig.until_auth(&pending());
+        rig.until_auth(&signed_in());
+        assert_eq!(rig.store.tokens(), Some(tokens(2)));
+        let validate = rig.http.requests(VALIDATE_URL).pop().unwrap();
+        assert_eq!(
+            validate.header_value("Authorization"),
+            Some("OAuth synthetic-access-2")
+        );
     }
 
     #[test]
@@ -1980,8 +2144,15 @@ mod tests {
 
     #[test]
     fn stop_interrupts_each_wait() {
-        // Signed out, pending, and an unavailable backoff all wake on stop.
+        // Signed out, pending, an unavailable backoff and a refused sign-out all wake on stop.
         let signed_out = Rig::start(Some("synthetic-client"), None, Timing::default());
+        let refused = Rig::start(Some("synthetic-client"), None, Timing::default());
+        refused.http.reply(DEVICE_URL, 200, DEVICE);
+        refused.twitch.sign_in();
+        refused.until_auth(&pending());
+        refused.store.fail(Some("synthetic store locked"));
+        refused.twitch.sign_out();
+        refused.until_auth(&sign_out_failed("synthetic store locked"));
         let waiting = Rig::start(Some("synthetic-client"), None, Timing::default());
         waiting.http.reply(DEVICE_URL, 200, DEVICE);
         waiting.twitch.sign_in();
@@ -1991,7 +2162,7 @@ mod tests {
             matches!(s.auth, Auth::Unavailable { .. })
         });
         let not_configured = Rig::start(None, None, Timing::default());
-        for rig in [signed_out, waiting, failing, not_configured] {
+        for rig in [signed_out, waiting, failing, refused, not_configured] {
             let began = Instant::now();
             drop(rig.twitch);
             assert!(
