@@ -105,7 +105,7 @@ describe('EventsPanel', () => {
     expect(api.twitchSignOut).toHaveBeenCalledTimes(1)
   })
 
-  it('shows the device code instead of the list while pending, with no sign-out', () => {
+  it('shows the device code instead of the list while pending, and signs out with a touch-sized button', () => {
     const region = show(
       state({
         auth: {
@@ -118,8 +118,45 @@ describe('EventsPanel', () => {
     )
     expect(within(region).getByText('WXYZ-1234')).toBeInTheDocument()
     expect(within(region).queryByRole('group', { name: 'Recent events' })).toBeNull()
-    expect(within(region).queryByRole('button', { name: 'Sign out' })).toBeNull()
+    const signOut = within(region).getByRole('button', { name: 'Sign out' })
+    expect(signOut.className).toMatch(TOUCH)
+    fireEvent.click(signOut)
+    expect(api.twitchSignOut).toHaveBeenCalledTimes(1)
   })
+
+  it('still signs out while Twitch is unavailable, with a touch-sized button', () => {
+    const region = show(
+      state({ auth: { status: 'unavailable', message: 'synthetic session dropped' } }),
+    )
+    expect(within(region).getByText('Twitch is unavailable')).toBeInTheDocument()
+    const signOut = within(region).getByRole('button', { name: 'Sign out' })
+    expect(signOut.className).toMatch(TOUCH)
+    fireEvent.click(signOut)
+    expect(api.twitchSignOut).toHaveBeenCalledTimes(1)
+  })
+
+  it('offers the sign-out again after the store refused it, as its one button', () => {
+    const region = show(
+      state({ auth: { status: 'sign-out-failed', message: 'synthetic store locked' } }),
+    )
+    expect(within(region).getByText("Couldn't forget the Twitch sign-in")).toBeInTheDocument()
+    expect(within(region).queryByRole('button', { name: 'Sign out' })).toBeNull()
+    fireEvent.click(within(region).getByRole('button', { name: 'Try again' }))
+    expect(api.twitchSignOut).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([
+    { status: 'checking' },
+    { status: 'not-configured' },
+    { status: 'signed-out' },
+    { status: 'error', message: 'synthetic network down' },
+  ] as const)(
+    'has no sign-out while $status: only signed-in, unavailable and pending offer it',
+    (auth) => {
+      const region = show(state({ auth }))
+      expect(within(region).queryByRole('button', { name: 'Sign out' })).toBeNull()
+    },
+  )
 
   it('hands scrolling to the list once signed in: the panel body stops scrolling', () => {
     const region = show(state({}))

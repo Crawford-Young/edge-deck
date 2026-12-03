@@ -21,6 +21,7 @@ import {
   childCounts,
   DENSE_MIN_NODE_PX,
   isDense,
+  isRootOrHub,
   isTapJitter,
   isTappable,
   MIN_TAP_PX,
@@ -51,7 +52,7 @@ const REFIT_GAP_PX = 16
  * is usually wider than the canvas and the vertical slack absorbs this reserve without zooming
  * out; the other sides keep the share-of-view padding.
  */
-const FIT_FRAME_PADDING = {
+export const FIT_FRAME_PADDING = {
   top: `${REFIT_PANEL_PX + PANEL_MARGIN_PX + REFIT_GAP_PX}px`,
   right: FIT_PADDING,
   bottom: FIT_PADDING,
@@ -72,7 +73,7 @@ type ClusterFlowNode = Node<ClusterNodeData, 'cluster'>
 type WebNode = AgentFlowNode | ClusterFlowNode
 
 /** An island's tap target behind its nodes: tapping it frames that island. */
-function ClusterNode({ data }: NodeProps<ClusterFlowNode>) {
+export function ClusterNode({ data }: NodeProps<ClusterFlowNode>) {
   return (
     <button
       type="button"
@@ -87,7 +88,7 @@ const NODE_TYPES: NodeTypes = { agent: AgentNode, cluster: ClusterNode }
 const NODE_ORIGIN: [number, number] = [0.5, 0.5]
 
 // The smallest dense node, zoomed to tappable, still fits under the ceiling.
-const MAX_ZOOM = (MIN_TAP_PX / DENSE_MIN_NODE_PX) * TAP_ZOOM_MARGIN
+export const MAX_ZOOM = (MIN_TAP_PX / DENSE_MIN_NODE_PX) * TAP_ZOOM_MARGIN
 
 const clusterId = (sessionId: string): string => `cluster:${sessionId.length}:${sessionId}`
 
@@ -151,13 +152,16 @@ const buildNodes = (
       const key = nodeKey(island.sessionId, agent.id)
       const kept = old.get(key)
       const position = placed?.positions.get(key) ?? (kept?.position as Point)
+      const childCount = counts.get(agent.id) as number
       agents.push({
         ...kept,
         id: key,
         type: 'agent',
         position,
-        data: { agent, dense, childCount: counts.get(agent.id) as number },
+        data: { agent, dense, childCount },
         focusable: false,
+        // A dense root's or hub's name hangs below its disc; lift it over neighbouring discs.
+        zIndex: dense && isRootOrHub(agent.depth, childCount) ? 1 : 0,
       } as AgentFlowNode)
     })
   })

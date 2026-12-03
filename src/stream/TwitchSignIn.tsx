@@ -1,5 +1,5 @@
 import { Button } from '@crawfordyoung/ui'
-import { twitchSignIn, type TwitchAuth } from '../api'
+import { twitchSignIn, twitchSignOut, type TwitchAuth } from '../api'
 import { Notice } from './Notice'
 
 /** Every sign-in state but signed-in: what the Chat and Events panels show instead of their lists. */
@@ -57,6 +57,16 @@ export function TwitchSignIn({ auth }: { auth: SignedOutAuth }) {
           <p className="text-xl text-muted-foreground">
             Your sign-in is kept; it reconnects on its own.
           </p>
+        </div>
+      )
+    case 'sign-out-failed':
+      return (
+        <div className="flex flex-col gap-4">
+          <Notice title="Couldn't forget the Twitch sign-in">{auth.message}</Notice>
+          <p className="text-xl text-muted-foreground">It won't be used again until you sign in.</p>
+          <Button size="touch" className="self-start text-xl" onClick={() => void twitchSignOut()}>
+            Try again
+          </Button>
         </div>
       )
   }

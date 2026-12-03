@@ -1,8 +1,30 @@
 import { invoke } from '@tauri-apps/api/core'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
-import type { CodeSnapshot, FocusTarget, SessionKind } from './code/types'
+import type {
+  CloudData,
+  CloudEdge,
+  CloudIsland,
+  CloudNode,
+  CloudRosterStatus,
+  CloudStatus,
+  CodeSnapshot,
+  FocusTarget,
+  SessionKind,
+  WaitSource,
+} from './code/types'
 
-export type { CodeSnapshot, FocusTarget, SessionKind }
+export type {
+  CloudData,
+  CloudEdge,
+  CloudIsland,
+  CloudNode,
+  CloudRosterStatus,
+  CloudStatus,
+  CodeSnapshot,
+  FocusTarget,
+  SessionKind,
+  WaitSource,
+}
 
 /** "off" covers OBS closed, its WebSocket server disabled, or no OBS settings file. */
 export type ObsConnection = 'off' | 'connecting' | 'connected' | 'auth-failed'
@@ -78,6 +100,14 @@ export function focusTerminal(session: FocusTarget): Promise<void> {
   return invoke<undefined>('focus_terminal', { pid, sessionId, title, kind })
 }
 
+/**
+ * Open a claude.ai page in the default browser. Rejects with the backend's
+ * message for any URL that is not a plain https://claude.ai/ page.
+ */
+export function openUrl(url: string): Promise<void> {
+  return invoke<undefined>('open_url', { url })
+}
+
 /** Call `cb` on every OBS state change; resolves to the unsubscribe function. */
 export function onObsState(cb: (state: ObsState) => void): Promise<UnlistenFn> {
   return listen<ObsState>('obs-state', (event) => cb(event.payload))
@@ -130,6 +160,9 @@ export function onGithubState(cb: (state: GithubState) => void): Promise<Unliste
  * "error": the device flow failed; sign-in starts a new code.
  * "unavailable": a session or the credential store failed; the backend keeps the
  * saved tokens and retries them on its own.
+ * "sign-out-failed": the credential store refused to delete the tokens on
+ * sign-out; the backend never uses them again, `twitchSignOut()` retries the
+ * delete and only a new sign-in's tokens replace them.
  */
 export type TwitchAuth =
   | { status: 'not-configured' }
@@ -139,6 +172,7 @@ export type TwitchAuth =
   | { status: 'signed-in'; login: string }
   | { status: 'error'; message: string }
   | { status: 'unavailable'; message: string }
+  | { status: 'sign-out-failed'; message: string }
 
 export interface TwitchChatMessage {
   id: string
@@ -193,7 +227,10 @@ export function twitchSignIn(): Promise<void> {
   return invoke<undefined>('twitch_sign_in')
 }
 
-/** Forget the Twitch tokens, chat and events. */
+/**
+ * Forget the Twitch tokens, chat and events (and cancel a pending code); when
+ * the credential store refuses, the state reads "sign-out-failed".
+ */
 export function twitchSignOut(): Promise<void> {
   return invoke<undefined>('twitch_sign_out')
 }

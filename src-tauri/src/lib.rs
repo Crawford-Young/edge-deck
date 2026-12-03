@@ -3,6 +3,7 @@ mod cursor;
 mod focus;
 mod github;
 mod obs;
+mod open;
 mod placement;
 mod twitch;
 
@@ -140,6 +141,15 @@ async fn focus_terminal(
     .map_err(|e| e.to_string())?
 }
 
+/// Open a cloud session's claude.ai page in the default browser; any other
+/// URL is refused. The shell call runs on a blocking thread.
+#[tauri::command]
+async fn open_url(url: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || open::open_url(&url))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
 /// Current GitHub state, for a webview that mounts after the last `github-state` event.
 #[tauri::command]
 fn github_state(refresher: tauri::State<'_, Refresher>) -> GithubState {
@@ -186,7 +196,7 @@ fn start_code_engine(app: &tauri::App) -> Result<(PathBuf, Engine), String> {
     let root = agents::config_root(std::env::var_os("CLAUDE_CONFIG_DIR"), home.clone())
         .ok_or("no home dir to find ~/.claude in, and CLAUDE_CONFIG_DIR is unset")?;
     let claude = resolve_claude(None, std::env::var_os("PATH"), home);
-    let config = agents::engine_config(root, &data, claude);
+    let config = agents::engine_config(root, &data, claude, github::roster_runner(github::run_gh));
     let db = config.db.clone();
     let handle = app.handle().clone();
     let engine = agents::start(config, move || {
@@ -241,7 +251,12 @@ fn twitch_sign_out(twitch: tauri::State<'_, twitch::Twitch>) {
 /// Start the Twitch worker; with no client ID compiled in it stays `not-configured`.
 fn start_twitch(app: &tauri::App) {
     let handle = app.handle().clone();
-    app.manage(twitch::start(now_ms, move |state| {
+    let mark = app
+        .path()
+        .app_data_dir()
+        .map(|dir| dir.join(twitch::SIGN_OUT_MARK))
+        .map_err(|e| e.to_string());
+    app.manage(twitch::start(now_ms, mark, move |state| {
         let _ = handle.emit("twitch-state", state);
     }));
 }
@@ -257,6 +272,7 @@ pub fn run() {
             obs_record,
             github_state,
             focus_terminal,
+            open_url,
             code_snapshot,
             twitch_state,
             twitch_sign_in,

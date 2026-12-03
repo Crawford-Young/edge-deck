@@ -168,15 +168,4 @@ describe('layoutWeb: dense force constants', () => {
       }
     }
   })
-
-  it('fits the 1276x520 panel at zoom >= 0.4 (10% pad each side)', () => {
-    const W = 1276
-    const H = 520
-    const PAD = 0.1
-    const w = Math.max(...dense.map(right)) - Math.min(...dense.map((l) => l.bounds.x))
-    const y0 = Math.min(...dense.map((l) => l.bounds.y))
-    const h = Math.max(...dense.map((l) => l.bounds.y + l.bounds.height)) - y0
-    const zoom = Math.min(W / (w * (1 + 2 * PAD)), H / (h * (1 + 2 * PAD)))
-    expect(zoom).toBeGreaterThanOrEqual(0.4)
-  })
 })

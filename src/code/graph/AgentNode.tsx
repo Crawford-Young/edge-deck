@@ -1,7 +1,15 @@
 import { AgentNodeRing, type AgentNodeState } from '@crawfordyoung/ui'
 import { Handle, Position, useStore, type Node, type NodeProps } from '@xyflow/react'
 import type { AgentState, GraphAgent } from '../types'
-import { LABEL_FONT_PX, isLabelled, labelScale, nodeSizePx } from './rules'
+import {
+  LABEL_FONT_PX,
+  LABEL_GAP_PX,
+  LABEL_LINE_HEIGHT,
+  denseLabel,
+  isHub,
+  labelScale,
+  nodeSizePx,
+} from './rules'
 
 export type AgentNodeData = { agent: GraphAgent; dense: boolean; childCount: number }
 
@@ -26,10 +34,12 @@ const HANDLE_STYLE = { top: '50%' }
  */
 export function AgentNode({ data }: NodeProps<AgentFlowNode>) {
   const { agent, dense, childCount } = data
-  // Only a labelled dense node scales its label; selecting the scale (not the zoom)
-  // re-renders a node only when its scale changes.
-  const labelled = dense && isLabelled(agent, childCount, dense)
-  const scale = useStore((s) => (labelled ? labelScale(s.transform[2]) : 1))
+  // Selecting the label decision and the scale (not the viewport) re-renders a node only
+  // when one of them changes: a pan never does, and only a root's scale follows the zoom.
+  const shown = useStore((s) =>
+    dense ? denseLabel(agent.depth, isHub(childCount), agent.state, s.transform[2]) : 'none',
+  )
+  const scale = useStore((s) => (dense && agent.depth === 0 ? labelScale(s.transform[2]) : 1))
   const size = nodeSizePx(agent.depth, dense)
   const name = agentLabel(agent)
   const ring = {
@@ -53,18 +63,21 @@ export function AgentNode({ data }: NodeProps<AgentFlowNode>) {
       ) : (
         <AgentNodeRing {...ring} size={agent.depth === 0 ? 'root' : 'default'} />
       )}
-      {labelled && (
+      {shown !== 'none' && (
         <span
           aria-hidden="true"
-          className="absolute top-full mt-1 flex flex-col items-center font-semibold whitespace-nowrap text-foreground"
+          className="absolute top-full flex flex-col items-center font-semibold whitespace-nowrap text-foreground"
           style={{
+            // layout.ts counts this gap and line height in DENSE_LABEL_BELOW_PX.
+            marginTop: LABEL_GAP_PX,
             fontSize: LABEL_FONT_PX,
+            lineHeight: LABEL_LINE_HEIGHT,
             transform: `scale(${scale})`,
             transformOrigin: 'top center',
           }}
         >
           <span>{name}</span>
-          {agent.state === 'needs_you' && <span className="text-warning">needs you</span>}
+          {shown === 'name-and-tag' && <span className="text-warning">needs you</span>}
         </span>
       )}
       <Handle

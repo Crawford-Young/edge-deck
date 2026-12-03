@@ -15,6 +15,7 @@
     "lint": "eslint . && prettier --check .",
     "format": "prettier --write .",
     "test": "vitest run --coverage",
+    "coverage:rust": "cargo llvm-cov --workspace --ignore-filename-regex 'src-tauri[/\\\\]src[/\\\\](lib|main|(cursor|focus)[/\\\\]windows)\\.rs$' --fail-under-lines 98 --fail-under-regions 97",
     "prepare": "husky"
   },
   "trustedDependencies": [],

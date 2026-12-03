@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import * as api from '../api'
 import { TwitchSignIn, type SignedOutAuth } from './TwitchSignIn'
 
-vi.mock('../api', () => ({ twitchSignIn: vi.fn() }))
+vi.mock('../api', () => ({ twitchSignIn: vi.fn(), twitchSignOut: vi.fn() }))
 
 const TOUCH = /\b(min-)?h-24\b/
 
@@ -12,6 +12,7 @@ const show = (auth: SignedOutAuth) => render(<TwitchSignIn auth={auth} />)
 beforeEach(() => {
   vi.resetAllMocks()
   vi.mocked(api.twitchSignIn).mockResolvedValue(undefined)
+  vi.mocked(api.twitchSignOut).mockResolvedValue(undefined)
 })
 
 describe('TwitchSignIn', () => {
@@ -66,5 +67,17 @@ describe('TwitchSignIn', () => {
     expect(screen.getByText(/sign-in is kept/i)).toHaveTextContent(/on its own/)
     expect(screen.queryByText(/sign-in failed/i)).toBeNull()
     expect(screen.queryByRole('button')).toBeNull()
+  })
+
+  it('says a refused sign-out did not finish, keeps the sign-in unused, and retries the sign-out', () => {
+    show({ status: 'sign-out-failed', message: 'synthetic store locked' })
+    expect(screen.getByText("Couldn't forget the Twitch sign-in")).toBeInTheDocument()
+    expect(screen.getByText('synthetic store locked')).toBeInTheDocument()
+    expect(screen.getByText(/won't be used again/i)).toHaveTextContent(/until you sign in/)
+    const retry = screen.getByRole('button', { name: 'Try again' })
+    expect(retry.className).toMatch(TOUCH)
+    fireEvent.click(retry)
+    expect(api.twitchSignOut).toHaveBeenCalledTimes(1)
+    expect(api.twitchSignIn).not.toHaveBeenCalled()
   })
 })

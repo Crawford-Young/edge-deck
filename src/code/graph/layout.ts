@@ -1,12 +1,30 @@
 import { forceCollide, forceLink, forceManyBody, forceSimulation } from 'd3-force'
 import type { SimulationLinkDatum, SimulationNodeDatum } from 'd3-force'
 import type { Island } from '../types'
-import { DEFAULT_NODE_PX, ROOT_NODE_PX, nodeKey, nodeSizePx } from './rules'
+import {
+  DEFAULT_NODE_PX,
+  LABEL_FONT_PX,
+  LABEL_GAP_PX,
+  LABEL_LINE_HEIGHT,
+  MIN_DENSE_FIT_ZOOM,
+  ROOT_NODE_PX,
+  childCounts,
+  isRootOrHub,
+  labelScale,
+  nodeKey,
+  nodeSizePx,
+} from './rules'
 
 /** Synchronous simulation ticks per island. */
 export const SETTLE_TICKS = 300
 /** Minimum horizontal space between two islands' bounds, px. */
 export const ISLAND_GAP_PX = 160
+/**
+ * Dense look: minimum horizontal space between two islands' bounds, px. Islands sit in one row,
+ * so a many-island web is as wide as its gaps let it be; this still keeps the two cluster targets'
+ * 48px pads (`CLUSTER_PAD_PX`) 16px apart.
+ */
+export const DENSE_ISLAND_GAP_PX = 112
 /**
  * Normal look: how far a node's label block (role, charge, state, cost) hangs below its disc,
  * flow px. Measured live: the ring button is about 230 x 223 around a 120 px root disc.
@@ -16,6 +34,8 @@ export const LABEL_BELOW_PX = 103
 export const LABEL_SIDE_PX = 55
 /** Extra clearance around each node's disc in the collide force, px. */
 export const COLLIDE_GAP_PX = 24
+/** Dense look: extra clearance around each disc in the collide force, px. */
+export const DENSE_COLLIDE_GAP_PX = 8
 /** Extra link length beyond the two radii, px. */
 export const LINK_SLACK_PX = 48
 /** Link length: the largest pair of radii (root + child) plus the slack, px. */
@@ -23,9 +43,16 @@ export const LINK_DISTANCE_PX = ROOT_NODE_PX / 2 + DEFAULT_NODE_PX / 2 + LINK_SL
 /** Many-body repulsion strength (negative repels). */
 export const CHARGE_STRENGTH = -400
 /** Dense look: link length, px; shorter than the collide discs so links pull tight. */
-export const DENSE_LINK_DISTANCE_PX = 40
+export const DENSE_LINK_DISTANCE_PX = 32
 /** Dense look: many-body repulsion strength; weak so a big web stays compact. */
-export const DENSE_CHARGE_STRENGTH = -60
+export const DENSE_CHARGE_STRENGTH = -20
+/**
+ * Dense look: how far a root's or hub's one-line label hangs below its disc, flow px. The label
+ * scales up as the view zooms out (`labelScale`), so this is its height at MIN_DENSE_FIT_ZOOM:
+ * the tallest it gets at any fit that meets the floor.
+ */
+export const DENSE_LABEL_BELOW_PX =
+  LABEL_GAP_PX + LABEL_FONT_PX * LABEL_LINE_HEIGHT * labelScale(MIN_DENSE_FIT_ZOOM)
 /** Collide force iterations per tick. */
 export const COLLIDE_ITERATIONS = 4
 /** Footprint force passes per tick. */
@@ -57,7 +84,7 @@ export interface Bounds {
 export interface IslandLayout {
   readonly sessionId: string
   readonly positions: ReadonlyMap<string, Point>
-  /** What the island draws: every disc and, in the normal look, its label block. */
+  /** What the island draws: every disc and its label (in the dense look, roots' and hubs'). */
   readonly bounds: Bounds
 }
 
@@ -69,6 +96,8 @@ export interface LayoutOptions {
 interface SimNode extends SimulationNodeDatum {
   id: number
   radius: number
+  /** How far the node's label reaches below its disc, flow px. */
+  below: number
   key: string
   x: number
   y: number
@@ -83,13 +112,12 @@ const seededRandom = (): (() => number) => {
 }
 
 /**
- * Dense bounds deliberately leave the label out: the dense look hangs its (small, scaled-up when
- * zoomed out) labels below the disc, and that spill is tracked in #14.
+ * Dense bounds count only the height of a root's or hub's label, whose width depends on its text.
+ * A needs-you state changes no label room (leaves are never labelled), so it never re-lays out.
  */
 const boundsOf = (nodes: readonly SimNode[], dense: boolean): Bounds => {
   if (nodes.length === 0) return { x: 0, y: 0, width: 0, height: 0 }
   const side = dense ? 0 : LABEL_SIDE_PX
-  const below = dense ? 0 : LABEL_BELOW_PX
   let minX = Infinity
   let minY = Infinity
   let maxX = -Infinity
@@ -98,7 +126,7 @@ const boundsOf = (nodes: readonly SimNode[], dense: boolean): Bounds => {
     minX = Math.min(minX, n.x - n.radius - side)
     minY = Math.min(minY, n.y - n.radius)
     maxX = Math.max(maxX, n.x + n.radius + side)
-    maxY = Math.max(maxY, n.y + n.radius + below)
+    maxY = Math.max(maxY, n.y + n.radius + n.below)
   }
   return { x: minX, y: minY, width: maxX - minX, height: maxY - minY }
 }
@@ -147,6 +175,7 @@ const settle = (
   dense: boolean,
   previous: ReadonlyMap<string, Point> | undefined,
 ): { nodes: SimNode[]; positions: Map<string, Point>; survivors: number } => {
+  const counts = childCounts(island)
   const nodes: SimNode[] = island.agents.map((agent, i) => {
     const key = nodeKey(island.sessionId, agent.id)
     const spiral = SPIRAL_STEP_PX * Math.sqrt(i)
@@ -154,6 +183,11 @@ const settle = (
       id: agent.id,
       key,
       radius: nodeSizePx(agent.depth, dense) / 2,
+      below: !dense
+        ? LABEL_BELOW_PX
+        : isRootOrHub(agent.depth, counts.get(agent.id) as number)
+          ? DENSE_LABEL_BELOW_PX
+          : 0,
       x: spiral * Math.cos(i * GOLDEN_ANGLE),
       y: spiral * Math.sin(i * GOLDEN_ANGLE),
     }
@@ -210,7 +244,9 @@ const settle = (
       )
       .force(
         'collide',
-        forceCollide<SimNode>((n) => n.radius + COLLIDE_GAP_PX / 2).iterations(COLLIDE_ITERATIONS),
+        forceCollide<SimNode>(
+          (n) => n.radius + (dense ? DENSE_COLLIDE_GAP_PX : COLLIDE_GAP_PX) / 2,
+        ).iterations(COLLIDE_ITERATIONS),
       )
       .stop()
     if (!dense) simulation.force('footprint', footprintForce(nodes))
@@ -222,7 +258,7 @@ const settle = (
   return { nodes, positions, survivors }
 }
 
-/** A gap short of ISLAND_GAP_PX by no more than this is float noise, not overlap, px. */
+/** A gap short of the look's island gap by no more than this is float noise, not overlap, px. */
 const PACK_TOLERANCE_PX = 1e-6
 
 /** Translate a whole island so its bounds start at `x`; inner offsets are unchanged. */
@@ -242,6 +278,7 @@ export const layoutWeb = (
   options: LayoutOptions = {},
 ): IslandLayout[] => {
   const { previous, dense = false } = options
+  const gap = dense ? DENSE_ISLAND_GAP_PX : ISLAND_GAP_PX
   const entries = islands.map((island) => {
     const { nodes, positions, survivors } = settle(island, dense, previous)
     const layout: IslandLayout = {
@@ -262,7 +299,7 @@ export const layoutWeb = (
 
   // Islands with survivors keep their place unless a left neighbour grew into
   // them: walking left to right, each is pushed right just enough to keep
-  // ISLAND_GAP_PX. Nothing is pulled left, so a shrink or an unchanged refetch
+  // the look's gap. Nothing is pulled left, so a shrink or an unchanged refetch
   // moves nothing.
   const kept = entries
     .flatMap((entry) => (entry.anchor === null ? [] : [{ entry, anchor: entry.anchor }]))
@@ -271,7 +308,7 @@ export const layoutWeb = (
   let minX = -Infinity
   for (const { entry } of kept) {
     if (entry.layout.bounds.x < minX - PACK_TOLERANCE_PX) entry.layout = moveTo(entry.layout, minX)
-    minX = rightOf(entry.layout) + ISLAND_GAP_PX
+    minX = rightOf(entry.layout) + gap
     cursor = Math.max(cursor, minX)
   }
 
@@ -279,7 +316,7 @@ export const layoutWeb = (
   return entries.map((entry) => {
     if (entry.anchor !== null) return entry.layout
     const placed = moveTo(entry.layout, cursor)
-    cursor += placed.bounds.width + ISLAND_GAP_PX
+    cursor += placed.bounds.width + gap
     return placed
   })
 }

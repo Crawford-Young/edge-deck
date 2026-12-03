@@ -1,14 +1,36 @@
 import { Button } from '@crawfordyoung/ui'
-import { twitchSignOut, type TwitchState } from '../api'
+import type { ReactNode } from 'react'
+import { twitchSignOut, type TwitchAuth, type TwitchState } from '../api'
 import { Panel } from '../code/Panel'
 import { EventList } from './EventList'
 import { CHAT_SUBSCRIPTION, Refusals } from './Refusals'
 import { TwitchSignIn } from './TwitchSignIn'
 
+/** Sign-in states that may hold saved tokens and have no sign-out of their own. */
+const SIGN_OUT_STATES: ReadonlySet<TwitchAuth['status']> = new Set(['unavailable', 'pending'])
+
+/** The top row: `children` on the left, the touch-sized Sign out on the right. */
+function SignOutRow({ children }: { children?: ReactNode }) {
+  return (
+    <div className="flex shrink-0 items-center justify-between gap-4">
+      {children ?? <span />}
+      <Button
+        size="touch"
+        variant="outline"
+        className="shrink-0 text-xl"
+        onClick={() => void twitchSignOut()}
+      >
+        Sign out
+      </Button>
+    </div>
+  )
+}
+
 /**
  * Follows, subs, raids and bits once signed in, under the account and its sign-out;
- * the sign-in state until then. Signed in, the panel body holds still and
- * `EventList` fills the slot under the refusals, owning its own scroller.
+ * the sign-in state until then, with the same sign-out while a sign-in may be
+ * saved (unavailable, or a code pending). Signed in, the panel body holds still
+ * and `EventList` fills the slot under the refusals, owning its own scroller.
  */
 export function EventsPanel({ twitch }: { twitch: TwitchState }) {
   const { auth } = twitch
@@ -16,26 +38,21 @@ export function EventsPanel({ twitch }: { twitch: TwitchState }) {
     <Panel title="Events" scroll={auth.status !== 'signed-in'}>
       {auth.status === 'signed-in' ? (
         <div className="flex h-full flex-col gap-4">
-          <div className="flex shrink-0 items-center justify-between gap-4">
+          <SignOutRow>
             <p className="min-w-0 truncate text-xl text-muted-foreground">
               Signed in as <span className="font-semibold text-foreground">{auth.login}</span>
             </p>
-            <Button
-              size="touch"
-              variant="outline"
-              className="shrink-0 text-xl"
-              onClick={() => void twitchSignOut()}
-            >
-              Sign out
-            </Button>
-          </div>
+          </SignOutRow>
           <Refusals refused={twitch.refused.filter((r) => r.subscription !== CHAT_SUBSCRIPTION)} />
           <div className="flex min-h-0 flex-1 flex-col">
             <EventList events={twitch.events} />
           </div>
         </div>
       ) : (
-        <TwitchSignIn auth={auth} />
+        <div className="flex flex-col gap-4">
+          {SIGN_OUT_STATES.has(auth.status) && <SignOutRow />}
+          <TwitchSignIn auth={auth} />
+        </div>
       )}
     </Panel>
   )
