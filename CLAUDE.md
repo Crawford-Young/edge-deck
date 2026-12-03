@@ -4,7 +4,7 @@ Apps-domain rules: `~/code/apps/CLAUDE.md`. A fullscreen touch app for a 2560x72
 
 ## Gates
 
-`bun run typecheck`, `bun run lint`, `bun run test` (100% coverage), `bun run build`, `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `bun run tauri build --debug --no-bundle`. Run `bun run build` before any cargo step: `generate_context!` embeds `dist/`.
+`bun run typecheck`, `bun run lint`, `bun run test` (100% coverage), `bun run build`, `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `bun run coverage:rust` (cargo-llvm-cov; thresholds in `package.json`, live-desktop-only files excluded by name, reasons in the README), `bun run tauri build --debug --no-bundle`. Run `bun run build` before any cargo step: `generate_context!` embeds `dist/`.
 
 ## Rules
 

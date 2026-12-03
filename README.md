@@ -99,6 +99,7 @@ strate-core is a git dependency in `src-tauri/Cargo.toml`, pinned by `rev`, so a
 - Windows 11 with WebView2 (preinstalled on Windows 11)
 - Rust stable, MSVC toolchain (`rust-toolchain.toml` pins the channel and components)
 - Visual Studio Build Tools with the "Desktop development with C++" workload
+- For the Rust coverage gate: `rustup component add llvm-tools-preview` and `cargo install cargo-llvm-cov --locked`
 - Bun 1.4.2+ (see `packageManager` in `package.json`); it is both package manager and runtime, no separate Node install needed
 - Windows maps a touch digitizer to the primary display, so touches on the Edge land on the main monitor until it is mapped. Run `multidigimon.exe -touch` and touch the Edge when the prompt is on that screen (one-time, per machine).
 
@@ -119,5 +120,12 @@ bun run build            # must run before cargo: Tauri embeds dist/
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
+bun run coverage:rust    # cargo-llvm-cov over src-tauri: lines >= 98%, regions >= 97%
 bun run tauri build --debug --no-bundle   # proves the app compiles
 ```
+
+`coverage:rust` keeps its thresholds in `package.json` and leaves out, by name, the files that only run against the live desktop:
+
+- `src-tauri/src/lib.rs` and `main.rs`: Tauri glue (window placement, commands, setup and exit) that needs a running app, a webview and real monitors.
+- `src-tauri/src/cursor/windows.rs`: the low-level mouse hook and touchscreen raw input on the real desktop.
+- `src-tauri/src/focus/windows.rs`: Win32 and UI Automation against real terminal windows.
