@@ -34,6 +34,25 @@ describe('EventList', () => {
     expect(within(row).getByText('42 viewers')).toBeInTheDocument()
   })
 
+  it('names the kind of each event in text, not only by its icon', () => {
+    const want: Record<TwitchEventKind, string> = {
+      follow: 'Follow',
+      sub: 'New sub',
+      gift: 'Gifted subs',
+      resub: 'Resub',
+      raid: 'Raid',
+      cheer: 'Cheer',
+    }
+    const list = show(KINDS.map((kind, i) => event(i + 1, kind, 'detail')))
+    KINDS.forEach((kind, i) => {
+      expect(rowOf(list, `viewer_${i + 1}`)).toHaveTextContent(`${want[kind]}:`)
+    })
+  })
+
+  it('keeps visually hidden text inside its scroller', () => {
+    expect(show([event(1)])).toHaveClass('relative')
+  })
+
   it('lists the events as given, newest first', () => {
     const list = show([event(1), event(2), event(3)])
     expect(follows(rowOf(list, 'viewer_1'), rowOf(list, 'viewer_2'))).toBe(true)

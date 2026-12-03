@@ -13,6 +13,16 @@ const ICONS: Record<TwitchEventKind, ComponentType<LucideProps>> = {
   cheer: Gem,
 }
 
+/** The kind in words: the icon is decorative, and a detail like "Tier 1" doesn't say it. */
+const KIND_LABELS: Record<TwitchEventKind, string> = {
+  follow: 'Follow',
+  sub: 'New sub',
+  gift: 'Gifted subs',
+  resub: 'Resub',
+  raid: 'Raid',
+  cheer: 'Cheer',
+}
+
 /**
  * Stream events, newest first, as the library's `FeedEventRow`s (kind icon, who, what,
  * and a ticking age). Rows are not tappable. It fills its slot (a flex column of bounded
@@ -24,7 +34,7 @@ export function EventList({ events }: { events: TwitchEvent[] }) {
       tabIndex={0}
       role="group"
       aria-label="Recent events"
-      className="min-h-0 flex-1 touch-pan-y overflow-y-auto rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      className="relative min-h-0 flex-1 touch-pan-y overflow-y-auto rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
     >
       {events.length === 0 ? (
         <Notice title="No events yet" />
@@ -37,7 +47,12 @@ export function EventList({ events }: { events: TwitchEvent[] }) {
                 <FeedEventRow
                   size="touch"
                   icon={<Icon aria-hidden="true" />}
-                  name={event.user}
+                  name={
+                    <>
+                      <span className="sr-only">{KIND_LABELS[event.kind]}: </span>
+                      <span>{event.user}</span>
+                    </>
+                  }
                   detail={event.detail}
                   timestamp={new Date(event.atMs)}
                 />
