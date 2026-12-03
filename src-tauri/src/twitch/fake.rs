@@ -1,4 +1,4 @@
-//! Scripted stand-ins for the worker's transports and token store.
+//! Scripted stand-ins for the worker's transports, token store and sign-out mark.
 
 use std::collections::VecDeque;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 use super::http::{Http, Request, Response};
+use super::mark::SignOutMark;
 use super::socket::{Connect, Frame, Socket};
 use super::store::{TokenStore, Tokens};
 
@@ -278,5 +279,53 @@ impl TokenStore for MemoryStore {
 
     fn clear(&self) -> Result<(), String> {
         self.call(|stored| *stored = None)
+    }
+}
+
+#[derive(Default)]
+struct MarkInner {
+    set: bool,
+    calls: usize,
+}
+
+/// An in-memory sign-out mark; clones share it, so a test can look inside or
+/// set it before the worker starts (a restart).
+#[derive(Clone, Default)]
+pub struct MemoryMark {
+    inner: Arc<Mutex<MarkInner>>,
+}
+
+impl MemoryMark {
+    /// A mark a refused sign-out left set.
+    pub fn set_already() -> Self {
+        let mark = Self::default();
+        mark.inner.lock().unwrap().set = true;
+        mark
+    }
+
+    pub fn calls(&self) -> usize {
+        self.inner.lock().unwrap().calls
+    }
+
+    fn call<T>(&self, f: impl FnOnce(&mut bool) -> T) -> T {
+        let mut inner = self.inner.lock().unwrap();
+        inner.calls += 1;
+        f(&mut inner.set)
+    }
+}
+
+impl SignOutMark for MemoryMark {
+    fn is_set(&self) -> bool {
+        self.call(|set| *set)
+    }
+
+    fn set(&self) -> Result<(), String> {
+        self.call(|set| *set = true);
+        Ok(())
+    }
+
+    fn clear(&self) -> Result<(), String> {
+        self.call(|set| *set = false);
+        Ok(())
     }
 }

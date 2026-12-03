@@ -150,10 +150,13 @@ describe('EventsPanel', () => {
     { status: 'not-configured' },
     { status: 'signed-out' },
     { status: 'error', message: 'synthetic network down' },
-  ] as const)('has no sign-out while $status: no saved sign-in is in use', (auth) => {
-    const region = show(state({ auth }))
-    expect(within(region).queryByRole('button', { name: 'Sign out' })).toBeNull()
-  })
+  ] as const)(
+    'has no sign-out while $status: only signed-in, unavailable and pending offer it',
+    (auth) => {
+      const region = show(state({ auth }))
+      expect(within(region).queryByRole('button', { name: 'Sign out' })).toBeNull()
+    },
+  )
 
   it('hands scrolling to the list once signed in: the panel body stops scrolling', () => {
     const region = show(state({}))
