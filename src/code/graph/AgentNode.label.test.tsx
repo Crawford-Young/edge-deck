@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { resetFlow, setZoom } from '../../../tests/xyflow-mock'
 import type { GraphAgent } from '../types'
 import { AgentNode, type AgentFlowNode, type AgentNodeData } from './AgentNode'
+import { LABEL_GAP_PX, LABEL_LINE_HEIGHT } from './rules'
 
 vi.mock('@xyflow/react', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@xyflow/react')>()),
@@ -74,6 +75,13 @@ describe('AgentNode dense label minimum size', () => {
       (n) => n.style.fontSize === '18px',
     )
     expect(sized).toBe(true)
+  })
+
+  it("sets the gap and line height that layout's dense label footprint counts on", () => {
+    setZoom(0.2)
+    const el = label(renderDense().container)
+    expect(el.style.marginTop).toBe(`${LABEL_GAP_PX}px`)
+    expect(el.style.lineHeight).toBe(String(LABEL_LINE_HEIGHT))
   })
 
   it.each([0.9, 1, 2])('applies no enlargement at zoom %f', (zoom) => {

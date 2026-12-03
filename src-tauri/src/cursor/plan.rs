@@ -2,10 +2,12 @@
 //!
 //! The Win32 side feeds a `Tracker` every low-level mouse event and every
 //! raw-input report from the touchscreen, and asks it, once the reports have
-//! gone quiet for `RESTORE_DELAY_MS`, where the cursor should go. All
-//! geometry is physical screen pixels (the process is per-monitor DPI aware).
+//! gone quiet for `RESTORE_DELAY_MS`, where the cursor should go. Every
+//! `CHECK_MS` it also hands over the monitors (the Edge may have moved) and
+//! the cursor (to tell whether Windows dropped the hook). All geometry is
+//! physical screen pixels (the process is per-monitor DPI aware).
 
-use crate::placement::Placement;
+use crate::placement::{MonitorInfo, Placement, choose_placement};
 
 /// Mouse messages Windows synthesises from pen or touch carry this signature
 /// in their extra info (`MI_WP_SIGNATURE`), under `SIGNATURE_MASK`.
@@ -19,6 +21,11 @@ const SIGNATURE_MASK: usize = 0xFFFF_FF00;
 /// 15.6 ms system tick, so the restore lands at most about 63 ms after the
 /// last report, inside the 100 ms it must land in.
 pub const RESTORE_DELAY_MS: u32 = 50;
+
+/// How often the listener re-reads the monitors and checks the hook. A
+/// display change or a dropped hook is caught within this; the check itself
+/// is a monitor list and one cursor read.
+pub const CHECK_MS: u32 = 1000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Point {
@@ -36,6 +43,18 @@ pub struct Rect {
 }
 
 impl Rect {
+    /// The rectangle `left..right` by `top..bottom`, as Win32's `RECT`
+    /// gives it; `None` when inside out.
+    pub fn from_edges(left: i32, top: i32, right: i32, bottom: i32) -> Option<Rect> {
+        let span = |from: i32, to: i32| u32::try_from(i64::from(to) - i64::from(from)).ok();
+        Some(Rect {
+            x: left,
+            y: top,
+            width: span(left, right)?,
+            height: span(top, bottom)?,
+        })
+    }
+
     pub fn contains(&self, p: Point) -> bool {
         let (dx, dy) = (
             i64::from(p.x) - i64::from(self.x),
@@ -91,21 +110,65 @@ pub fn edge_rect(placement: &Placement) -> Option<Rect> {
     }
 }
 
+/// The Edge among the monitors, by the same rule that placed the window
+/// (`choose_placement`). Only a fullscreen placement is an Edge, and that
+/// reads sizes alone, so the scale and primary flag here never matter.
+pub fn edge_among(monitors: &[Rect]) -> Option<Rect> {
+    let infos: Vec<MonitorInfo> = monitors
+        .iter()
+        .map(|m| MonitorInfo {
+            width: m.width,
+            height: m.height,
+            x: m.x,
+            y: m.y,
+            scale_factor: 1.0,
+            is_primary: false,
+        })
+        .collect();
+    edge_rect(&choose_placement(&infos))
+}
+
 /// Remembers the last cursor position a real mouse gave off the Edge, and
-/// whether a restore is due.
+/// whether a restore is due. Also judges, at each check, whether the hook
+/// still hears the mouse.
 #[derive(Debug)]
 pub struct Tracker {
-    edge: Rect,
+    /// `None` while no Edge is connected: nothing is on it, nothing moves.
+    edge: Option<Rect>,
     last_off_edge: Option<Point>,
     pending: Option<Point>,
+    /// The cursor at the last hook check; `None` before the first.
+    checked_at: Option<Point>,
+    /// Something since the last check that moves the cursor or proves the
+    /// hook alive: a hook event, a touch report or a restore.
+    heard: bool,
 }
 
 impl Tracker {
     pub fn new(edge: Rect) -> Self {
         Tracker {
-            edge,
+            edge: Some(edge),
             last_off_edge: None,
             pending: None,
+            checked_at: None,
+            heard: false,
+        }
+    }
+
+    fn on_edge(&self, p: Point) -> bool {
+        self.edge.is_some_and(|edge| edge.contains(p))
+    }
+
+    /// The monitors were read again and the Edge is at `edge` (`None`: not
+    /// connected). When it changed, the known position and any due restore
+    /// are dropped: after a re-arrangement the old point may now be on the
+    /// Edge or another monitor, so nothing moves until the real mouse is seen
+    /// off the Edge again.
+    pub fn set_edge(&mut self, edge: Option<Rect>) {
+        if edge != self.edge {
+            self.edge = edge;
+            self.last_off_edge = None;
+            self.pending = None;
         }
     }
 
@@ -116,8 +179,12 @@ impl Tracker {
     /// - A real mouse event cancels any due restore (the mouse is in use)
     ///   and, off the Edge, becomes the known position. Moving the cursor
     ///   back reads as a mouse event at that same position: no change.
+    ///   While a finger stays down its next report makes the restore due
+    ///   again, so the lift takes the cursor to the latest known position,
+    ///   even after the mouse was moved onto the Edge mid-touch.
     /// - Promoted pen or touch events are ignored.
     pub fn on_input(&mut self, input: Input) -> bool {
+        self.heard = true;
         match input {
             Input::TouchReport => {
                 self.pending = self.last_off_edge;
@@ -128,7 +195,7 @@ impl Tracker {
                 point,
             } => {
                 self.pending = None;
-                if !self.edge.contains(point) {
+                if !self.on_edge(point) {
                     self.last_off_edge = Some(point);
                 }
                 false
@@ -144,7 +211,26 @@ impl Tracker {
     /// anywhere. Clears the due restore either way. Nothing moves when the
     /// cursor is not on the Edge.
     pub fn due(&mut self, cursor: Point) -> Option<Point> {
-        self.pending.take().filter(|_| self.edge.contains(cursor))
+        let target = self.pending.take().filter(|_| self.on_edge(cursor));
+        self.heard |= target.is_some();
+        target
+    }
+
+    /// The periodic check, with the cursor at `cursor`: true when the hook
+    /// looks dropped, so the caller must install it again.
+    ///
+    /// Windows silently removes a low-level hook that once overran
+    /// `LowLevelHooksTimeout`, and says nothing. A live hook hears every real
+    /// mouse event, so a cursor that moved since the last check with no hook
+    /// event, touch report or restore in between was moved by a mouse the
+    /// hook no longer hears. Something else moving the cursor (another app's
+    /// `SetCursorPos`, input to an elevated window) reads the same; the cost
+    /// is a needless reinstall, which loses nothing.
+    pub fn hook_lost(&mut self, cursor: Point) -> bool {
+        let lost = !self.heard && self.checked_at.is_some_and(|p| p != cursor);
+        self.checked_at = Some(cursor);
+        self.heard = false;
+        lost
     }
 }
 
@@ -225,6 +311,28 @@ mod tests {
             y: i32::MAX
         }));
         assert!(!far.contains(Point { x: 0, y: 0 }));
+    }
+
+    #[test]
+    fn rect_from_edges_is_left_top_and_size() {
+        assert_eq!(Rect::from_edges(2560, 360, 5120, 1080), Some(EDGE));
+        assert_eq!(
+            Rect::from_edges(-2560, -10, 0, 710),
+            Some(Rect {
+                x: -2560,
+                y: -10,
+                width: 2560,
+                height: 720,
+            })
+        );
+        // The widest span i32 allows still fits.
+        assert_eq!(
+            Rect::from_edges(i32::MIN, 0, i32::MAX, 1).map(|r| r.width),
+            Some(u32::MAX)
+        );
+        // Inside out is no rectangle.
+        assert_eq!(Rect::from_edges(10, 0, 0, 10), None);
+        assert_eq!(Rect::from_edges(0, 10, 10, 0), None);
     }
 
     #[test]
@@ -355,6 +463,168 @@ mod tests {
         // arms nothing and keeps the same known position.
         assert!(!t.on_input(mouse(MAIN)));
         assert_eq!(t.due(MAIN), None);
+        assert!(t.on_input(Input::TouchReport));
+        assert_eq!(t.due(ON_EDGE), Some(MAIN));
+    }
+
+    #[test]
+    fn a_real_move_off_the_edge_while_a_finger_is_down_becomes_the_restore_target() {
+        let mut t = seen_at_main();
+        assert!(t.on_input(Input::TouchReport));
+        // The other hand moves the mouse on the main monitor mid-touch.
+        let moved = Point { x: 10, y: 20 };
+        assert!(!t.on_input(mouse(moved)));
+        // The finger is still down, so reports go on, and once it lifts the
+        // cursor goes to where the real mouse went, not where it was before.
+        assert!(t.on_input(Input::TouchReport));
+        assert_eq!(t.due(ON_EDGE), Some(moved));
+    }
+
+    #[test]
+    fn a_real_move_on_the_edge_while_a_finger_is_down_is_undone_after_the_lift() {
+        let mut t = seen_at_main();
+        assert!(t.on_input(Input::TouchReport));
+        // The mouse is moved onto the Edge mid-touch: no new position off it.
+        let grabbed = Point { x: 2600, y: 900 };
+        assert!(!t.on_input(mouse(grabbed)));
+        // A later report re-arms, so the lift still takes the cursor back.
+        assert!(t.on_input(Input::TouchReport));
+        assert_eq!(t.due(grabbed), Some(MAIN));
+    }
+
+    #[test]
+    fn the_first_hook_check_only_takes_a_baseline() {
+        let mut t = Tracker::new(EDGE);
+        assert!(!t.hook_lost(MAIN));
+    }
+
+    #[test]
+    fn a_still_cursor_with_nothing_heard_is_a_live_hook() {
+        let mut t = Tracker::new(EDGE);
+        assert!(!t.hook_lost(MAIN));
+        assert!(!t.hook_lost(MAIN));
+    }
+
+    #[test]
+    fn a_cursor_that_moved_with_nothing_heard_is_a_lost_hook() {
+        let mut t = Tracker::new(EDGE);
+        assert!(!t.hook_lost(MAIN));
+        let moved = Point { x: 10, y: 20 };
+        assert!(t.hook_lost(moved));
+        // The verdict moves the baseline, so one move is one verdict.
+        assert!(!t.hook_lost(moved));
+    }
+
+    #[test]
+    fn a_hook_event_explains_a_move_until_the_next_check() {
+        let mut t = Tracker::new(EDGE);
+        assert!(!t.hook_lost(MAIN));
+        let moved = Point { x: 10, y: 20 };
+        t.on_input(mouse(moved));
+        assert!(!t.hook_lost(moved));
+        // Each check starts afresh: a later unheard move is a lost hook.
+        assert!(t.hook_lost(MAIN));
+    }
+
+    #[test]
+    fn a_promoted_event_also_shows_the_hook_is_alive() {
+        let mut t = Tracker::new(EDGE);
+        assert!(!t.hook_lost(MAIN));
+        t.on_input(promoted(ON_EDGE));
+        assert!(!t.hook_lost(ON_EDGE));
+    }
+
+    #[test]
+    fn a_touch_report_explains_a_move() {
+        // A touch on the webview moves the cursor without any hook event.
+        let mut t = seen_at_main();
+        assert!(!t.hook_lost(MAIN));
+        t.on_input(Input::TouchReport);
+        assert!(!t.hook_lost(ON_EDGE));
+    }
+
+    #[test]
+    fn a_restore_explains_a_move() {
+        let mut t = seen_at_main();
+        t.on_input(Input::TouchReport);
+        assert!(!t.hook_lost(ON_EDGE));
+        // The restore's own cursor move need not reach the hook.
+        assert_eq!(t.due(ON_EDGE), Some(MAIN));
+        assert!(!t.hook_lost(MAIN));
+    }
+
+    #[test]
+    fn a_timer_that_moves_nothing_explains_nothing() {
+        let mut t = Tracker::new(EDGE);
+        assert!(!t.hook_lost(MAIN));
+        assert_eq!(t.due(ON_EDGE), None);
+        assert!(t.hook_lost(ON_EDGE));
+    }
+
+    const MAIN_MONITOR: Rect = Rect {
+        x: 0,
+        y: 0,
+        width: 2560,
+        height: 1440,
+    };
+
+    #[test]
+    fn the_edge_among_monitors_follows_the_placement_rule() {
+        assert_eq!(edge_among(&[MAIN_MONITOR, EDGE]), Some(EDGE));
+        assert_eq!(edge_among(&[EDGE, MAIN_MONITOR]), Some(EDGE));
+        let left = Rect { x: -2560, ..EDGE };
+        assert_eq!(edge_among(&[EDGE, MAIN_MONITOR, left]), Some(left));
+    }
+
+    #[test]
+    fn no_edge_among_monitors_is_none() {
+        assert_eq!(edge_among(&[MAIN_MONITOR]), None);
+        assert_eq!(edge_among(&[]), None);
+        let tall = Rect {
+            width: 720,
+            height: 2560,
+            ..EDGE
+        };
+        assert_eq!(edge_among(&[MAIN_MONITOR, tall]), None);
+    }
+
+    #[test]
+    fn the_same_edge_again_changes_nothing() {
+        let mut t = seen_at_main();
+        assert!(t.on_input(Input::TouchReport));
+        t.set_edge(Some(EDGE));
+        assert_eq!(t.due(ON_EDGE), Some(MAIN));
+    }
+
+    #[test]
+    fn a_moved_edge_forgets_the_known_position_and_any_due_restore() {
+        let mut t = seen_at_main();
+        assert!(t.on_input(Input::TouchReport));
+        // The Edge now sits left of the main monitor; the old position may
+        // not mean the same place any more.
+        let moved = Rect { x: -2560, ..EDGE };
+        let on_moved = Point { x: -1000, y: 700 };
+        t.set_edge(Some(moved));
+        assert_eq!(t.due(on_moved), None);
+        assert!(!t.on_input(Input::TouchReport));
+        // The real mouse seen off the new Edge is known again.
+        t.on_input(mouse(MAIN));
+        assert!(t.on_input(Input::TouchReport));
+        assert_eq!(t.due(on_moved), Some(MAIN));
+        // The old Edge area is ordinary screen now.
+        assert!(t.on_input(Input::TouchReport));
+        assert_eq!(t.due(ON_EDGE), None);
+    }
+
+    #[test]
+    fn no_edge_moves_nothing_until_it_comes_back() {
+        let mut t = seen_at_main();
+        t.set_edge(None);
+        t.on_input(mouse(MAIN));
+        t.on_input(Input::TouchReport);
+        assert_eq!(t.due(ON_EDGE), None);
+        t.set_edge(Some(EDGE));
+        t.on_input(mouse(MAIN));
         assert!(t.on_input(Input::TouchReport));
         assert_eq!(t.due(ON_EDGE), Some(MAIN));
     }

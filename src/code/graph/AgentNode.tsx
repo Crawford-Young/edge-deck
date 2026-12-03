@@ -1,7 +1,14 @@
 import { AgentNodeRing, type AgentNodeState } from '@crawfordyoung/ui'
 import { Handle, Position, useStore, type Node, type NodeProps } from '@xyflow/react'
 import type { AgentState, GraphAgent } from '../types'
-import { LABEL_FONT_PX, isLabelled, labelScale, nodeSizePx } from './rules'
+import {
+  LABEL_FONT_PX,
+  LABEL_GAP_PX,
+  LABEL_LINE_HEIGHT,
+  isLabelled,
+  labelScale,
+  nodeSizePx,
+} from './rules'
 
 export type AgentNodeData = { agent: GraphAgent; dense: boolean; childCount: number }
 
@@ -56,9 +63,12 @@ export function AgentNode({ data }: NodeProps<AgentFlowNode>) {
       {labelled && (
         <span
           aria-hidden="true"
-          className="absolute top-full mt-1 flex flex-col items-center font-semibold whitespace-nowrap text-foreground"
+          className="absolute top-full flex flex-col items-center font-semibold whitespace-nowrap text-foreground"
           style={{
+            // layout.ts counts this gap and line height in DENSE_LABEL_BELOW_PX.
+            marginTop: LABEL_GAP_PX,
             fontSize: LABEL_FONT_PX,
+            lineHeight: LABEL_LINE_HEIGHT,
             transform: `scale(${scale})`,
             transformOrigin: 'top center',
           }}
