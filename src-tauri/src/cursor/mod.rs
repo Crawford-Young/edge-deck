@@ -5,8 +5,9 @@
 //! (events carrying the pen/touch signature never count), raw input from the
 //! touchscreen tells that a finger is down, and once its reports stop for
 //! `plan::RESTORE_DELAY_MS` the cursor goes back, if it is on the Edge. Every
-//! decision is the pure `plan::Tracker`; elsewhere than Windows this is a
-//! no-op.
+//! `plan::CHECK_MS` the monitors are re-read (the Edge may have moved) and a
+//! hook Windows dropped is reinstalled. Every decision is the pure
+//! `plan::Tracker`; elsewhere than Windows this is a no-op.
 
 // The listener is Windows-only; elsewhere only the tests use the tracker.
 #![cfg_attr(not(windows), allow(dead_code))]
