@@ -9,7 +9,8 @@ use tungstenite::protocol::CloseFrame;
 use tungstenite::protocol::frame::coding::CloseCode;
 use tungstenite::{Message, WebSocket};
 
-const WAIT: Duration = Duration::from_secs(5);
+/// Generous, so a loaded machine never fails a test that would pass.
+const WAIT: Duration = Duration::from_secs(30);
 
 pub struct FakeObs {
     listener: TcpListener,
@@ -26,7 +27,7 @@ impl FakeObs {
         Self { listener, port }
     }
 
-    /// Accept the next WebSocket client, failing the test after five seconds.
+    /// Accept the next WebSocket client, failing the test after `WAIT`.
     pub fn accept(&self) -> Client {
         let deadline = Instant::now() + WAIT;
         loop {
@@ -79,12 +80,41 @@ pub fn identified(client: &mut Client) {
     send(client, json!({"op":2,"d":{"negotiatedRpcVersion":1}}));
 }
 
-pub fn stream_status(client: &mut Client, request: &Value, active: bool) {
+/// The next `n` text messages from the client.
+pub fn recv_n(client: &mut Client, n: usize) -> Vec<Value> {
+    (0..n).map(|_| recv(client)).collect()
+}
+
+/// The `requestType` of each request.
+pub fn kinds(requests: &[Value]) -> Vec<&str> {
+    requests
+        .iter()
+        .map(|r| r["d"]["requestType"].as_str().unwrap())
+        .collect()
+}
+
+/// A successful response to `request`.
+pub fn respond(client: &mut Client, request: &Value, data: Value) {
     send(
         client,
-        json!({"op":7,"d":{"requestType":"GetStreamStatus","requestId":request["d"]["requestId"],
-            "requestStatus":{"result":true,"code":100},
-            "responseData":{"outputActive":active,"outputReconnecting":false}}}),
+        json!({"op":7,"d":{"requestType":request["d"]["requestType"],
+            "requestId":request["d"]["requestId"],
+            "requestStatus":{"result":true,"code":100},"responseData":data}}),
+    );
+}
+
+pub fn event(client: &mut Client, kind: &str, data: Value) {
+    send(
+        client,
+        json!({"op":5,"d":{"eventType":kind,"eventIntent":1,"eventData":data}}),
+    );
+}
+
+pub fn stream_status(client: &mut Client, request: &Value, active: bool) {
+    respond(
+        client,
+        request,
+        json!({"outputActive":active,"outputReconnecting":false}),
     );
 }
 
@@ -94,10 +124,10 @@ pub fn stream_changed(client: &mut Client, active: bool) {
     } else {
         "OBS_WEBSOCKET_OUTPUT_STOPPED"
     };
-    send(
+    event(
         client,
-        json!({"op":5,"d":{"eventType":"StreamStateChanged","eventIntent":64,
-            "eventData":{"outputActive":active,"outputState":state}}}),
+        "StreamStateChanged",
+        json!({"outputActive":active,"outputState":state}),
     );
 }
 

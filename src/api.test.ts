@@ -23,9 +23,39 @@ beforeEach(() => {
   listen.mockReset()
 })
 
+const obsIdle = (connection: ObsState['connection']): ObsState => ({
+  connection,
+  streaming: false,
+  recording: false,
+  scenes: [],
+  programScene: null,
+  mic: null,
+  desktop: null,
+  health: null,
+})
+
+const obsLive: ObsState = {
+  connection: 'connected',
+  streaming: true,
+  recording: false,
+  scenes: ['Scene One', 'Scene Two'],
+  programScene: 'Scene Two',
+  mic: { name: 'Mic Placeholder', muted: true },
+  desktop: { name: 'Desktop Placeholder', muted: false },
+  health: {
+    cpuPct: 4.5,
+    renderMs: 1.25,
+    renderSkippedPct: 0,
+    droppedPct: 0.2,
+    droppedWarnPct: 1,
+    bitrateKbps: 6000,
+    uptimeMs: 90_000,
+  },
+}
+
 describe('obsState', () => {
   it('asks the backend for the current OBS state', async () => {
-    const state: ObsState = { connection: 'connected', streaming: true }
+    const state = obsLive
     invoke.mockResolvedValueOnce(state)
     await expect(obsState()).resolves.toEqual(state)
     expect(invoke).toHaveBeenCalledWith('obs_state')
@@ -81,12 +111,9 @@ describe('onObsState', () => {
 
     expect(listen).toHaveBeenCalledWith('obs-state', expect.any(Function))
     const [, handler] = listen.mock.lastCall as [string, (event: { payload: ObsState }) => void]
-    handler({ payload: { connection: 'auth-failed', streaming: false } })
-    handler({ payload: { connection: 'off', streaming: false } })
-    expect(seen).toEqual([
-      { connection: 'auth-failed', streaming: false },
-      { connection: 'off', streaming: false },
-    ])
+    handler({ payload: obsLive })
+    handler({ payload: obsIdle('auth-failed') })
+    expect(seen).toEqual([obsLive, obsIdle('auth-failed')])
     expect(stop).toBe(unlisten)
   })
 })

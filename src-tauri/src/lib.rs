@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use github::{Gh, GithubState, Refresher};
-use obs::{ObsState, Timing, Watcher};
+use obs::{Command, ObsState, Timing, Watcher};
 use placement::{MonitorInfo, Placement, choose_placement};
 use strate_core::engine::Engine;
 use strate_core::registry::resolve_claude;
@@ -93,6 +93,34 @@ fn start_cursor_restore(app: &tauri::App, placement: &Placement) {
 #[tauri::command]
 fn obs_state(watcher: tauri::State<'_, Watcher>) -> ObsState {
     watcher.current()
+}
+
+/// Switch OBS's program scene. An error when OBS is not connected.
+#[tauri::command]
+fn obs_set_scene(watcher: tauri::State<'_, Watcher>, scene: String) -> Result<(), String> {
+    watcher.send(Command::SetScene(scene))
+}
+
+/// Mute or unmute an OBS input by name. An error when OBS is not connected.
+#[tauri::command]
+fn obs_set_mute(
+    watcher: tauri::State<'_, Watcher>,
+    input: String,
+    muted: bool,
+) -> Result<(), String> {
+    watcher.send(Command::SetMute { input, muted })
+}
+
+/// Start (`true`) or stop the stream. An error when OBS is not connected.
+#[tauri::command]
+fn obs_stream(watcher: tauri::State<'_, Watcher>, active: bool) -> Result<(), String> {
+    watcher.send(Command::Stream(active))
+}
+
+/// Start (`true`) or stop recording. An error when OBS is not connected.
+#[tauri::command]
+fn obs_record(watcher: tauri::State<'_, Watcher>, active: bool) -> Result<(), String> {
+    watcher.send(Command::Record(active))
 }
 
 /// Bring a session's terminal tab or window to the front, or open a terminal
@@ -196,6 +224,10 @@ pub fn run() {
     tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![
             obs_state,
+            obs_set_scene,
+            obs_set_mute,
+            obs_stream,
+            obs_record,
             github_state,
             focus_terminal,
             code_snapshot

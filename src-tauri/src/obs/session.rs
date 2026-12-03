@@ -1,25 +1,27 @@
-//! One connection to OBS: TCP, WebSocket handshake, Hello/Identify, then
-//! stream-state updates until the socket ends or the watcher stops.
+//! One connection to OBS: TCP, WebSocket handshake, Hello/Identify, the full
+//! read, then events, health samples and webview commands until the socket
+//! ends or the watcher stops.
 
 use std::io::ErrorKind;
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};
+use std::sync::mpsc::Receiver;
 use std::time::Instant;
 
 use tungstenite::{Message, WebSocket};
 
 use super::config::Settings;
+use super::model::Model;
 use super::protocol::{self, Incoming};
 use super::watcher::Timing;
+use super::{Command, ObsState};
 
 /// Progress reported while the session runs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Update {
     /// The TCP socket is open; the handshake is in progress.
     Connecting,
-    /// OBS sent Identified.
-    Connected,
-    /// Stream status, only ever reported after `Connected`.
-    Streaming(bool),
+    /// Identified; the connected state after the latest message.
+    State(ObsState),
 }
 
 /// Why the session returned.
@@ -33,10 +35,19 @@ pub enum Outcome {
     Stopped,
 }
 
+type Socket = WebSocket<TcpStream>;
+
+fn send_all(ws: &mut Socket, texts: Vec<String>) -> bool {
+    texts
+        .into_iter()
+        .all(|text| ws.send(Message::text(text)).is_ok())
+}
+
 pub fn run(
     settings: &Settings,
     timing: &Timing,
     stop: &dyn Fn() -> bool,
+    commands: &Receiver<Command>,
     report: &mut dyn FnMut(Update),
 ) -> Outcome {
     let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, settings.port));
@@ -44,35 +55,60 @@ pub fn run(
         return Outcome::Ended;
     };
     report(Update::Connecting);
-    let deadline = Instant::now() + timing.identify_timeout;
+    let began = Instant::now();
+    let deadline = began + timing.identify_timeout;
     let Some(mut ws) = open(stream, settings.port, timing) else {
         return Outcome::Ended;
     };
-    let mut identified = false;
+    // Commands queued for an earlier connection are stale.
+    while commands.try_recv().is_ok() {}
+    let mut model: Option<Model> = None;
+    let mut next_sample = began;
     loop {
         if stop() {
             return Outcome::Stopped;
         }
-        if !identified && Instant::now() >= deadline {
+        let now = Instant::now();
+        let mut out = Vec::new();
+        if model.is_none() {
+            if now >= deadline {
+                return Outcome::Ended;
+            }
+        } else {
+            if now >= next_sample {
+                out.extend(protocol::health_requests());
+                next_sample = now + timing.stats_interval;
+            }
+            out.extend(commands.try_iter().map(|c| protocol::command_request(&c)));
+        }
+        if !send_all(&mut ws, out) {
             return Outcome::Ended;
         }
-        let reply = match ws.read() {
-            Ok(Message::Text(text)) => match protocol::parse_incoming(text.as_str()) {
-                Incoming::Hello(challenge) => Some(protocol::identify(
-                    settings.password.as_deref(),
-                    challenge.as_ref(),
-                )),
-                Incoming::Identified => {
-                    identified = true;
-                    report(Update::Connected);
-                    Some(protocol::stream_status_request())
+        let replies = match ws.read() {
+            Ok(Message::Text(text)) => {
+                let incoming = protocol::parse_incoming(text.as_str());
+                let now_ms = began.elapsed().as_millis() as u64;
+                match (&incoming, model.as_mut()) {
+                    (Incoming::Hello(challenge), _) => vec![protocol::identify(
+                        settings.password.as_deref(),
+                        challenge.as_ref(),
+                    )],
+                    (Incoming::Identified, _) => {
+                        let fresh = Model::connected();
+                        report(Update::State(fresh.state().clone()));
+                        model = Some(fresh);
+                        next_sample = Instant::now() + timing.stats_interval;
+                        protocol::follow_ups(&incoming)
+                    }
+                    // News before Identified is not trusted.
+                    (_, None) => Vec::new(),
+                    (_, Some(model)) => {
+                        model.apply(&incoming, now_ms);
+                        report(Update::State(model.state().clone()));
+                        protocol::follow_ups(&incoming)
+                    }
                 }
-                Incoming::Streaming(active) if identified => {
-                    report(Update::Streaming(active));
-                    None
-                }
-                Incoming::Streaming(_) | Incoming::Ignored => None,
-            },
+            }
             Ok(Message::Close(frame)) => {
                 let auth_failed =
                     frame.is_some_and(|f| u16::from(f.code) == protocol::AUTH_FAILED_CLOSE);
@@ -82,25 +118,23 @@ pub fn run(
                     Outcome::Ended
                 };
             }
-            Ok(_) => None,
+            Ok(_) => Vec::new(),
             Err(tungstenite::Error::Io(e))
                 if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) =>
             {
-                None
+                Vec::new()
             }
             Err(_) => return Outcome::Ended,
         };
-        if let Some(text) = reply
-            && ws.send(Message::text(text)).is_err()
-        {
+        if !send_all(&mut ws, replies) {
             return Outcome::Ended;
         }
     }
 }
 
 /// WebSocket handshake under the identify timeout, then switch reads to the
-/// short poll interval so a stop request is noticed promptly.
-fn open(stream: TcpStream, port: u16, timing: &Timing) -> Option<WebSocket<TcpStream>> {
+/// short poll interval so a stop request or a command is noticed promptly.
+fn open(stream: TcpStream, port: u16, timing: &Timing) -> Option<Socket> {
     stream
         .set_read_timeout(Some(timing.identify_timeout))
         .ok()?;

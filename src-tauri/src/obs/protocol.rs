@@ -1,16 +1,25 @@
-//! obs-websocket v5 message shapes: the few the watcher sends and reads.
+//! obs-websocket v5 message shapes: the ones the watcher sends and reads.
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-/// `EventSubscription::Outputs`: carries `StreamStateChanged`.
-pub const OUTPUTS_SUBSCRIPTION: u64 = 1 << 6;
+use super::Command;
+
+/// `EventSubscription` bits: General, Config (carries
+/// `CurrentSceneCollectionChanged`), Scenes, Inputs and Outputs.
+pub const EVENT_SUBSCRIPTIONS: u64 = 1 | 1 << 1 | 1 << 2 | 1 << 3 | 1 << 6;
 /// `WebSocketCloseCode::AuthenticationFailed`.
 pub const AUTH_FAILED_CLOSE: u16 = 4009;
 /// The only RPC version obs-websocket v5 speaks.
 pub const RPC_VERSION: u64 = 1;
+
+/// Prefix of every request id the watcher sends.
+const ID_PREFIX: &str = "edge-deck:";
+/// Request id prefix of `GetInputMute`; the input name follows, since the
+/// response does not repeat it.
+const MUTE_ID_PREFIX: &str = "edge-deck:mute:";
 
 /// The `authentication` object of a Hello.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -19,16 +28,61 @@ pub struct Challenge {
     pub salt: String,
 }
 
+/// The `GetStreamStatus` fields health is built from.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct StreamStatus {
+    pub active: bool,
+    pub bytes: f64,
+    pub duration_ms: f64,
+    pub skipped_frames: f64,
+    pub total_frames: f64,
+}
+
+/// The `GetStats` fields health is built from.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Stats {
+    pub cpu_pct: f64,
+    pub render_ms: f64,
+    pub render_skipped_frames: f64,
+    pub render_total_frames: f64,
+}
+
 /// A server message, reduced to what the watcher acts on.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Incoming {
     /// OpCode 0; `Some` when the server requires authentication.
     Hello(Option<Challenge>),
     /// OpCode 2.
     Identified,
-    /// A `GetStreamStatus` response or a `StreamStateChanged` event.
+    /// A `GetSceneList` response: scene names top first, and the program scene.
+    SceneList {
+        scenes: Vec<String>,
+        program: Option<String>,
+    },
+    /// `CurrentProgramSceneChanged`.
+    ProgramScene(String),
+    /// A `GetSpecialInputs` response: the `mic1` and `desktop1` input names.
+    SpecialInputs {
+        mic: Option<String>,
+        desktop: Option<String>,
+    },
+    /// A `GetInputMute` response or an `InputMuteStateChanged` event.
+    Muted { input: String, muted: bool },
+    /// `StreamStateChanged`.
     Streaming(bool),
-    /// Anything else, including malformed text.
+    /// A `GetRecordStatus` response or a `RecordStateChanged` event.
+    Recording(bool),
+    /// A `GetStreamStatus` response.
+    StreamStatus(StreamStatus),
+    /// A `GetStats` response.
+    Stats(Stats),
+    /// `CurrentSceneCollectionChanged`: scenes and special inputs are new.
+    CollectionChanged,
+    /// `SceneListChanged` or `SceneNameChanged`.
+    ScenesChanged,
+    /// `InputCreated`, `InputRemoved` or `InputNameChanged`: the special inputs may differ.
+    InputsChanged,
+    /// Anything else, including failed requests and malformed text.
     Ignored,
 }
 
@@ -38,16 +92,96 @@ pub fn auth_string(password: &str, salt: &str, challenge: &str) -> String {
     hash(hash(format!("{password}{salt}")) + challenge)
 }
 
+fn text(value: &Value) -> Option<String> {
+    value.as_str().map(str::to_owned)
+}
+
+fn number(value: &Value) -> f64 {
+    value.as_f64().unwrap_or(0.0)
+}
+
+/// Scene names top first. obs-websocket numbers `sceneIndex` from the bottom
+/// of OBS's list, so the highest index is the top scene.
+fn scene_names(scenes: &Value) -> Vec<String> {
+    let mut named: Vec<(u64, String)> = scenes
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|scene| Some((scene["sceneIndex"].as_u64()?, text(&scene["sceneName"])?)))
+        .collect();
+    named.sort_by_key(|(index, _)| std::cmp::Reverse(*index));
+    named.into_iter().map(|(_, name)| name).collect()
+}
+
+fn parse_event(kind: &str, data: &Value) -> Incoming {
+    let flag =
+        |value: &Value, make: fn(bool) -> Incoming| value.as_bool().map_or(Incoming::Ignored, make);
+    match kind {
+        "CurrentProgramSceneChanged" => {
+            text(&data["sceneName"]).map_or(Incoming::Ignored, Incoming::ProgramScene)
+        }
+        "InputMuteStateChanged" => match (text(&data["inputName"]), data["inputMuted"].as_bool()) {
+            (Some(input), Some(muted)) => Incoming::Muted { input, muted },
+            _ => Incoming::Ignored,
+        },
+        "StreamStateChanged" => flag(&data["outputActive"], Incoming::Streaming),
+        "RecordStateChanged" => flag(&data["outputActive"], Incoming::Recording),
+        "CurrentSceneCollectionChanged" => Incoming::CollectionChanged,
+        "SceneListChanged" | "SceneNameChanged" => Incoming::ScenesChanged,
+        "InputCreated" | "InputRemoved" | "InputNameChanged" => Incoming::InputsChanged,
+        _ => Incoming::Ignored,
+    }
+}
+
+fn parse_response(kind: &str, id: &str, data: &Value) -> Incoming {
+    match kind {
+        "GetSceneList" => Incoming::SceneList {
+            scenes: scene_names(&data["scenes"]),
+            program: text(&data["currentProgramSceneName"]),
+        },
+        "GetSpecialInputs" => Incoming::SpecialInputs {
+            mic: text(&data["mic1"]),
+            desktop: text(&data["desktop1"]),
+        },
+        "GetInputMute" => match (
+            id.strip_prefix(MUTE_ID_PREFIX),
+            data["inputMuted"].as_bool(),
+        ) {
+            (Some(input), Some(muted)) => Incoming::Muted {
+                input: input.to_owned(),
+                muted,
+            },
+            _ => Incoming::Ignored,
+        },
+        "GetStreamStatus" => data["outputActive"]
+            .as_bool()
+            .map_or(Incoming::Ignored, |active| {
+                Incoming::StreamStatus(StreamStatus {
+                    active,
+                    bytes: number(&data["outputBytes"]),
+                    duration_ms: number(&data["outputDuration"]),
+                    skipped_frames: number(&data["outputSkippedFrames"]),
+                    total_frames: number(&data["outputTotalFrames"]),
+                })
+            }),
+        "GetRecordStatus" => data["outputActive"]
+            .as_bool()
+            .map_or(Incoming::Ignored, Incoming::Recording),
+        "GetStats" => Incoming::Stats(Stats {
+            cpu_pct: number(&data["cpuUsage"]),
+            render_ms: number(&data["averageFrameRenderTime"]),
+            render_skipped_frames: number(&data["renderSkippedFrames"]),
+            render_total_frames: number(&data["renderTotalFrames"]),
+        }),
+        _ => Incoming::Ignored,
+    }
+}
+
 pub fn parse_incoming(text: &str) -> Incoming {
     let Ok(msg) = serde_json::from_str::<Value>(text) else {
         return Incoming::Ignored;
     };
     let d = &msg["d"];
-    let streaming = |active: &Value| {
-        active
-            .as_bool()
-            .map_or(Incoming::Ignored, Incoming::Streaming)
-    };
     match msg["op"].as_u64() {
         Some(0) => {
             let auth = &d["authentication"];
@@ -58,14 +192,12 @@ pub fn parse_incoming(text: &str) -> Incoming {
             }))
         }
         Some(2) => Incoming::Identified,
-        Some(5) if d["eventType"] == "StreamStateChanged" => {
-            streaming(&d["eventData"]["outputActive"])
-        }
-        Some(7)
-            if d["requestType"] == "GetStreamStatus" && d["requestStatus"]["result"] == true =>
-        {
-            streaming(&d["responseData"]["outputActive"])
-        }
+        Some(5) => parse_event(d["eventType"].as_str().unwrap_or(""), &d["eventData"]),
+        Some(7) if d["requestStatus"]["result"] == true => parse_response(
+            d["requestType"].as_str().unwrap_or(""),
+            d["requestId"].as_str().unwrap_or(""),
+            &d["responseData"],
+        ),
         _ => Incoming::Ignored,
     }
 }
@@ -73,17 +205,79 @@ pub fn parse_incoming(text: &str) -> Incoming {
 /// The Identify (OpCode 1) message. `authentication` is included only when the
 /// server asked for it and a password is known.
 pub fn identify(password: Option<&str>, challenge: Option<&Challenge>) -> String {
-    let mut d = json!({"rpcVersion": RPC_VERSION, "eventSubscriptions": OUTPUTS_SUBSCRIPTION});
+    let mut d = json!({"rpcVersion": RPC_VERSION, "eventSubscriptions": EVENT_SUBSCRIPTIONS});
     if let (Some(password), Some(c)) = (password, challenge) {
         d["authentication"] = auth_string(password, &c.salt, &c.challenge).into();
     }
     json!({"op": 1, "d": d}).to_string()
 }
 
-/// A `GetStreamStatus` request (OpCode 6).
-pub fn stream_status_request() -> String {
-    json!({"op": 6, "d": {"requestType": "GetStreamStatus", "requestId": "edge-deck-stream-status"}})
-        .to_string()
+fn request_with_id(kind: &str, id: String, data: Option<Value>) -> String {
+    let mut d = json!({"requestType": kind, "requestId": id});
+    if let Some(data) = data {
+        d["requestData"] = data;
+    }
+    json!({"op": 6, "d": d}).to_string()
+}
+
+/// A Request (OpCode 6) with no request data.
+pub fn request(kind: &str) -> String {
+    request_with_id(kind, format!("{ID_PREFIX}{kind}"), None)
+}
+
+/// A `GetInputMute` request whose id names the input.
+pub fn input_mute_request(input: &str) -> String {
+    request_with_id(
+        "GetInputMute",
+        format!("{MUTE_ID_PREFIX}{input}"),
+        Some(json!({"inputName": input})),
+    )
+}
+
+/// The request that carries out a webview command.
+pub fn command_request(command: &Command) -> String {
+    let (kind, data) = match command {
+        Command::SetScene(scene) => ("SetCurrentProgramScene", Some(json!({"sceneName": scene}))),
+        Command::SetMute { input, muted } => (
+            "SetInputMute",
+            Some(json!({"inputName": input, "inputMuted": muted})),
+        ),
+        Command::Stream(true) => ("StartStream", None),
+        Command::Stream(false) => ("StopStream", None),
+        Command::Record(true) => ("StartRecord", None),
+        Command::Record(false) => ("StopRecord", None),
+    };
+    request_with_id(kind, format!("{ID_PREFIX}{kind}"), data)
+}
+
+/// The once-a-second health sample.
+pub fn health_requests() -> Vec<String> {
+    vec![request("GetStats"), request("GetStreamStatus")]
+}
+
+/// Requests a message calls for: the full read after Identified, mute states
+/// for the special inputs, and re-reads after OBS reports a structural change.
+pub fn follow_ups(incoming: &Incoming) -> Vec<String> {
+    match incoming {
+        Incoming::Identified => [
+            "GetSceneList",
+            "GetSpecialInputs",
+            "GetStreamStatus",
+            "GetRecordStatus",
+        ]
+        .into_iter()
+        .map(request)
+        .collect(),
+        Incoming::SpecialInputs { mic, desktop } => [mic, desktop]
+            .into_iter()
+            .flatten()
+            .map(|input| input_mute_request(input))
+            .collect(),
+        Incoming::CollectionChanged => vec![request("GetSceneList"), request("GetSpecialInputs")],
+        Incoming::ScenesChanged => vec![request("GetSceneList")],
+        Incoming::InputsChanged => vec![request("GetSpecialInputs")],
+        _ => Vec::new(),
+    }
 }
 
 #[cfg(test)]
@@ -99,6 +293,27 @@ mod tests {
 
     fn parse(text: &str) -> Value {
         serde_json::from_str(text).unwrap()
+    }
+
+    fn event(kind: &str, data: Value) -> Incoming {
+        parse_incoming(
+            &json!({"op":5,"d":{"eventType":kind,"eventIntent":1,"eventData":data}}).to_string(),
+        )
+    }
+
+    fn response(kind: &str, id: &str, data: Value) -> Incoming {
+        parse_incoming(
+            &json!({"op":7,"d":{"requestType":kind,"requestId":id,
+                "requestStatus":{"result":true,"code":100},"responseData":data}})
+            .to_string(),
+        )
+    }
+
+    fn types(requests: &[String]) -> Vec<String> {
+        requests
+            .iter()
+            .map(|r| parse(r)["d"]["requestType"].as_str().unwrap().to_owned())
+            .collect()
     }
 
     #[test]
@@ -139,52 +354,237 @@ mod tests {
     }
 
     #[test]
-    fn stream_state_changed_events() {
+    fn stream_and_record_state_events() {
         for active in [true, false] {
-            let msg = json!({"op":5,"d":{"eventType":"StreamStateChanged","eventIntent":64,
-                "eventData":{"outputActive":active,"outputState":"OBS_WEBSOCKET_OUTPUT_STARTED"}}});
+            let data = json!({"outputActive":active,"outputState":"OBS_WEBSOCKET_OUTPUT_STARTED"});
             assert_eq!(
-                parse_incoming(&msg.to_string()),
+                event("StreamStateChanged", data.clone()),
                 Incoming::Streaming(active)
             );
+            assert_eq!(
+                event("RecordStateChanged", data),
+                Incoming::Recording(active)
+            );
         }
-        let other = json!({"op":5,"d":{"eventType":"RecordStateChanged","eventIntent":64,
-            "eventData":{"outputActive":true}}});
-        assert_eq!(parse_incoming(&other.to_string()), Incoming::Ignored);
+        assert_eq!(event("StreamStateChanged", json!({})), Incoming::Ignored);
+        assert_eq!(
+            event("RecordStateChanged", json!({"outputActive":"yes"})),
+            Incoming::Ignored
+        );
     }
 
     #[test]
-    fn stream_status_responses() {
+    fn program_scene_and_mute_events() {
+        assert_eq!(
+            event(
+                "CurrentProgramSceneChanged",
+                json!({"sceneName":"Scene Two","sceneUuid":"u"})
+            ),
+            Incoming::ProgramScene("Scene Two".into())
+        );
+        assert_eq!(
+            event("CurrentProgramSceneChanged", json!({})),
+            Incoming::Ignored
+        );
+        assert_eq!(
+            event(
+                "InputMuteStateChanged",
+                json!({"inputName":"Mic Placeholder","inputUuid":"u","inputMuted":true})
+            ),
+            Incoming::Muted {
+                input: "Mic Placeholder".into(),
+                muted: true
+            }
+        );
+        assert_eq!(
+            event(
+                "InputMuteStateChanged",
+                json!({"inputName":"Mic Placeholder"})
+            ),
+            Incoming::Ignored
+        );
+        assert_eq!(
+            event("InputMuteStateChanged", json!({"inputMuted":false})),
+            Incoming::Ignored
+        );
+    }
+
+    #[test]
+    fn structural_change_events() {
+        assert_eq!(
+            event(
+                "CurrentSceneCollectionChanged",
+                json!({"sceneCollectionName":"Placeholder"})
+            ),
+            Incoming::CollectionChanged
+        );
+        for kind in ["SceneListChanged", "SceneNameChanged"] {
+            assert_eq!(event(kind, json!({})), Incoming::ScenesChanged, "{kind}");
+        }
+        for kind in ["InputCreated", "InputRemoved", "InputNameChanged"] {
+            assert_eq!(event(kind, json!({})), Incoming::InputsChanged, "{kind}");
+        }
+        assert_eq!(event("ExitStarted", json!({})), Incoming::Ignored);
+    }
+
+    #[test]
+    fn scene_list_is_top_first_with_the_program_scene() {
+        // obs-websocket lists the bottom scene first with sceneIndex 0.
+        let data = json!({"currentProgramSceneName":"Scene Two","currentPreviewSceneName":null,
+            "scenes":[{"sceneIndex":0,"sceneName":"Scene Three","sceneUuid":"c"},
+                {"sceneIndex":2,"sceneName":"Scene One","sceneUuid":"a"},
+                {"sceneIndex":1,"sceneName":"Scene Two","sceneUuid":"b"},
+                {"sceneName":"No Index"},{"sceneIndex":3}]});
+        assert_eq!(
+            response("GetSceneList", "x", data),
+            Incoming::SceneList {
+                scenes: vec!["Scene One".into(), "Scene Two".into(), "Scene Three".into()],
+                program: Some("Scene Two".into()),
+            }
+        );
+        assert_eq!(
+            response("GetSceneList", "x", json!({})),
+            Incoming::SceneList {
+                scenes: vec![],
+                program: None
+            }
+        );
+    }
+
+    #[test]
+    fn special_inputs_and_their_mute_state() {
+        assert_eq!(
+            response(
+                "GetSpecialInputs",
+                "x",
+                json!({"desktop1":"Desktop Placeholder","desktop2":null,"mic1":"Mic Placeholder","mic2":null})
+            ),
+            Incoming::SpecialInputs {
+                mic: Some("Mic Placeholder".into()),
+                desktop: Some("Desktop Placeholder".into()),
+            }
+        );
+        assert_eq!(
+            response(
+                "GetSpecialInputs",
+                "x",
+                json!({"desktop1":null,"mic1":null})
+            ),
+            Incoming::SpecialInputs {
+                mic: None,
+                desktop: None
+            }
+        );
+        let id = parse(&input_mute_request("Mic: Placeholder"))["d"]["requestId"].clone();
+        assert_eq!(
+            response(
+                "GetInputMute",
+                id.as_str().unwrap(),
+                json!({"inputMuted":true})
+            ),
+            Incoming::Muted {
+                input: "Mic: Placeholder".into(),
+                muted: true
+            }
+        );
+        assert_eq!(
+            response("GetInputMute", "other-client", json!({"inputMuted":true})),
+            Incoming::Ignored
+        );
+        assert_eq!(
+            response("GetInputMute", id.as_str().unwrap(), json!({})),
+            Incoming::Ignored
+        );
+    }
+
+    #[test]
+    fn stream_record_and_stats_responses() {
+        let data = json!({"outputActive":true,"outputReconnecting":false,"outputTimecode":"00:01:00.000",
+            "outputDuration":60000,"outputCongestion":0.0,"outputBytes":4500000,
+            "outputSkippedFrames":3,"outputTotalFrames":3600});
+        assert_eq!(
+            response("GetStreamStatus", "x", data),
+            Incoming::StreamStatus(StreamStatus {
+                active: true,
+                bytes: 4_500_000.0,
+                duration_ms: 60_000.0,
+                skipped_frames: 3.0,
+                total_frames: 3600.0,
+            })
+        );
+        assert_eq!(
+            response("GetStreamStatus", "x", json!({"outputActive":false})),
+            Incoming::StreamStatus(StreamStatus::default())
+        );
+        assert_eq!(
+            response("GetStreamStatus", "x", json!({})),
+            Incoming::Ignored
+        );
         for active in [true, false] {
-            let msg = json!({"op":7,"d":{"requestType":"GetStreamStatus","requestId":"x",
-                "requestStatus":{"result":true,"code":100},
-                "responseData":{"outputActive":active,"outputReconnecting":false}}});
             assert_eq!(
-                parse_incoming(&msg.to_string()),
-                Incoming::Streaming(active)
+                response(
+                    "GetRecordStatus",
+                    "x",
+                    json!({"outputActive":active,"outputPaused":false})
+                ),
+                Incoming::Recording(active)
             );
         }
+        assert_eq!(
+            response("GetRecordStatus", "x", json!({})),
+            Incoming::Ignored
+        );
+        assert_eq!(
+            response(
+                "GetStats",
+                "x",
+                json!({"cpuUsage":12.5,"memoryUsage":300.0,"activeFps":60.0,
+                "averageFrameRenderTime":2.25,"renderSkippedFrames":6,"renderTotalFrames":1200,
+                "outputSkippedFrames":0,"outputTotalFrames":1200})
+            ),
+            Incoming::Stats(Stats {
+                cpu_pct: 12.5,
+                render_ms: 2.25,
+                render_skipped_frames: 6.0,
+                render_total_frames: 1200.0,
+            })
+        );
+    }
+
+    #[test]
+    fn failed_and_unknown_responses_are_ignored() {
         let failed = json!({"op":7,"d":{"requestType":"GetStreamStatus","requestId":"x",
             "requestStatus":{"result":false,"code":204}}});
         assert_eq!(parse_incoming(&failed.to_string()), Incoming::Ignored);
-        let other = json!({"op":7,"d":{"requestType":"GetVersion","requestId":"x",
-            "requestStatus":{"result":true,"code":100},"responseData":{"outputActive":true}}});
-        assert_eq!(parse_incoming(&other.to_string()), Incoming::Ignored);
+        assert_eq!(
+            response("SetCurrentProgramScene", "x", json!({})),
+            Incoming::Ignored
+        );
+        let untyped = json!({"op":7,"d":{"requestStatus":{"result":true}}});
+        assert_eq!(parse_incoming(&untyped.to_string()), Incoming::Ignored);
     }
 
     #[test]
     fn junk_is_ignored() {
-        for text in ["", "not json", "[]", r#"{"op":"0"}"#, r#"{"op":9,"d":{}}"#] {
+        for text in [
+            "",
+            "not json",
+            "[]",
+            r#"{"op":"0"}"#,
+            r#"{"op":9,"d":{}}"#,
+            r#"{"op":5,"d":{}}"#,
+        ] {
             assert_eq!(parse_incoming(text), Incoming::Ignored, "{text}");
         }
     }
 
     #[test]
-    fn identify_without_authentication() {
+    fn identify_subscribes_to_general_config_scenes_inputs_and_outputs() {
+        assert_eq!(EVENT_SUBSCRIPTIONS, 1 + 2 + 4 + 8 + 64);
         let msg = parse(&identify(None, None));
         assert_eq!(msg["op"], 1);
         assert_eq!(msg["d"]["rpcVersion"], RPC_VERSION);
-        assert_eq!(msg["d"]["eventSubscriptions"], OUTPUTS_SUBSCRIPTION);
+        assert_eq!(msg["d"]["eventSubscriptions"], 79);
         assert!(msg["d"].get("authentication").is_none());
         // A password the server did not ask for is not sent.
         let unasked = parse(&identify(Some("synthetic-password"), None));
@@ -195,7 +595,7 @@ mod tests {
     fn identify_with_authentication() {
         let msg = parse(&identify(Some("synthetic-password"), Some(&challenge())));
         assert_eq!(msg["op"], 1);
-        assert_eq!(msg["d"]["eventSubscriptions"], OUTPUTS_SUBSCRIPTION);
+        assert_eq!(msg["d"]["eventSubscriptions"], 79);
         assert_eq!(
             msg["d"]["authentication"],
             "/Sx6qoKgtsNiZXK0LdvlJ/1JoH0HCWJh68/9dARmv6I="
@@ -209,14 +609,149 @@ mod tests {
     }
 
     #[test]
-    fn stream_status_request_shape() {
-        let msg = parse(&stream_status_request());
+    fn plain_request_shape() {
+        let msg = parse(&request("GetSceneList"));
         assert_eq!(msg["op"], 6);
-        assert_eq!(msg["d"]["requestType"], "GetStreamStatus");
+        assert_eq!(msg["d"]["requestType"], "GetSceneList");
         assert!(
             msg["d"]["requestId"]
                 .as_str()
                 .is_some_and(|id| !id.is_empty())
         );
+        assert!(msg["d"].get("requestData").is_none());
+    }
+
+    #[test]
+    fn input_mute_request_names_the_input() {
+        let msg = parse(&input_mute_request("Mic Placeholder"));
+        assert_eq!(msg["op"], 6);
+        assert_eq!(msg["d"]["requestType"], "GetInputMute");
+        assert_eq!(
+            msg["d"]["requestData"],
+            json!({"inputName":"Mic Placeholder"})
+        );
+    }
+
+    #[test]
+    fn command_requests() {
+        let cases = [
+            (
+                Command::SetScene("Scene Two".into()),
+                "SetCurrentProgramScene",
+                Some(json!({"sceneName":"Scene Two"})),
+            ),
+            (
+                Command::SetMute {
+                    input: "Mic Placeholder".into(),
+                    muted: true,
+                },
+                "SetInputMute",
+                Some(json!({"inputName":"Mic Placeholder","inputMuted":true})),
+            ),
+            (Command::Stream(true), "StartStream", None),
+            (Command::Stream(false), "StopStream", None),
+            (Command::Record(true), "StartRecord", None),
+            (Command::Record(false), "StopRecord", None),
+        ];
+        for (command, kind, data) in cases {
+            let msg = parse(&command_request(&command));
+            assert_eq!(msg["op"], 6, "{command:?}");
+            assert_eq!(msg["d"]["requestType"], kind);
+            assert!(
+                msg["d"]["requestId"]
+                    .as_str()
+                    .is_some_and(|id| !id.is_empty())
+            );
+            assert_eq!(msg["d"].get("requestData").cloned(), data, "{command:?}");
+        }
+    }
+
+    #[test]
+    fn health_samples_stats_and_stream_status() {
+        assert_eq!(types(&health_requests()), ["GetStats", "GetStreamStatus"]);
+    }
+
+    #[test]
+    fn identified_reads_everything() {
+        assert_eq!(
+            types(&follow_ups(&Incoming::Identified)),
+            [
+                "GetSceneList",
+                "GetSpecialInputs",
+                "GetStreamStatus",
+                "GetRecordStatus"
+            ]
+        );
+    }
+
+    #[test]
+    fn special_inputs_ask_for_the_mute_state_of_each_present_input() {
+        let both = follow_ups(&Incoming::SpecialInputs {
+            mic: Some("Mic Placeholder".into()),
+            desktop: Some("Desktop Placeholder".into()),
+        });
+        let names: Vec<Value> = both
+            .iter()
+            .map(|r| parse(r)["d"]["requestData"]["inputName"].clone())
+            .collect();
+        assert_eq!(types(&both), ["GetInputMute", "GetInputMute"]);
+        assert_eq!(
+            names,
+            [json!("Mic Placeholder"), json!("Desktop Placeholder")]
+        );
+        let desktop_only = follow_ups(&Incoming::SpecialInputs {
+            mic: None,
+            desktop: Some("Desktop Placeholder".into()),
+        });
+        assert_eq!(
+            parse(&desktop_only[0])["d"]["requestData"]["inputName"],
+            "Desktop Placeholder"
+        );
+        assert_eq!(desktop_only.len(), 1);
+        let none = Incoming::SpecialInputs {
+            mic: None,
+            desktop: None,
+        };
+        assert!(follow_ups(&none).is_empty());
+    }
+
+    #[test]
+    fn structural_changes_re_read() {
+        assert_eq!(
+            types(&follow_ups(&Incoming::CollectionChanged)),
+            ["GetSceneList", "GetSpecialInputs"]
+        );
+        assert_eq!(
+            types(&follow_ups(&Incoming::ScenesChanged)),
+            ["GetSceneList"]
+        );
+        assert_eq!(
+            types(&follow_ups(&Incoming::InputsChanged)),
+            ["GetSpecialInputs"]
+        );
+    }
+
+    #[test]
+    fn state_news_needs_no_follow_up() {
+        let quiet = [
+            Incoming::Hello(None),
+            Incoming::ProgramScene("Scene One".into()),
+            Incoming::Streaming(true),
+            Incoming::Recording(true),
+            Incoming::Muted {
+                input: "Mic Placeholder".into(),
+                muted: false,
+            },
+            Incoming::StreamStatus(StreamStatus::default()),
+            Incoming::Stats(Stats::default()),
+            Incoming::SceneList {
+                scenes: vec![],
+                program: None,
+            },
+            Incoming::Ignored,
+        ];
+        for incoming in quiet {
+            assert!(follow_ups(&incoming).is_empty(), "{incoming:?}");
+        }
     }
 }
