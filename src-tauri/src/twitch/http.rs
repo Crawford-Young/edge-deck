@@ -123,10 +123,45 @@ impl Request {
 
 /// Any status the server sent, with its body. Only a transport failure (no
 /// connection, timeout, unreadable body) is an `Err`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Response {
     pub status: u16,
     pub body: String,
+}
+
+/// `value` with every secret field, at any depth, replaced.
+fn redact_json(value: &mut serde_json::Value) {
+    match value {
+        serde_json::Value::Object(fields) => {
+            for (name, field) in fields {
+                if SECRET_FIELDS.contains(&name.as_str()) {
+                    *field = REDACTED.into();
+                } else {
+                    redact_json(field);
+                }
+            }
+        }
+        serde_json::Value::Array(items) => items.iter_mut().for_each(redact_json),
+        _ => {}
+    }
+}
+
+// Token replies carry the tokens in the body: a JSON one shows with its secret
+// fields redacted, any other shows none of its body.
+impl fmt::Debug for Response {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let body = match serde_json::from_str::<serde_json::Value>(&self.body) {
+            Ok(mut json) => {
+                redact_json(&mut json);
+                json.to_string()
+            }
+            Err(_) => REDACTED.to_string(),
+        };
+        f.debug_struct("Response")
+            .field("status", &self.status)
+            .field("body", &body)
+            .finish()
+    }
 }
 
 pub type Http = Box<dyn Fn(&Request) -> Result<Response, String> + Send>;
@@ -365,5 +400,35 @@ mod tests {
         // A body shown on its own is redacted too.
         let body = Body::Form(vec![("refresh_token", "synthetic-refresh-secret".into())]);
         assert!(!format!("{body:?}").contains("synthetic-refresh-secret"));
+    }
+
+    #[test]
+    fn response_debug_redacts_the_tokens_in_its_body() {
+        let reply = Response {
+            status: 200,
+            body: r#"{"access_token":"synthetic-access-secret","expires_in":14000,
+                "refresh_token":"synthetic-refresh-secret","token_type":"bearer",
+                "data":[{"device_code":"synthetic-device-secret"}]}"#
+                .into(),
+        };
+        let shown = format!("{reply:?}");
+        for secret in [
+            "synthetic-access-secret",
+            "synthetic-refresh-secret",
+            "synthetic-device-secret",
+        ] {
+            assert!(!shown.contains(secret), "{secret} in {shown}");
+        }
+        assert!(shown.contains("200"), "{shown}");
+        assert!(shown.contains("bearer"), "{shown}");
+        assert!(shown.contains("<redacted>"), "{shown}");
+        // A body that is not JSON cannot be checked field by field: none of it shows.
+        let raw = Response {
+            status: 500,
+            body: "access_token=synthetic-raw-secret".into(),
+        };
+        let shown = format!("{raw:?}");
+        assert!(!shown.contains("synthetic-raw-secret"), "{shown}");
+        assert!(shown.contains("500"), "{shown}");
     }
 }

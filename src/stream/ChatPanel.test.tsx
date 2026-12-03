@@ -27,6 +27,18 @@ const show = (twitch: TwitchState) => {
   return screen.getByRole('region', { name: 'Chat' })
 }
 
+/**
+ * The list fills its slot and owns any scrolling: every box from the list's
+ * root up to the panel either fills its parent or may shrink in a flex column
+ * (happy-dom has no layout, so the classes stand in; live QA checks the pixels).
+ */
+const SCROLL_BOX = '.overflow-hidden, .overflow-y-auto'
+
+const expectHeightChain = (list: HTMLElement, region: HTMLElement) => {
+  for (let el = list; el !== region; el = el.parentElement as HTMLElement)
+    expect(el.className).toMatch(/\bmin-h-0\b|\bh-full\b/)
+}
+
 describe('ChatPanel', () => {
   it('is the Chat region with its heading', () => {
     const region = show(state({}))
@@ -71,5 +83,19 @@ describe('ChatPanel', () => {
   it('shows the checking state while saved tokens validate', () => {
     const region = show(state({ auth: { status: 'checking' } }))
     expect(within(region).getByText('Checking Twitch sign-in…')).toBeInTheDocument()
+  })
+
+  it('hands scrolling to the list once signed in: the panel body stops scrolling', () => {
+    const region = show(state({}))
+    expect(within(region).queryByRole('group', { name: 'Chat' })).toBeNull()
+    const list = within(region).getByText('Chat appears here').closest<HTMLElement>(SCROLL_BOX)
+    // The list's own box, inside the panel body rather than being it.
+    expect(list?.parentElement?.closest(SCROLL_BOX)).not.toBeNull()
+    expectHeightChain(list as HTMLElement, region)
+  })
+
+  it('keeps the panel body scrolling for the sign-in states', () => {
+    const region = show(state({ auth: { status: 'signed-out' } }))
+    expect(within(region).getByRole('group', { name: 'Chat' })).toHaveAttribute('tabindex', '0')
   })
 })

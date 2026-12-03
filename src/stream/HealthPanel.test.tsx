@@ -63,14 +63,22 @@ describe('HealthPanel', () => {
     expect(region.querySelector('dl')).toBeNull()
   })
 
-  it('shows uptime, viewers, bitrate, dropped frames, CPU and render time while live', () => {
+  it('shows uptime, viewers, bitrate, dropped frames, CPU and render lag while live', () => {
     const region = show(obs())
+    expect(region.querySelectorAll('dl')).toHaveLength(6)
     expect(stat(region, 'Uptime')).toHaveTextContent('1:02:03')
     expect(stat(region, 'Viewers')).toHaveTextContent('1,234')
     expect(stat(region, 'Bitrate')).toHaveTextContent('6,000 kb/s')
     expect(stat(region, 'Dropped frames')).toHaveTextContent('0.2%')
     expect(stat(region, 'CPU')).toHaveTextContent('4.5%')
-    expect(stat(region, 'Render time')).toHaveTextContent('1.5 ms')
+  })
+
+  it('shows render lag as the frames OBS missed rendering, with the average render time under it', () => {
+    const region = show(obs({ health: health({ renderSkippedPct: 0.4, renderMs: 2.34 }) }))
+    const lag = stat(region, 'Render lag')
+    expect(within(lag).getByText('0.4%')).toBeInTheDocument()
+    expect(within(lag).getByText('Avg render 2.3 ms')).toBeInTheDocument()
+    expect(within(region).queryByText('Render time', { selector: 'dt' })).toBeNull()
   })
 
   it('shows a dash for viewers when Twitch has no count', () => {
@@ -78,12 +86,13 @@ describe('HealthPanel', () => {
     expect(stat(region, 'Viewers')).toHaveTextContent('—')
   })
 
-  it('says the stream stats wait for a stream when not live, and keeps CPU and render time', () => {
+  it('says the stream stats wait for a stream when not live, and keeps CPU and render lag', () => {
     const region = show(obs({ streaming: false, health: health({ bitrateKbps: 0, uptimeMs: 0 }) }))
     for (const label of ['Uptime', 'Bitrate', 'Dropped frames'])
       expect(stat(region, label)).toHaveTextContent('Not live')
     expect(stat(region, 'CPU')).toHaveTextContent('4.5%')
-    expect(stat(region, 'Render time')).toHaveTextContent('1.5 ms')
+    expect(stat(region, 'Render lag')).toHaveTextContent('0.0%')
+    expect(stat(region, 'Render lag')).toHaveTextContent('Avg render 1.5 ms')
   })
 
   it("warns about dropped frames past the backend's threshold, in words and the warning tone", () => {

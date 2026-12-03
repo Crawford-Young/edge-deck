@@ -35,6 +35,18 @@ beforeEach(() => {
   vi.mocked(api.twitchSignOut).mockResolvedValue(undefined)
 })
 
+/**
+ * The list fills its slot and owns any scrolling: every box from the list's
+ * root up to the panel either fills its parent or may shrink in a flex column
+ * (happy-dom has no layout, so the classes stand in; live QA checks the pixels).
+ */
+const SCROLL_BOX = '.overflow-hidden, .overflow-y-auto'
+
+const expectHeightChain = (list: HTMLElement, region: HTMLElement) => {
+  for (let el = list; el !== region; el = el.parentElement as HTMLElement)
+    expect(el.className).toMatch(/\bmin-h-0\b|\bh-full\b/)
+}
+
 describe('EventsPanel', () => {
   it('is the Events region with its heading', () => {
     const region = show(state({}))
@@ -111,5 +123,19 @@ describe('EventsPanel', () => {
     expect(within(region).getByText('WXYZ-1234')).toBeInTheDocument()
     expect(within(region).queryByText('Events appear here')).toBeNull()
     expect(within(region).queryByRole('button', { name: 'Sign out' })).toBeNull()
+  })
+
+  it('hands scrolling to the list once signed in: the panel body stops scrolling', () => {
+    const region = show(state({}))
+    expect(within(region).queryByRole('group', { name: 'Events' })).toBeNull()
+    const list = within(region).getByText('Events appear here').closest<HTMLElement>(SCROLL_BOX)
+    // The list's own box, inside the panel body rather than being it.
+    expect(list?.parentElement?.closest(SCROLL_BOX)).not.toBeNull()
+    expectHeightChain(list as HTMLElement, region)
+  })
+
+  it('keeps the panel body scrolling for the sign-in states', () => {
+    const region = show(state({ auth: { status: 'signed-out' } }))
+    expect(within(region).getByRole('group', { name: 'Events' })).toHaveAttribute('tabindex', '0')
   })
 })

@@ -146,7 +146,8 @@ impl Twitch {
         lock(&self.shared.state).clone()
     }
 
-    /// Start the device code flow (or a fresh code, when one is pending).
+    /// Start the device code flow (or a fresh code, when one is pending);
+    /// while unavailable, retry the saved tokens at once instead.
     pub fn sign_in(&self) {
         self.shared.command(Command::SignIn);
     }
@@ -242,7 +243,11 @@ enum Phase {
     StartDevice,
     Pending(Device),
     SignedIn(Tokens),
+    /// The device flow failed: sign-in starts a new code.
     Error(String),
+    /// A session or the credential store failed: the saved tokens are kept
+    /// and retried, and sign-in retries them at once.
+    Unavailable(String),
 }
 
 /// Why a call that needs the tokens gave up.
@@ -256,7 +261,7 @@ impl From<Fail> for Phase {
     fn from(fail: Fail) -> Self {
         match fail {
             Fail::SignedOut => Phase::SignedOut,
-            Fail::Error(message) => Phase::Error(message),
+            Fail::Error(message) => Phase::Unavailable(message),
         }
     }
 }
@@ -290,7 +295,7 @@ fn saved(store: &dyn TokenStore) -> Phase {
     match store.load() {
         Ok(Some(tokens)) => Phase::SignedIn(tokens),
         Ok(None) => Phase::SignedOut,
-        Err(message) => Phase::Error(message),
+        Err(message) => Phase::Unavailable(message),
     }
 }
 
@@ -358,7 +363,7 @@ impl Worker<'_> {
                 Ok(()) => Phase::SignedIn(tokens),
                 Err(message) => {
                     *self.unsaved.borrow_mut() = Some(tokens);
-                    Phase::Error(message)
+                    Phase::Unavailable(message)
                 }
             },
             None => saved(self.store.as_ref()),
@@ -369,7 +374,7 @@ impl Worker<'_> {
         self.unsaved.take();
         match self.store.clear() {
             Ok(()) => Phase::SignedOut,
-            Err(message) => Phase::Error(message),
+            Err(message) => Phase::Unavailable(message),
         }
     }
 
@@ -397,22 +402,29 @@ impl Worker<'_> {
             ),
             Phase::Pending(device) => self.pending(&device),
             Phase::SignedIn(tokens) => self.signed_in(tokens),
-            Phase::Error(message) => {
-                self.set_auth(Auth::Error { message });
-                let delay = backoff(&self.timing, self.failures);
-                self.failures = self.failures.saturating_add(1);
-                match self.shared.wait(Some(delay)) {
-                    Wake::Stop => None,
-                    Wake::Command(Command::SignIn) => Some(Phase::StartDevice),
-                    Wake::Command(Command::SignOut) => Some(self.sign_out()),
-                    Wake::Timeout => Some(self.saved()),
-                }
-            }
+            Phase::Error(message) => self.retry(Auth::Error { message }),
+            Phase::Unavailable(message) => self.retry(Auth::Unavailable { message }),
+        }
+    }
+
+    /// Show `auth` and back off, then retry the saved tokens (or none: signed
+    /// out). Sign-in during a failed device flow starts a new code; during a
+    /// session error it retries the saved tokens at once.
+    fn retry(&mut self, auth: Auth) -> Option<Phase> {
+        let new_code = matches!(auth, Auth::Error { .. });
+        self.set_auth(auth);
+        let delay = backoff(&self.timing, self.failures);
+        self.failures = self.failures.saturating_add(1);
+        match self.shared.wait(Some(delay)) {
+            Wake::Stop => None,
+            Wake::Command(Command::SignIn) if new_code => Some(Phase::StartDevice),
+            Wake::Command(Command::SignOut) => Some(self.sign_out()),
+            Wake::Command(Command::SignIn) | Wake::Timeout => Some(self.saved()),
         }
     }
 
     /// Show the code and poll for the tokens until the user approves, the code
-    /// expires, or a command arrives.
+    /// expires (back to the saved tokens, if any), or a command arrives.
     fn pending(&mut self, device: &Device) -> Option<Phase> {
         let lifetime_ms = i64::try_from(device.expires_in)
             .unwrap_or(i64::MAX)
@@ -433,7 +445,7 @@ impl Worker<'_> {
                 Wake::Timeout => {}
             }
             if started.elapsed() >= lifetime {
-                return Some(Phase::SignedOut);
+                return Some(self.saved());
             }
             let poll = auth::poll_request(&self.client_id, &device.device_code);
             match self.call(&poll).and_then(|r| auth::parse_poll(&r)) {
@@ -447,7 +459,7 @@ impl Worker<'_> {
                 // A failed poll is retried at the next interval until the code expires.
                 Ok(Poll::Pending) | Err(_) => {}
                 Ok(Poll::SlowDown) => interval += self.secs(5),
-                Ok(Poll::Expired) => return Some(Phase::SignedOut),
+                Ok(Poll::Expired) => return Some(self.saved()),
             }
         }
     }
@@ -521,9 +533,11 @@ impl Worker<'_> {
 
     /// Create every subscription on `session_id`. One Twitch refuses with a 400
     /// or 403 (a missing scope, a bad condition) is named in `refused` so the
-    /// webview can say why its feed is empty; a duplicate (409) is fine. A stop
-    /// ends the loop between calls, so app exit waits for one call at most.
+    /// webview can say why its feed is empty; a duplicate (409) is fine. The
+    /// last session's list is cleared first, so a run that fails names none. A
+    /// stop ends the loop between calls, so app exit waits for one call at most.
     fn subscribe(&self, tokens: &mut Tokens, session_id: &str, user_id: &str) -> Result<(), Fail> {
+        self.shared.update(|state| state.refused.clear(), self.sink);
         let mut refused = Vec::new();
         for sub in eventsub::subscriptions(user_id) {
             if self.shared.stopped() {
@@ -559,7 +573,7 @@ impl Worker<'_> {
         loop {
             let mut socket = match (self.connect)(EVENTSUB_URL) {
                 Ok(socket) => socket,
-                Err(message) => return Some(Phase::Error(message)),
+                Err(message) => return Some(Phase::Unavailable(message)),
             };
             let mut welcomed_at: Option<Instant> = None;
             let mut window = self.timing.welcome_timeout;
@@ -611,10 +625,12 @@ impl Worker<'_> {
                             _ => moving = Some((next, due)),
                         },
                         Frame::Closed => {
-                            return Some(Phase::Error("EventSub closed before its welcome".into()));
+                            return Some(Phase::Unavailable(
+                                "EventSub closed before its welcome".into(),
+                            ));
                         }
                         Frame::Idle if Instant::now() >= due => {
-                            return Some(Phase::Error("EventSub sent no welcome".into()));
+                            return Some(Phase::Unavailable("EventSub sent no welcome".into()));
                         }
                         Frame::Idle => moving = Some((next, due)),
                     }
@@ -624,13 +640,15 @@ impl Worker<'_> {
                         // Keepalive lapsed: the session is dead.
                         break;
                     }
-                    return Some(Phase::Error("EventSub sent no welcome".into()));
+                    return Some(Phase::Unavailable("EventSub sent no welcome".into()));
                 }
                 let text = match socket.read() {
                     Frame::Idle => continue,
                     Frame::Closed if welcomed_at.is_some() => break,
                     Frame::Closed => {
-                        return Some(Phase::Error("EventSub closed before its welcome".into()));
+                        return Some(Phase::Unavailable(
+                            "EventSub closed before its welcome".into(),
+                        ));
                     }
                     Frame::Text(text) => text,
                 };
@@ -661,7 +679,7 @@ impl Worker<'_> {
                         Ok(next) => {
                             moving = Some((next, Instant::now() + self.timing.welcome_timeout));
                         }
-                        Err(message) => return Some(Phase::Error(message)),
+                        Err(message) => return Some(Phase::Unavailable(message)),
                     },
                     EventSub::Revocation { status } if status == "authorization_revoked" => {
                         if let Err(fail) = self.refresh(&mut tokens) {
@@ -1202,7 +1220,7 @@ mod tests {
     }
 
     #[test]
-    fn rotated_tokens_the_store_cannot_save_are_kept_and_saved_on_the_retry() {
+    fn rotated_tokens_the_store_cannot_save_are_kept_unavailable_and_saved_on_the_retry() {
         let http = FakeHttp::new();
         http.reply(VALIDATE_URL, 401, "");
         http.reply(VALIDATE_URL, 200, USER);
@@ -1212,7 +1230,7 @@ mod tests {
         let store = MemoryStore::with(Some(tokens(1)));
         store.fail_saves(Some("synthetic store full"));
         let rig = Rig::with(Some("synthetic-client"), store, http, fast());
-        rig.until_auth(&Auth::Error {
+        rig.until_auth(&Auth::Unavailable {
             message: "synthetic store full".into(),
         });
         rig.store.fail_saves(None);
@@ -1309,7 +1327,7 @@ mod tests {
     }
 
     #[test]
-    fn an_unreachable_twitch_is_an_error_and_retried_until_it_answers() {
+    fn an_unreachable_twitch_is_unavailable_and_retried_until_it_answers() {
         let http = FakeHttp::new();
         http.fail(VALIDATE_URL, "synthetic network down");
         http.fail(VALIDATE_URL, "synthetic network down");
@@ -1321,7 +1339,7 @@ mod tests {
             http,
             fast(),
         );
-        rig.until_auth(&Auth::Error {
+        rig.until_auth(&Auth::Unavailable {
             message: "synthetic network down".into(),
         });
         rig.until_auth(&signed_in());
@@ -1330,11 +1348,11 @@ mod tests {
     }
 
     #[test]
-    fn an_unreadable_credential_store_is_an_error() {
+    fn an_unreadable_credential_store_is_unavailable() {
         let store = MemoryStore::default();
         store.fail(Some("synthetic store failure"));
         let rig = Rig::with(Some("synthetic-client"), store, FakeHttp::new(), fast());
-        rig.until_auth(&Auth::Error {
+        rig.until_auth(&Auth::Unavailable {
             message: "synthetic store failure".into(),
         });
         rig.store.fail(None);
@@ -1555,7 +1573,7 @@ mod tests {
     }
 
     #[test]
-    fn a_moved_session_that_never_welcomes_is_an_error() {
+    fn a_moved_session_that_never_welcomes_is_unavailable() {
         let rig = Rig::signed_in(Timing {
             welcome_timeout: Duration::from_millis(100),
             ..patient()
@@ -1564,19 +1582,19 @@ mod tests {
         rig.until_requests(SUBSCRIPTIONS_URL, 7);
         old.send(reconnect_to("wss://example.test/ws?moved=1"));
         let _moved = rig.es.accept();
-        rig.until_auth(&Auth::Error {
+        rig.until_auth(&Auth::Unavailable {
             message: "EventSub sent no welcome".into(),
         });
     }
 
     #[test]
-    fn a_moved_session_that_closes_or_is_refused_is_an_error() {
+    fn a_moved_session_that_closes_or_is_refused_is_unavailable() {
         let rig = Rig::signed_in(patient());
         let old = rig.welcome("synthetic-session");
         rig.until_requests(SUBSCRIPTIONS_URL, 7);
         old.send(reconnect_to("wss://example.test/ws?moved=1"));
         drop(rig.es.accept());
-        rig.until_auth(&Auth::Error {
+        rig.until_auth(&Auth::Unavailable {
             message: "EventSub closed before its welcome".into(),
         });
 
@@ -1584,19 +1602,21 @@ mod tests {
         rig.until_auth(&signed_in());
         rig.es.refuse(Some("synthetic refused"));
         again.send(reconnect_to("wss://example.test/ws?moved=2"));
-        rig.until_auth(&Auth::Error {
+        rig.until_auth(&Auth::Unavailable {
             message: "synthetic refused".into(),
         });
     }
 
     #[test]
-    fn a_socket_that_never_welcomes_is_an_error_then_retried() {
+    fn a_socket_that_never_welcomes_is_unavailable_then_retried() {
         let rig = Rig::signed_in(Timing {
             welcome_timeout: Duration::from_millis(50),
             ..fast()
         });
         let silent = rig.es.accept();
-        rig.until("error", |s| matches!(s.auth, Auth::Error { .. }));
+        rig.until("unavailable", |s| {
+            matches!(s.auth, Auth::Unavailable { .. })
+        });
         let again = rig.welcome("synthetic-session");
         rig.until_auth(&signed_in());
         rig.until_requests(SUBSCRIPTIONS_URL, 7);
@@ -1604,19 +1624,21 @@ mod tests {
     }
 
     #[test]
-    fn a_socket_closed_before_its_welcome_is_an_error() {
+    fn a_socket_closed_before_its_welcome_is_unavailable() {
         let rig = Rig::signed_in(fast());
         drop(rig.es.accept());
-        rig.until("error", |s| matches!(s.auth, Auth::Error { .. }));
+        rig.until("unavailable", |s| {
+            matches!(s.auth, Auth::Unavailable { .. })
+        });
         rig.welcome("synthetic-session");
         rig.until_auth(&signed_in());
     }
 
     #[test]
-    fn a_refused_socket_is_an_error_then_retried() {
+    fn a_refused_socket_is_unavailable_then_retried() {
         let rig = Rig::signed_in(fast());
         rig.es.refuse(Some("synthetic refused"));
-        rig.until_auth(&Auth::Error {
+        rig.until_auth(&Auth::Unavailable {
             message: "synthetic refused".into(),
         });
         rig.es.refuse(None);
@@ -1695,13 +1717,13 @@ mod tests {
     }
 
     #[test]
-    fn a_subscription_call_that_fails_is_an_error() {
+    fn a_subscription_call_that_fails_is_unavailable() {
         let rig = Rig::signed_in(fast());
         rig.http.set(SUBSCRIPTIONS_URL, 202, "{}");
         rig.http.fail(SUBSCRIPTIONS_URL, "synthetic network down");
         rig.http.reply(SUBSCRIPTIONS_URL, 202, "{}");
         let _conn = rig.welcome("synthetic-session");
-        rig.until_auth(&Auth::Error {
+        rig.until_auth(&Auth::Unavailable {
             message: "synthetic network down".into(),
         });
         rig.welcome("synthetic-session-2");
@@ -1801,7 +1823,7 @@ mod tests {
     }
 
     #[test]
-    fn sign_out_from_an_error_forgets_the_tokens() {
+    fn sign_out_while_unavailable_forgets_the_tokens() {
         let timing = Timing {
             backoff_base: Duration::from_secs(60),
             backoff_max: Duration::from_secs(60),
@@ -1815,42 +1837,119 @@ mod tests {
             http,
             timing,
         );
-        rig.until("error", |s| matches!(s.auth, Auth::Error { .. }));
+        rig.until("unavailable", |s| {
+            matches!(s.auth, Auth::Unavailable { .. })
+        });
         rig.twitch.sign_out();
         rig.until_auth(&Auth::SignedOut);
         assert_eq!(rig.store.tokens(), None);
     }
 
-    #[test]
-    fn sign_in_from_an_error_starts_the_device_flow() {
-        let timing = Timing {
+    /// A backoff no test waits out.
+    fn stalled() -> Timing {
+        Timing {
             backoff_base: Duration::from_secs(60),
             backoff_max: Duration::from_secs(60),
             ..fast()
-        };
+        }
+    }
+
+    #[test]
+    fn sign_in_while_unavailable_retries_the_saved_tokens_not_the_device_flow() {
         let http = FakeHttp::new();
         http.fail(VALIDATE_URL, "synthetic network down");
+        http.reply(VALIDATE_URL, 200, USER);
+        http.reply(STREAMS_URL, 200, OFFLINE);
         http.reply(DEVICE_URL, 200, DEVICE);
-        http.reply(DEVICE_GRANT, 400, r#"{"message":"authorization_pending"}"#);
         let rig = Rig::with(
             Some("synthetic-client"),
             MemoryStore::with(Some(tokens(1))),
             http,
-            timing,
+            stalled(),
         );
+        rig.until("unavailable", |s| {
+            matches!(s.auth, Auth::Unavailable { .. })
+        });
+        rig.twitch.sign_in();
+        rig.until_auth(&signed_in());
+        assert_eq!(rig.http.count(DEVICE_URL), 0);
+        assert_eq!(rig.store.tokens(), Some(tokens(1)));
+    }
+
+    #[test]
+    fn sign_in_after_a_failed_device_request_starts_a_new_code() {
+        let rig = Rig::start(Some("synthetic-client"), None, stalled());
+        rig.http.fail(DEVICE_URL, "synthetic network down");
+        rig.http.reply(DEVICE_URL, 200, DEVICE);
+        rig.http
+            .reply(DEVICE_GRANT, 400, r#"{"message":"authorization_pending"}"#);
+        rig.twitch.sign_in();
         rig.until("error", |s| matches!(s.auth, Auth::Error { .. }));
         rig.twitch.sign_in();
         rig.until_auth(&pending());
     }
 
     #[test]
-    fn a_sign_out_the_store_cannot_save_is_an_error() {
+    fn a_code_that_expires_while_tokens_are_saved_goes_back_to_them() {
+        let short = r#"{"device_code":"synthetic-device","expires_in":3,"interval":1,
+            "user_code":"ABCDEFGH","verification_uri":"https://example.test/activate"}"#;
+        // Refused by Twitch, and past its lifetime while Twitch is unreachable.
+        for refused in [true, false] {
+            let rig = Rig::start(Some("synthetic-client"), None, fast());
+            if refused {
+                rig.http.reply(DEVICE_URL, 200, DEVICE);
+                rig.http
+                    .reply(DEVICE_GRANT, 400, r#"{"message":"invalid device code"}"#);
+            } else {
+                rig.http.reply(DEVICE_URL, 200, short);
+                rig.http.fail(DEVICE_GRANT, "synthetic network down");
+            }
+            rig.http.reply(VALIDATE_URL, 200, USER);
+            rig.http.reply(STREAMS_URL, 200, OFFLINE);
+            rig.http.reply(SUBSCRIPTIONS_URL, 202, "{}");
+            // Tokens the store still holds while a new code is pending.
+            rig.store.save(&tokens(1)).unwrap();
+            rig.twitch.sign_in();
+            rig.until("pending", |s| matches!(s.auth, Auth::Pending { .. }));
+            rig.until_auth(&signed_in());
+            assert_eq!(rig.store.tokens(), Some(tokens(1)));
+            assert!(rig.http.count(DEVICE_GRANT) >= 1);
+        }
+    }
+
+    #[test]
+    fn a_new_session_clears_the_last_ones_refusals_before_it_subscribes() {
+        let rig = Rig::signed_in(fast());
+        rig.http.set(
+            SUBSCRIPTIONS_URL,
+            403,
+            r#"{"message":"synthetic missing scope"}"#,
+        );
+        for _ in 1..7 {
+            rig.http.reply(SUBSCRIPTIONS_URL, 202, "{}");
+        }
+        // The next session's first call fails, so it never names its own list.
+        rig.http.fail(SUBSCRIPTIONS_URL, "synthetic network down");
+        rig.http.reply(SUBSCRIPTIONS_URL, 202, "{}");
+        let conn = rig.welcome("synthetic-session");
+        rig.until("a refusal", |s| s.refused.len() == 1);
+        rig.until_requests(SUBSCRIPTIONS_URL, 7);
+        drop(conn);
+        let _next = rig.welcome("synthetic-session-2");
+        let state = rig.until_auth(&Auth::Unavailable {
+            message: "synthetic network down".into(),
+        });
+        assert_eq!(state.refused, []);
+    }
+
+    #[test]
+    fn a_sign_out_the_store_cannot_save_is_unavailable() {
         let rig = Rig::signed_in(fast());
         let _conn = rig.welcome("synthetic-session");
         rig.until_requests(SUBSCRIPTIONS_URL, 7);
         rig.store.fail(Some("synthetic store locked"));
         rig.twitch.sign_out();
-        rig.until_auth(&Auth::Error {
+        rig.until_auth(&Auth::Unavailable {
             message: "synthetic store locked".into(),
         });
     }
@@ -1881,14 +1980,16 @@ mod tests {
 
     #[test]
     fn stop_interrupts_each_wait() {
-        // Signed out, pending, and an error's backoff all wake on stop.
+        // Signed out, pending, and an unavailable backoff all wake on stop.
         let signed_out = Rig::start(Some("synthetic-client"), None, Timing::default());
         let waiting = Rig::start(Some("synthetic-client"), None, Timing::default());
         waiting.http.reply(DEVICE_URL, 200, DEVICE);
         waiting.twitch.sign_in();
         waiting.until_auth(&pending());
         let failing = Rig::start(Some("synthetic-client"), Some(tokens(1)), Timing::default());
-        failing.until("error", |s| matches!(s.auth, Auth::Error { .. }));
+        failing.until("unavailable", |s| {
+            matches!(s.auth, Auth::Unavailable { .. })
+        });
         let not_configured = Rig::start(None, None, Timing::default());
         for rig in [signed_out, waiting, failing, not_configured] {
             let began = Instant::now();
