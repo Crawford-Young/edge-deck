@@ -102,6 +102,45 @@ describe('AgentsPanel tabs', () => {
     expect(tab('Cloud')).toBeChecked()
   })
 
+  it("sits in the canvas's top band, which every fit keeps clear, not in the title row", () => {
+    render(<AgentsPanel islands={[]} liveAgents={0} cloud={cloud()} />)
+    const group = screen.getByRole('radiogroup', { name: 'Agents shown' })
+    const titleRow = screen.getByRole('heading', { name: 'Agents' }).parentElement
+    expect(titleRow).not.toContainElement(group)
+    expect(group.closest('[data-pane]')).toBeNull()
+    expect(group.parentElement).toHaveClass('absolute', 'top-0', 'left-0')
+  })
+
+  it('paints and hit-tests only the shown web: the hidden one is inert, hidden and beneath', () => {
+    const { container } = render(
+      <AgentsPanel islands={[island('a', ['working'])]} liveAgents={1} cloud={cloud()} />,
+    )
+    const pane = (name: string) => {
+      const el = container.querySelector<HTMLElement>(`[data-pane="${name}"]`)
+      if (!el) throw new Error(`no ${name} pane`)
+      return el
+    }
+    const expectHidden = (el: HTMLElement) => {
+      // React Flow sets visibility:visible on every measured node, so visibility:hidden on a
+      // wrapper never hides them; opacity does, and inert drops taps, focus and the a11y tree.
+      expect(el).toHaveClass('opacity-0')
+      expect(el).toHaveAttribute('inert')
+      expect(el).toHaveAttribute('aria-hidden', 'true')
+    }
+    const expectShown = (el: HTMLElement) => {
+      expect(el).not.toHaveClass('opacity-0')
+      expect(el).not.toHaveAttribute('inert')
+      expect(el).not.toHaveAttribute('aria-hidden')
+    }
+    expectShown(pane('cloud'))
+    expectHidden(pane('local'))
+    expect(Number(pane('cloud').style.zIndex)).toBeGreaterThan(Number(pane('local').style.zIndex))
+    fireEvent.click(tab('Local'))
+    expectShown(pane('local'))
+    expectHidden(pane('cloud'))
+    expect(Number(pane('local').style.zIndex)).toBeGreaterThan(Number(pane('cloud').style.zIndex))
+  })
+
   it("shows the cloud web on Cloud and today's local web on Local", () => {
     render(<AgentsPanel islands={[island('a', ['working'])]} liveAgents={1} cloud={cloud()} />)
     expect(screen.getByRole('button', { name: /^Director/ })).toBeVisible()

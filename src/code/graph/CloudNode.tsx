@@ -41,13 +41,16 @@ export function CloudNode({ data }: NodeProps<CloudFlowNode>) {
   const ring = {
     name: node.title,
     state: RING_STATE[node.status],
+    // The whole tab is cloud, so "cloud" and the model are spoken only: drawn, a title and one
+    // badge stay legible at a whole-web fit.
     stateLabel: (
-      <Badge asChild variant={variant} className="text-[18px]">
-        <span>{words}</span>
-      </Badge>
+      <>
+        <Badge asChild variant={variant} className="text-[18px]">
+          <span>{words}</span>
+        </Badge>
+        <span className="sr-only">, cloud{node.model === null ? '' : `, ${node.model}`}</span>
+      </>
     ),
-    charge: 'cloud',
-    cost: node.model ?? undefined,
   }
   return (
     <div className="relative flex items-start justify-center" style={{ width: size, height: size }}>

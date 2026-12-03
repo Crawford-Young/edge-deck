@@ -33,6 +33,17 @@ const ring = (): HTMLElement => {
   return el
 }
 
+/** Text a sighted user sees: everything outside `.sr-only` and `aria-hidden` subtrees. */
+const visibleText = (root: HTMLElement): string => {
+  const walk = (n: Node): string => {
+    if (n.nodeType === Node.TEXT_NODE) return n.textContent ?? ''
+    if (n instanceof HTMLElement && n.classList.contains('sr-only')) return ''
+    if (n instanceof Element && n.getAttribute('aria-hidden') === 'true') return ''
+    return [...n.childNodes].map(walk).join(' ')
+  }
+  return walk(root)
+}
+
 const STATUSES: readonly CloudStatus[] = [
   'working',
   'blocked',
@@ -54,6 +65,14 @@ beforeEach(() => {
 })
 
 describe('CloudNode, normal look', () => {
+  it('shows only its title and one status badge; "cloud" and the model are spoken, not drawn', () => {
+    renderNode(node({ model: 'model-x', status: 'blocked' }))
+    const words = visibleText(ring()).split(/\s+/).filter(Boolean).join(' ')
+    expect(words).toBe('Repo director blocked')
+    expect(ring()).toHaveAccessibleName(/\bcloud\b/)
+    expect(ring()).toHaveAccessibleName(/model-x/)
+  })
+
   it('is a button named by its title, marked cloud, with its status', () => {
     renderNode(node({ status: 'review-ready' }))
     const named = screen.getByRole('button', { name: /Repo director/ })

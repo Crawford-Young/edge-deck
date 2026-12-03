@@ -104,7 +104,9 @@ describe('App', () => {
     expect(screen.getByRole('heading', { level: 1, name: 'Code' })).toBeInTheDocument()
     expect(screen.getByText('No live session')).toBeInTheDocument()
     expect(screen.getByText('Nothing needs you')).toBeInTheDocument()
-    expect(screen.getByText('No agents running')).toBeInTheDocument()
+    expect(within(agents).getByText('Reading the cloud roster…')).toBeInTheDocument()
+    fireEvent.click(within(agents).getByRole('radio', { name: 'Local' }))
+    expect(within(agents).getByText('No agents running')).toBeInTheDocument()
     expect(screen.getByText('Loading GitHub…')).toBeInTheDocument()
   })
 

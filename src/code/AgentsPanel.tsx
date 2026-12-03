@@ -18,7 +18,7 @@ interface AgentsPanelProps {
   cloud: CloudData
 }
 
-/** The one line the Cloud tab shows over its web, or null when the roster is fine. */
+/** The one line the Cloud tab shows beside the switch, or null when the roster is fine. */
 function cloudNote(cloud: CloudData, now: number): string | null {
   switch (cloud.status) {
     case 'off':
@@ -37,12 +37,20 @@ function cloudNote(cloud: CloudData, now: number): string | null {
 }
 
 /**
- * One tab's body. Both stay mounted, the hidden one invisible but laid out, so each web keeps its
- * own measured size, fitted view and auto-fit state across switches.
+ * One tab's web. Both stay mounted and laid out, so each keeps its measured size, fitted view and
+ * auto-fit state across switches. The hidden one is transparent rather than visibility:hidden
+ * (React Flow sets visibility:visible on every measured node, which would show through), inert
+ * (no taps, focus or accessibility tree) and stacked beneath the shown one.
  */
-function Pane({ shown, children }: { shown: boolean; children: ReactNode }) {
+function Pane({ name, shown, children }: { name: Tab; shown: boolean; children: ReactNode }) {
   return (
-    <div className="absolute inset-0" style={{ visibility: shown ? 'visible' : 'hidden' }}>
+    <div
+      data-pane={name}
+      className={shown ? 'absolute inset-0' : 'absolute inset-0 opacity-0'}
+      style={{ zIndex: shown ? 1 : 0 }}
+      inert={!shown}
+      aria-hidden={shown ? undefined : true}
+    >
       {children}
     </div>
   )
@@ -62,50 +70,41 @@ export function AgentsPanel({ islands, liveAgents, cloud }: AgentsPanelProps) {
   const localCount = isDense(total)
     ? `${total} total · ${working} working · ${finished} finished · ${depth} deep`
     : String(liveAgents)
-  const note = cloudNote(cloud, now)
+  const note = tab === 'cloud' ? cloudNote(cloud, now) : total === 0 ? 'No agents running' : null
   const cloudNodes = cloud.islands.some((i) => i.nodes.length > 0)
 
   return (
     <Panel
       title="Agents"
-      count={
-        <div className="flex items-center gap-6">
-          <ToggleGroup
-            type="single"
-            size="touch"
-            aria-label="Agents shown"
-            className="normal-case tracking-normal"
-            value={tab}
-            onValueChange={(value) => {
-              // Radix emits '' when the pressed tab is tapped again: one tab stays shown.
-              if (!isTab(value)) return
-              setSettled(true)
-              setTab(value)
-            }}
-          >
-            <ToggleGroupItem value="cloud">Cloud</ToggleGroupItem>
-            <ToggleGroupItem value="local">Local</ToggleGroupItem>
-          </ToggleGroup>
-          <span>{tab === 'cloud' ? cloud.liveCloud : localCount}</span>
-        </div>
-      }
+      count={<span>{tab === 'cloud' ? cloud.liveCloud : localCount}</span>}
       scroll={false}
     >
-      <Pane shown={tab === 'cloud'}>
+      <Pane name="cloud" shown={tab === 'cloud'}>
         {cloudNodes && <CloudWeb islands={cloud.islands} />}
-        {note !== null && (
-          <p className="pointer-events-none absolute top-0 left-0 text-xl text-muted-foreground">
-            {note}
-          </p>
-        )}
       </Pane>
-      <Pane shown={tab === 'local'}>
-        {total === 0 ? (
-          <p className="text-xl text-muted-foreground">No agents running</p>
-        ) : (
-          <AgentWeb islands={islands} />
-        )}
+      <Pane name="local" shown={tab === 'local'}>
+        {total > 0 && <AgentWeb islands={islands} />}
       </Pane>
+      {/* Every whole-web fit keeps the canvas's top band clear for Re-fit, so the switch and its
+          one status line sit there and cost the webs no height. */}
+      <div className="absolute top-0 left-0 z-10 flex items-center gap-6">
+        <ToggleGroup
+          type="single"
+          size="touch"
+          aria-label="Agents shown"
+          value={tab}
+          onValueChange={(value) => {
+            // Radix emits '' when the pressed tab is tapped again: one tab stays shown.
+            if (!isTab(value)) return
+            setSettled(true)
+            setTab(value)
+          }}
+        >
+          <ToggleGroupItem value="cloud">Cloud</ToggleGroupItem>
+          <ToggleGroupItem value="local">Local</ToggleGroupItem>
+        </ToggleGroup>
+        {note !== null && <p className="text-xl text-muted-foreground">{note}</p>}
+      </div>
     </Panel>
   )
 }
