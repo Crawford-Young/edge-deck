@@ -1,0 +1,1498 @@
+//! The worker thread: sign-in, the EventSub session, the viewer poll, and the
+//! shared state it publishes.
+
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+use super::auth::{self, Device, Poll, Refreshed, User};
+use super::eventsub::{self, EVENTSUB_URL, Message as EventSub};
+use super::feed;
+use super::helix;
+use super::http::{Http, Request, Response};
+use super::socket::{Connect, Frame};
+use super::store::{TokenStore, Tokens};
+use super::{Auth, TwitchState};
+
+/// Clocks for the worker.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Timing {
+    /// One second as Twitch counts it: the device poll interval, its
+    /// `slow_down` step, the code lifetime and the keepalive timeout are in
+    /// these. Tests shrink it.
+    pub second: Duration,
+    /// Grace past the keepalive timeout before the session counts as dead.
+    pub keepalive_slack: Duration,
+    /// How long a new socket may take to send `session_welcome`.
+    pub welcome_timeout: Duration,
+    /// How often the viewer count is read while signed in.
+    pub viewers_every: Duration,
+    /// How often the access token is re-validated while signed in (Twitch
+    /// asks apps to do this hourly).
+    pub validate_every: Duration,
+    /// First retry delay after an error; doubles per consecutive error.
+    pub backoff_base: Duration,
+    /// Retry delay cap.
+    pub backoff_max: Duration,
+}
+
+impl Default for Timing {
+    fn default() -> Self {
+        Self {
+            second: Duration::from_secs(1),
+            keepalive_slack: Duration::from_secs(2),
+            welcome_timeout: Duration::from_secs(10),
+            viewers_every: Duration::from_secs(30),
+            validate_every: Duration::from_secs(60 * 60),
+            backoff_base: Duration::from_secs(1),
+            backoff_max: Duration::from_secs(60),
+        }
+    }
+}
+
+/// Delay before the next attempt after `failures` consecutive errors.
+pub fn backoff(timing: &Timing, failures: u32) -> Duration {
+    timing
+        .backoff_base
+        .saturating_mul(2u32.saturating_pow(failures))
+        .min(timing.backoff_max)
+}
+
+/// Everything the worker talks to.
+pub struct Deps {
+    /// `None` until the app is registered: the state stays `not-configured`.
+    pub client_id: Option<String>,
+    pub http: Http,
+    pub connect: Connect,
+    pub store: Box<dyn TokenStore>,
+    /// Wall-clock milliseconds, for timestamps the webview shows.
+    pub now_ms: Box<dyn Fn() -> i64 + Send>,
+    pub timing: Timing,
+}
+
+/// Lock, recovering the data if a holder panicked: the values stay valid.
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Command {
+    SignIn,
+    SignOut,
+}
+
+#[derive(Default)]
+struct Control {
+    stopped: bool,
+    command: Option<Command>,
+}
+
+struct Shared {
+    state: Mutex<TwitchState>,
+    control: Mutex<Control>,
+    wake: Condvar,
+}
+
+impl Shared {
+    fn command(&self, command: Command) {
+        lock(&self.control).command = Some(command);
+        self.wake.notify_all();
+    }
+}
+
+/// Owns the worker thread. Dropping it (or `stop`) ends the thread.
+pub struct Twitch {
+    shared: Arc<Shared>,
+    worker: Mutex<Option<JoinHandle<()>>>,
+}
+
+impl Twitch {
+    /// Start the worker. `sink` gets each new state, only when it differs from
+    /// the last one.
+    pub fn spawn<S>(deps: Deps, sink: S) -> Self
+    where
+        S: Fn(TwitchState) + Send + 'static,
+    {
+        let initial = match deps.client_id {
+            None => Auth::NotConfigured,
+            Some(_) => Auth::SignedOut,
+        };
+        let shared = Arc::new(Shared {
+            state: Mutex::new(TwitchState::empty(initial)),
+            control: Mutex::new(Control::default()),
+            wake: Condvar::new(),
+        });
+        let worker_shared = Arc::clone(&shared);
+        let worker = thread::Builder::new()
+            .name("twitch".into())
+            .spawn(move || work(&worker_shared, deps, &sink))
+            .expect("spawn the Twitch thread");
+        Self {
+            shared,
+            worker: Mutex::new(Some(worker)),
+        }
+    }
+
+    pub fn current(&self) -> TwitchState {
+        lock(&self.shared.state).clone()
+    }
+
+    /// Start the device code flow (or a fresh code, when one is pending).
+    pub fn sign_in(&self) {
+        self.shared.command(Command::SignIn);
+    }
+
+    /// Forget the tokens and the feeds.
+    pub fn sign_out(&self) {
+        self.shared.command(Command::SignOut);
+    }
+
+    /// Ask the worker to stop and wait for it. Safe to call more than once.
+    /// An HTTP call in flight finishes (or times out) first.
+    pub fn stop(&self) {
+        lock(&self.shared.control).stopped = true;
+        self.shared.wake.notify_all();
+        if let Some(worker) = lock(&self.worker).take() {
+            let _ = worker.join();
+        }
+    }
+}
+
+impl Drop for Twitch {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+/// What woke a wait.
+enum Wake {
+    Stop,
+    Command(Command),
+    Timeout,
+}
+
+impl Shared {
+    /// Wait for a stop or a command, at most `delay` (`None`: no limit).
+    fn wait(&self, delay: Option<Duration>) -> Wake {
+        let deadline = delay.map(|d| Instant::now() + d);
+        let mut control = lock(&self.control);
+        loop {
+            if control.stopped {
+                return Wake::Stop;
+            }
+            if let Some(command) = control.command.take() {
+                return Wake::Command(command);
+            }
+            control = match deadline {
+                None => self
+                    .wake
+                    .wait(control)
+                    .unwrap_or_else(PoisonError::into_inner),
+                Some(deadline) => {
+                    let left = deadline.saturating_duration_since(Instant::now());
+                    if left.is_zero() {
+                        return Wake::Timeout;
+                    }
+                    self.wake
+                        .wait_timeout(control, left)
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .0
+                }
+            };
+        }
+    }
+
+    /// A stop or command already waiting, without blocking.
+    fn poll(&self) -> Wake {
+        self.wait(Some(Duration::ZERO))
+    }
+
+    /// Apply `change` and hand the result to `sink`, only if it changed.
+    fn update(&self, change: impl FnOnce(&mut TwitchState), sink: &dyn Fn(TwitchState)) {
+        let next = {
+            let mut state = lock(&self.state);
+            let before = state.clone();
+            change(&mut state);
+            (*state != before).then(|| state.clone())
+        };
+        if let Some(next) = next {
+            sink(next);
+        }
+    }
+}
+
+/// Where the worker is.
+enum Phase {
+    SignedOut,
+    /// Ask Twitch for a device code.
+    StartDevice,
+    Pending(Device),
+    SignedIn(Tokens),
+    Error(String),
+}
+
+/// Why a call that needs the tokens gave up.
+enum Fail {
+    /// Twitch no longer accepts them; they are forgotten.
+    SignedOut,
+    Error(String),
+}
+
+impl From<Fail> for Phase {
+    fn from(fail: Fail) -> Self {
+        match fail {
+            Fail::SignedOut => Phase::SignedOut,
+            Fail::Error(message) => Phase::Error(message),
+        }
+    }
+}
+
+struct Worker<'a> {
+    shared: &'a Shared,
+    sink: &'a dyn Fn(TwitchState),
+    client_id: String,
+    http: Http,
+    connect: Connect,
+    store: Box<dyn TokenStore>,
+    now_ms: Box<dyn Fn() -> i64 + Send>,
+    timing: Timing,
+    /// Consecutive errors, for the backoff; reset by a welcomed session.
+    failures: u32,
+}
+
+fn work(shared: &Shared, deps: Deps, sink: &dyn Fn(TwitchState)) {
+    let Deps {
+        client_id,
+        http,
+        connect,
+        store,
+        now_ms,
+        timing,
+    } = deps;
+    let Some(client_id) = client_id else {
+        // Not configured: nothing to do but wait for the stop.
+        while !matches!(shared.wait(None), Wake::Stop) {}
+        return;
+    };
+    let mut worker = Worker {
+        shared,
+        sink,
+        client_id,
+        http,
+        connect,
+        store,
+        now_ms,
+        timing,
+        failures: 0,
+    };
+    let mut phase = worker.saved();
+    while let Some(next) = worker.step(phase) {
+        phase = next;
+    }
+}
+
+impl Worker<'_> {
+    /// `n` Twitch seconds.
+    fn secs(&self, n: u64) -> Duration {
+        self.timing
+            .second
+            .saturating_mul(u32::try_from(n).unwrap_or(u32::MAX))
+    }
+
+    fn set_auth(&self, auth: Auth) {
+        self.shared.update(|state| state.auth = auth, self.sink);
+    }
+
+    /// `auth` with the feeds and viewer count cleared.
+    fn reset(&self, auth: Auth) {
+        self.shared
+            .update(|state| *state = TwitchState::empty(auth), self.sink);
+    }
+
+    fn call(&self, request: &Request) -> Result<Response, String> {
+        (self.http)(request)
+    }
+
+    /// Where the saved tokens put us.
+    fn saved(&self) -> Phase {
+        match self.store.load() {
+            Ok(Some(tokens)) => Phase::SignedIn(tokens),
+            Ok(None) => Phase::SignedOut,
+            Err(message) => Phase::Error(message),
+        }
+    }
+
+    fn sign_out(&self) -> Phase {
+        match self.store.clear() {
+            Ok(()) => Phase::SignedOut,
+            Err(message) => Phase::Error(message),
+        }
+    }
+
+    /// Run `phase`; the next one, or `None` once stopped.
+    fn step(&mut self, phase: Phase) -> Option<Phase> {
+        match phase {
+            Phase::SignedOut => {
+                self.reset(Auth::SignedOut);
+                loop {
+                    match self.shared.wait(None) {
+                        Wake::Stop => return None,
+                        Wake::Command(Command::SignIn) => return Some(Phase::StartDevice),
+                        Wake::Command(Command::SignOut) | Wake::Timeout => {}
+                    }
+                }
+            }
+            Phase::StartDevice => Some(
+                match self
+                    .call(&auth::device_request(&self.client_id))
+                    .and_then(|r| auth::parse_device(&r))
+                {
+                    Ok(device) => Phase::Pending(device),
+                    Err(message) => Phase::Error(message),
+                },
+            ),
+            Phase::Pending(device) => self.pending(&device),
+            Phase::SignedIn(tokens) => self.signed_in(tokens),
+            Phase::Error(message) => {
+                self.set_auth(Auth::Error { message });
+                let delay = backoff(&self.timing, self.failures);
+                self.failures = self.failures.saturating_add(1);
+                match self.shared.wait(Some(delay)) {
+                    Wake::Stop => None,
+                    Wake::Command(Command::SignIn) => Some(Phase::StartDevice),
+                    Wake::Command(Command::SignOut) => Some(self.sign_out()),
+                    Wake::Timeout => Some(self.saved()),
+                }
+            }
+        }
+    }
+
+    /// Show the code and poll for the tokens until the user approves, the code
+    /// expires, or a command arrives.
+    fn pending(&mut self, device: &Device) -> Option<Phase> {
+        let lifetime_ms = i64::try_from(device.expires_in)
+            .unwrap_or(i64::MAX)
+            .saturating_mul(1000);
+        self.reset(Auth::Pending {
+            user_code: device.user_code.clone(),
+            verification_uri: device.verification_uri.clone(),
+            expires_at_ms: (self.now_ms)().saturating_add(lifetime_ms),
+        });
+        let started = Instant::now();
+        let lifetime = self.secs(device.expires_in);
+        let mut interval = self.secs(device.interval);
+        loop {
+            match self.shared.wait(Some(interval)) {
+                Wake::Stop => return None,
+                Wake::Command(Command::SignIn) => return Some(Phase::StartDevice),
+                Wake::Command(Command::SignOut) => return Some(Phase::SignedOut),
+                Wake::Timeout => {}
+            }
+            if started.elapsed() >= lifetime {
+                return Some(Phase::SignedOut);
+            }
+            let poll = auth::poll_request(&self.client_id, &device.device_code);
+            match self.call(&poll).and_then(|r| auth::parse_poll(&r)) {
+                Ok(Poll::Granted(tokens)) => {
+                    return Some(match self.store.save(&tokens) {
+                        Ok(()) => Phase::SignedIn(tokens),
+                        Err(message) => Phase::Error(message),
+                    });
+                }
+                // A failed poll is retried at the next interval until the code expires.
+                Ok(Poll::Pending) | Err(_) => {}
+                Ok(Poll::SlowDown) => interval += self.secs(5),
+                Ok(Poll::Expired) => return Some(Phase::SignedOut),
+            }
+        }
+    }
+
+    /// Twitch no longer accepts the tokens: forget them.
+    fn revoked(&self) -> Fail {
+        match self.store.clear() {
+            Ok(()) => Fail::SignedOut,
+            Err(message) => Fail::Error(message),
+        }
+    }
+
+    /// Swap `tokens` for fresh ones and save them (the refresh token rotates).
+    fn refresh(&self, tokens: &mut Tokens) -> Result<(), Fail> {
+        let request = auth::refresh_request(&self.client_id, &tokens.refresh);
+        match self.call(&request).and_then(|r| auth::parse_refresh(&r)) {
+            Ok(Refreshed::Tokens(fresh)) => {
+                self.store.save(&fresh).map_err(Fail::Error)?;
+                *tokens = fresh;
+                Ok(())
+            }
+            Ok(Refreshed::Revoked) => Err(self.revoked()),
+            Err(message) => Err(Fail::Error(message)),
+        }
+    }
+
+    /// Send `build(access)`; on a 401, refresh once and send it again. Any
+    /// other status is the caller's to read.
+    fn authed(
+        &self,
+        tokens: &mut Tokens,
+        build: impl Fn(&str) -> Request,
+    ) -> Result<Response, Fail> {
+        let response = self.call(&build(&tokens.access)).map_err(Fail::Error)?;
+        if response.status != 401 {
+            return Ok(response);
+        }
+        self.refresh(tokens)?;
+        let response = self.call(&build(&tokens.access)).map_err(Fail::Error)?;
+        if response.status == 401 {
+            return Err(self.revoked());
+        }
+        Ok(response)
+    }
+
+    fn validate(&self, tokens: &mut Tokens) -> Result<User, Fail> {
+        let response = self.authed(tokens, auth::validate_request)?;
+        match auth::parse_validate(&response) {
+            Ok(Some(user)) => Ok(user),
+            Ok(None) => Err(self.revoked()),
+            Err(message) => Err(Fail::Error(message)),
+        }
+    }
+
+    /// Read the viewer count; an unreadable answer keeps the last one.
+    fn viewers(&self, tokens: &mut Tokens, user_id: &str) -> Result<(), Fail> {
+        let response = self.authed(tokens, |access| {
+            helix::streams_request(&self.client_id, access, user_id)
+        })?;
+        if let Ok(viewers) = helix::parse_viewers(&response) {
+            self.shared
+                .update(|state| state.viewers = viewers, self.sink);
+        }
+        Ok(())
+    }
+
+    /// Create every subscription on `session_id`. A type Twitch refuses for a
+    /// reason other than the token (a missing scope, a duplicate) is skipped.
+    fn subscribe(&self, tokens: &mut Tokens, session_id: &str, user_id: &str) -> Result<(), Fail> {
+        for sub in eventsub::subscriptions(user_id) {
+            self.authed(tokens, |access| {
+                helix::subscribe_request(&self.client_id, access, session_id, &sub)
+            })?;
+        }
+        Ok(())
+    }
+
+    /// Validate, then hold an EventSub session (re-dialling as Twitch asks)
+    /// and poll the viewer count, until sign-out, stop, or a failure.
+    fn signed_in(&mut self, mut tokens: Tokens) -> Option<Phase> {
+        let user = match self.validate(&mut tokens) {
+            Ok(user) => user,
+            Err(fail) => return Some(fail.into()),
+        };
+        self.set_auth(Auth::SignedIn {
+            login: user.login.clone(),
+        });
+        let mut next_viewers = Instant::now();
+        let mut next_validate = Instant::now() + self.timing.validate_every;
+        let mut url = EVENTSUB_URL.to_string();
+        // A session moved by `session_reconnect` keeps its subscriptions.
+        let mut fresh = true;
+        'session: loop {
+            let mut socket = match (self.connect)(&url) {
+                Ok(socket) => socket,
+                Err(message) => return Some(Phase::Error(message)),
+            };
+            let mut welcomed = false;
+            let mut window = self.timing.welcome_timeout;
+            let mut deadline = Instant::now() + window;
+            loop {
+                match self.shared.poll() {
+                    Wake::Stop => return None,
+                    Wake::Command(Command::SignOut) => return Some(self.sign_out()),
+                    Wake::Command(Command::SignIn) | Wake::Timeout => {}
+                }
+                let now = Instant::now();
+                if now >= next_viewers {
+                    next_viewers = now + self.timing.viewers_every;
+                    if let Err(Fail::SignedOut) = self.viewers(&mut tokens, &user.user_id) {
+                        return Some(Phase::SignedOut);
+                    }
+                }
+                if now >= next_validate {
+                    next_validate = now + self.timing.validate_every;
+                    if let Err(Fail::SignedOut) = self.validate(&mut tokens) {
+                        return Some(Phase::SignedOut);
+                    }
+                }
+                if Instant::now() >= deadline {
+                    if welcomed {
+                        // Keepalive lapsed: the session is dead.
+                        break;
+                    }
+                    return Some(Phase::Error("EventSub sent no welcome".into()));
+                }
+                let text = match socket.read() {
+                    Frame::Idle => continue,
+                    Frame::Closed if welcomed => break,
+                    Frame::Closed => {
+                        return Some(Phase::Error("EventSub closed before its welcome".into()));
+                    }
+                    Frame::Text(text) => text,
+                };
+                if welcomed {
+                    deadline = Instant::now() + window;
+                }
+                match eventsub::parse(&text, (self.now_ms)()) {
+                    EventSub::Welcome {
+                        session_id,
+                        keepalive_secs,
+                    } => {
+                        welcomed = true;
+                        self.failures = 0;
+                        window = self.secs(keepalive_secs) + self.timing.keepalive_slack;
+                        deadline = Instant::now() + window;
+                        if fresh
+                            && let Err(fail) =
+                                self.subscribe(&mut tokens, &session_id, &user.user_id)
+                        {
+                            return Some(fail.into());
+                        }
+                    }
+                    EventSub::Notification(item) => {
+                        self.shared.update(
+                            |state| {
+                                feed::add(state, item);
+                            },
+                            self.sink,
+                        );
+                    }
+                    EventSub::Reconnect { url: moved } => {
+                        url = moved;
+                        fresh = false;
+                        continue 'session;
+                    }
+                    EventSub::Revocation { status } if status == "authorization_revoked" => {
+                        if let Err(fail) = self.refresh(&mut tokens) {
+                            return Some(fail.into());
+                        }
+                        break;
+                    }
+                    EventSub::Revocation { .. } | EventSub::Keepalive | EventSub::Ignored => {}
+                }
+            }
+            url = EVENTSUB_URL.to_string();
+            fresh = true;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::auth::{DEVICE_GRANT, DEVICE_URL, VALIDATE_URL};
+    use super::super::fake::{Conn, FakeEventSub, FakeHttp, MemoryStore};
+    use super::super::helix::{STREAMS_URL, SUBSCRIPTIONS_URL};
+    use super::super::http::Body;
+    use super::super::{ChatMessage, EventKind, StreamEvent};
+    use super::*;
+    use serde_json::{Value, json};
+    use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+    use std::time::Instant;
+
+    const REFRESH: &str = "refresh_token";
+    const NOW_MS: i64 = 1_000_000;
+    const WAIT: Duration = Duration::from_secs(5);
+    const QUIET: Duration = Duration::from_millis(150);
+    const POLL: Duration = Duration::from_millis(5);
+
+    fn fast() -> Timing {
+        Timing {
+            second: Duration::from_millis(10),
+            keepalive_slack: Duration::from_millis(20),
+            welcome_timeout: Duration::from_millis(500),
+            viewers_every: Duration::from_secs(3600),
+            validate_every: Duration::from_secs(3600),
+            backoff_base: Duration::from_millis(10),
+            backoff_max: Duration::from_millis(40),
+        }
+    }
+
+    fn tokens(n: u32) -> Tokens {
+        Tokens {
+            access: format!("synthetic-access-{n}"),
+            refresh: format!("synthetic-refresh-{n}"),
+        }
+    }
+
+    fn token_body(n: u32) -> String {
+        json!({"access_token":format!("synthetic-access-{n}"),
+            "refresh_token":format!("synthetic-refresh-{n}"),
+            "expires_in":14000,"scope":["bits:read"],"token_type":"bearer"})
+        .to_string()
+    }
+
+    const USER: &str = r#"{"client_id":"synthetic-client","login":"synthetic_streamer",
+        "scopes":[],"user_id":"1001","expires_in":5000}"#;
+    const DEVICE: &str = r#"{"device_code":"synthetic-device","expires_in":1800,"interval":1,
+        "user_code":"ABCDEFGH","verification_uri":"https://example.test/activate"}"#;
+    const OFFLINE: &str = r#"{"data":[]}"#;
+
+    fn signed_in() -> Auth {
+        Auth::SignedIn {
+            login: "synthetic_streamer".into(),
+        }
+    }
+
+    fn pending() -> Auth {
+        Auth::Pending {
+            user_code: "ABCDEFGH".into(),
+            verification_uri: "https://example.test/activate".into(),
+            expires_at_ms: NOW_MS + 1_800_000,
+        }
+    }
+
+    fn welcome(session: &str) -> String {
+        json!({"metadata":{"message_id":"w","message_type":"session_welcome"},
+            "payload":{"session":{"id":session,"status":"connected",
+                "keepalive_timeout_seconds":10}}})
+        .to_string()
+    }
+
+    fn keepalive() -> String {
+        json!({"metadata":{"message_type":"session_keepalive"},"payload":{}}).to_string()
+    }
+
+    fn notification(id: &str, kind: &str, event: Value) -> String {
+        json!({"metadata":{"message_id":id,"message_type":"notification",
+                "subscription_type":kind},
+            "payload":{"subscription":{"type":kind},"event":event}})
+        .to_string()
+    }
+
+    struct Rig {
+        twitch: Twitch,
+        rx: Receiver<TwitchState>,
+        http: FakeHttp,
+        es: FakeEventSub,
+        store: MemoryStore,
+    }
+
+    impl Rig {
+        fn start(client_id: Option<&str>, saved: Option<Tokens>, timing: Timing) -> Self {
+            Self::with(client_id, MemoryStore::with(saved), FakeHttp::new(), timing)
+        }
+
+        fn with(
+            client_id: Option<&str>,
+            store: MemoryStore,
+            http: FakeHttp,
+            timing: Timing,
+        ) -> Self {
+            let (es, connect) = FakeEventSub::new(POLL);
+            let (tx, rx) = mpsc::channel();
+            let twitch = Twitch::spawn(
+                Deps {
+                    client_id: client_id.map(String::from),
+                    http: http.transport(),
+                    connect,
+                    store: Box::new(store.clone()),
+                    now_ms: Box::new(|| NOW_MS),
+                    timing,
+                },
+                move |state| {
+                    let _ = tx.send(state);
+                },
+            );
+            Self {
+                twitch,
+                rx,
+                http,
+                es,
+                store,
+            }
+        }
+
+        /// Scripted for a signed-in user, then started with saved tokens.
+        fn signed_in(timing: Timing) -> Self {
+            let http = FakeHttp::new();
+            http.reply(VALIDATE_URL, 200, USER);
+            http.reply(STREAMS_URL, 200, OFFLINE);
+            http.reply(SUBSCRIPTIONS_URL, 202, "{}");
+            Self::with(
+                Some("synthetic-client"),
+                MemoryStore::with(Some(tokens(1))),
+                http,
+                timing,
+            )
+        }
+
+        /// Drain states until one matches, failing after five seconds.
+        fn until(&self, what: &str, pred: impl Fn(&TwitchState) -> bool) -> TwitchState {
+            let deadline = Instant::now() + WAIT;
+            loop {
+                let left = deadline.saturating_duration_since(Instant::now());
+                match self.rx.recv_timeout(left) {
+                    Ok(state) if pred(&state) => return state,
+                    Ok(_) => {}
+                    Err(_) => panic!("never saw {what}; now {:?}", self.twitch.current()),
+                }
+            }
+        }
+
+        fn until_auth(&self, auth: &Auth) -> TwitchState {
+            self.until(&format!("{auth:?}"), |s| s.auth == *auth)
+        }
+
+        fn assert_quiet(&self) {
+            match self.rx.recv_timeout(QUIET) {
+                Err(RecvTimeoutError::Timeout) => {}
+                other => panic!("expected no state change, got {other:?}"),
+            }
+        }
+
+        /// Wait until `route` has seen `n` requests.
+        /// Wait until the saved tokens are gone. A worker started with saved
+        /// tokens shows signed-out until they validate, so a sign-out from
+        /// there publishes nothing new; the emptied store is the signal.
+        fn until_forgotten(&self) {
+            let deadline = Instant::now() + WAIT;
+            while self.store.tokens().is_some() {
+                assert!(Instant::now() < deadline, "tokens never forgotten");
+                thread::sleep(POLL);
+            }
+        }
+
+        fn until_requests(&self, route: &str, n: usize) {
+            let deadline = Instant::now() + WAIT;
+            while self.http.count(route) < n {
+                assert!(
+                    Instant::now() < deadline,
+                    "{route}: {} of {n} requests",
+                    self.http.count(route)
+                );
+                thread::sleep(POLL);
+            }
+        }
+
+        /// Accept the session socket and welcome it as `session`.
+        fn welcome(&self, session: &str) -> Conn {
+            let conn = self.es.accept();
+            conn.send(welcome(session));
+            conn
+        }
+    }
+
+    #[test]
+    fn backoff_doubles_up_to_the_cap() {
+        let timing = Timing::default();
+        let delays: Vec<u64> = (0..8).map(|n| backoff(&timing, n).as_secs()).collect();
+        assert_eq!(delays, [1, 2, 4, 8, 16, 32, 60, 60]);
+        assert_eq!(backoff(&timing, u32::MAX), Duration::from_secs(60));
+    }
+
+    #[test]
+    fn default_timing_polls_viewers_every_thirty_seconds() {
+        let timing = Timing::default();
+        assert_eq!(timing.viewers_every, Duration::from_secs(30));
+        assert_eq!(timing.second, Duration::from_secs(1));
+        assert_eq!(timing.validate_every, Duration::from_secs(3600));
+    }
+
+    #[test]
+    fn without_a_client_id_nothing_touches_the_network_or_the_store() {
+        let rig = Rig::start(None, Some(tokens(1)), fast());
+        assert_eq!(
+            rig.twitch.current(),
+            TwitchState::empty(Auth::NotConfigured)
+        );
+        rig.twitch.sign_in();
+        rig.twitch.sign_out();
+        rig.assert_quiet();
+        assert_eq!(rig.twitch.current().auth, Auth::NotConfigured);
+        assert_eq!(rig.http.total(), 0);
+        assert_eq!(rig.es.attempts(), 0);
+        assert_eq!(rig.store.calls(), 0);
+        assert_eq!(rig.store.tokens(), Some(tokens(1)));
+    }
+
+    #[test]
+    fn device_flow_signs_in_saves_the_tokens_and_subscribes() {
+        let rig = Rig::start(Some("synthetic-client"), None, fast());
+        assert_eq!(rig.twitch.current().auth, Auth::SignedOut);
+        rig.http.reply(DEVICE_URL, 200, DEVICE);
+        rig.http
+            .reply(DEVICE_GRANT, 400, r#"{"message":"authorization_pending"}"#);
+        rig.http
+            .reply(DEVICE_GRANT, 400, r#"{"message":"slow_down"}"#);
+        rig.http
+            .reply(DEVICE_GRANT, 400, r#"{"message":"authorization_pending"}"#);
+        rig.http.reply(DEVICE_GRANT, 200, &token_body(1));
+        rig.http.reply(VALIDATE_URL, 200, USER);
+        rig.http.reply(STREAMS_URL, 200, OFFLINE);
+        rig.http.reply(SUBSCRIPTIONS_URL, 202, "{}");
+        rig.assert_quiet();
+        assert_eq!(rig.http.total(), 0);
+
+        rig.twitch.sign_in();
+        assert_eq!(rig.until_auth(&pending()).auth, pending());
+        let state = rig.until_auth(&signed_in());
+        assert_eq!(state, TwitchState::empty(signed_in()));
+        assert_eq!(rig.store.tokens(), Some(tokens(1)));
+        assert_eq!(rig.http.count(DEVICE_GRANT), 4);
+        let polls = rig.http.requests(DEVICE_GRANT);
+        assert!(
+            polls
+                .iter()
+                .all(|r| r.form_value("device_code") == Some("synthetic-device"))
+        );
+        let validate = &rig.http.requests(VALIDATE_URL)[0];
+        assert_eq!(
+            validate.header_value("Authorization"),
+            Some("OAuth synthetic-access-1")
+        );
+
+        let conn = rig.welcome("synthetic-session");
+        assert_eq!(conn.url, EVENTSUB_URL);
+        rig.until_requests(SUBSCRIPTIONS_URL, 7);
+        let subs = rig.http.requests(SUBSCRIPTIONS_URL);
+        let kinds: Vec<String> = subs
+            .iter()
+            .map(|r| {
+                let Body::Json(json) = &r.body else {
+                    panic!("not JSON")
+                };
+                let body: Value = serde_json::from_str(json).unwrap();
+                assert_eq!(body["transport"]["session_id"], "synthetic-session");
+                assert_eq!(
+                    r.header_value("Authorization"),
+                    Some("Bearer synthetic-access-1")
+                );
+                assert_eq!(r.header_value("Client-Id"), Some("synthetic-client"));
+                body["type"].as_str().unwrap().to_string()
+            })
+            .collect();
+        assert_eq!(
+            kinds,
+            [
+                "channel.chat.message",
+                "channel.follow",
+                "channel.subscribe",
+                "channel.subscription.gift",
+                "channel.subscription.message",
+                "channel.raid",
+                "channel.cheer"
+            ]
+        );
+    }
+
+    #[test]
+    fn slow_down_stretches_the_poll_interval() {
+        let timing = Timing {
+            second: Duration::from_millis(40),
+            ..fast()
+        };
+        let rig = Rig::start(Some("synthetic-client"), None, timing);
+        rig.http.reply(DEVICE_URL, 200, DEVICE);
+        rig.http
+            .reply(DEVICE_GRANT, 400, r#"{"message":"slow_down"}"#);
+        rig.http
+            .reply(DEVICE_GRANT, 400, r#"{"message":"authorization_pending"}"#);
+        rig.twitch.sign_in();
+        rig.until_requests(DEVICE_GRANT, 1);
+        let slowed = Instant::now();
+        rig.until_requests(DEVICE_GRANT, 2);
+        // One second plus the five-second slow_down step, in 40 ms seconds.
+        assert!(
+            slowed.elapsed() >= Duration::from_millis(200),
+            "{:?}",
+            slowed.elapsed()
+        );
+    }
+
+    #[test]
+    fn an_expired_or_refused_code_is_signed_out_and_can_start_again() {
+        let rig = Rig::start(Some("synthetic-client"), None, fast());
+        rig.http.reply(DEVICE_URL, 200, DEVICE);
+        rig.http
+            .reply(DEVICE_GRANT, 400, r#"{"message":"invalid device code"}"#);
+        rig.twitch.sign_in();
+        rig.until_auth(&pending());
+        rig.until_auth(&Auth::SignedOut);
+        assert_eq!(rig.store.tokens(), None);
+
+        rig.http
+            .set(DEVICE_GRANT, 400, r#"{"message":"authorization_pending"}"#);
+        rig.twitch.sign_in();
+        rig.until_auth(&pending());
+    }
+
+    #[test]
+    fn a_code_past_its_lifetime_is_signed_out_even_while_twitch_is_unreachable() {
+        let rig = Rig::start(Some("synthetic-client"), None, fast());
+        let short = r#"{"device_code":"synthetic-device","expires_in":3,"interval":1,
+            "user_code":"ABCDEFGH","verification_uri":"https://example.test/activate"}"#;
+        rig.http.reply(DEVICE_URL, 200, short);
+        rig.http.fail(DEVICE_GRANT, "synthetic network down");
+        rig.twitch.sign_in();
+        rig.until("pending", |s| matches!(s.auth, Auth::Pending { .. }));
+        rig.until_auth(&Auth::SignedOut);
+        assert!(rig.http.count(DEVICE_GRANT) >= 1);
+    }
+
+    #[test]
+    fn sign_in_while_pending_gets_a_fresh_code_and_sign_out_cancels() {
+        let rig = Rig::start(Some("synthetic-client"), None, fast());
+        rig.http.reply(DEVICE_URL, 200, DEVICE);
+        rig.http
+            .reply(DEVICE_GRANT, 400, r#"{"message":"authorization_pending"}"#);
+        rig.twitch.sign_in();
+        rig.until_auth(&pending());
+        rig.twitch.sign_in();
+        rig.until_requests(DEVICE_URL, 2);
+        rig.twitch.sign_out();
+        rig.until_auth(&Auth::SignedOut);
+        assert_eq!(rig.store.tokens(), None);
+    }
+
+    #[test]
+    fn a_failed_device_request_is_an_error_then_signed_out() {
+        let rig = Rig::start(Some("synthetic-client"), None, fast());
+        rig.http.fail(DEVICE_URL, "synthetic network down");
+        rig.twitch.sign_in();
+        let error = rig.until("error", |s| matches!(s.auth, Auth::Error { .. }));
+        assert_eq!(
+            error.auth,
+            Auth::Error {
+                message: "synthetic network down".into()
+            }
+        );
+        rig.until_auth(&Auth::SignedOut);
+    }
+
+    #[test]
+    fn saved_tokens_sign_in_without_the_device_flow() {
+        let rig = Rig::signed_in(fast());
+        rig.until_auth(&signed_in());
+        rig.welcome("synthetic-session");
+        rig.until_requests(SUBSCRIPTIONS_URL, 7);
+        assert_eq!(rig.http.count(DEVICE_URL), 0);
+        assert_eq!(rig.http.count(STREAMS_URL), 1);
+    }
+
+    #[test]
+    fn an_expired_access_token_is_refreshed_once_and_the_rotated_tokens_saved() {
+        let http = FakeHttp::new();
+        http.reply(VALIDATE_URL, 401, "");
+        http.reply(VALIDATE_URL, 200, USER);
+        http.reply(REFRESH, 200, &token_body(2));
+        http.reply(STREAMS_URL, 200, OFFLINE);
+        let rig = Rig::with(
+            Some("synthetic-client"),
+            MemoryStore::with(Some(tokens(1))),
+            http,
+            fast(),
+        );
+        rig.until_auth(&signed_in());
+        let refresh = &rig.http.requests(REFRESH)[0];
+        assert_eq!(
+            refresh.form_value("refresh_token"),
+            Some("synthetic-refresh-1")
+        );
+        assert_eq!(refresh.form_value("client_id"), Some("synthetic-client"));
+        assert_eq!(rig.store.tokens(), Some(tokens(2)));
+        let validates = rig.http.requests(VALIDATE_URL);
+        assert_eq!(
+            validates[1].header_value("Authorization"),
+            Some("OAuth synthetic-access-2")
+        );
+    }
+
+    #[test]
+    fn a_revoked_refresh_token_signs_out_and_sign_in_recovers_without_a_restart() {
+        let http = FakeHttp::new();
+        http.reply(VALIDATE_URL, 401, "");
+        http.reply(VALIDATE_URL, 200, USER);
+        http.reply(REFRESH, 400, r#"{"message":"Invalid refresh token"}"#);
+        let rig = Rig::with(
+            Some("synthetic-client"),
+            MemoryStore::with(Some(tokens(1))),
+            http,
+            fast(),
+        );
+        rig.until_forgotten();
+        assert_eq!(rig.twitch.current(), TwitchState::empty(Auth::SignedOut));
+
+        rig.http.reply(DEVICE_URL, 200, DEVICE);
+        rig.http.reply(DEVICE_GRANT, 200, &token_body(3));
+        rig.http.reply(STREAMS_URL, 200, OFFLINE);
+        rig.twitch.sign_in();
+        rig.until_auth(&signed_in());
+        assert_eq!(rig.store.tokens(), Some(tokens(3)));
+    }
+
+    #[test]
+    fn a_token_still_rejected_after_a_refresh_signs_out() {
+        let http = FakeHttp::new();
+        http.reply(VALIDATE_URL, 401, "");
+        http.reply(REFRESH, 200, &token_body(2));
+        let rig = Rig::with(
+            Some("synthetic-client"),
+            MemoryStore::with(Some(tokens(1))),
+            http,
+            fast(),
+        );
+        rig.until_forgotten();
+        rig.assert_quiet();
+        assert_eq!(rig.twitch.current().auth, Auth::SignedOut);
+        assert_eq!(rig.http.count(REFRESH), 1);
+    }
+
+    #[test]
+    fn an_unreachable_twitch_is_an_error_and_retried_until_it_answers() {
+        let http = FakeHttp::new();
+        http.fail(VALIDATE_URL, "synthetic network down");
+        http.fail(VALIDATE_URL, "synthetic network down");
+        http.reply(VALIDATE_URL, 200, USER);
+        http.reply(STREAMS_URL, 200, OFFLINE);
+        let rig = Rig::with(
+            Some("synthetic-client"),
+            MemoryStore::with(Some(tokens(1))),
+            http,
+            fast(),
+        );
+        rig.until_auth(&Auth::Error {
+            message: "synthetic network down".into(),
+        });
+        rig.until_auth(&signed_in());
+        assert_eq!(rig.http.count(VALIDATE_URL), 3);
+        assert_eq!(rig.store.tokens(), Some(tokens(1)));
+    }
+
+    #[test]
+    fn an_unreadable_credential_store_is_an_error() {
+        let store = MemoryStore::default();
+        store.fail(Some("synthetic store failure"));
+        let rig = Rig::with(Some("synthetic-client"), store, FakeHttp::new(), fast());
+        rig.until_auth(&Auth::Error {
+            message: "synthetic store failure".into(),
+        });
+        rig.store.fail(None);
+        rig.until_auth(&Auth::SignedOut);
+    }
+
+    #[test]
+    fn a_store_that_cannot_save_new_tokens_is_an_error() {
+        let rig = Rig::start(Some("synthetic-client"), None, fast());
+        rig.http.reply(DEVICE_URL, 200, DEVICE);
+        rig.http.reply(DEVICE_GRANT, 200, &token_body(1));
+        // Let the worker read the (empty) store before it starts failing.
+        let deadline = Instant::now() + WAIT;
+        while rig.store.calls() == 0 {
+            assert!(Instant::now() < deadline, "the store was never read");
+            thread::sleep(POLL);
+        }
+        rig.store.fail(Some("synthetic store full"));
+        rig.twitch.sign_in();
+        rig.until_auth(&Auth::Error {
+            message: "synthetic store full".into(),
+        });
+    }
+
+    #[test]
+    fn chat_and_events_join_the_state_and_viewers_follow_the_stream() {
+        let timing = Timing {
+            viewers_every: Duration::from_millis(50),
+            ..fast()
+        };
+        let rig = Rig::signed_in(timing);
+        rig.http
+            .set(STREAMS_URL, 200, r#"{"data":[{"viewer_count":37}]}"#);
+        let conn = rig.welcome("synthetic-session");
+        rig.until("viewers", |s| s.viewers == Some(37));
+
+        conn.send(notification(
+            "m1",
+            "channel.chat.message",
+            json!({"chatter_user_name":"Viewer_One","message_id":"chat-1",
+                "message":{"text":"hello"},"color":"#1E90FF"}),
+        ));
+        let state = rig.until("a chat line", |s| !s.chat.is_empty());
+        assert_eq!(
+            state.chat,
+            [ChatMessage {
+                id: "chat-1".into(),
+                user: "Viewer_One".into(),
+                color: Some("#1E90FF".into()),
+                text: "hello".into(),
+                at_ms: NOW_MS,
+            }]
+        );
+        conn.send(notification(
+            "m2",
+            "channel.raid",
+            json!({"from_broadcaster_user_name":"Other_Channel","viewers":12}),
+        ));
+        let state = rig.until("an event", |s| !s.events.is_empty());
+        assert_eq!(
+            state.events,
+            [StreamEvent {
+                id: "m2".into(),
+                kind: EventKind::Raid,
+                user: "Other_Channel".into(),
+                detail: "12 viewers".into(),
+                at_ms: NOW_MS,
+            }]
+        );
+
+        rig.http.set(STREAMS_URL, 200, OFFLINE);
+        rig.until("offline", |s| s.viewers.is_none());
+        // A failed poll keeps the last count instead of blanking it.
+        rig.http
+            .set(STREAMS_URL, 200, r#"{"data":[{"viewer_count":5}]}"#);
+        rig.until("viewers again", |s| s.viewers == Some(5));
+        rig.http.fail(STREAMS_URL, "synthetic network down");
+        let polls = rig.http.count(STREAMS_URL);
+        rig.until_requests(STREAMS_URL, polls + 2);
+        assert_eq!(rig.twitch.current().viewers, Some(5));
+        assert_eq!(rig.twitch.current().auth, signed_in());
+    }
+
+    #[test]
+    fn keepalives_hold_the_session_and_silence_reconnects_and_resubscribes() {
+        let rig = Rig::signed_in(fast());
+        let conn = rig.welcome("synthetic-session");
+        rig.until_requests(SUBSCRIPTIONS_URL, 7);
+        // Keepalive timeout: 10 seconds of 10 ms plus 20 ms grace = 120 ms.
+        for _ in 0..4 {
+            thread::sleep(Duration::from_millis(60));
+            conn.send(keepalive());
+        }
+        assert_eq!(rig.es.attempts(), 1);
+        let again = rig.es.accept();
+        assert_eq!(again.url, EVENTSUB_URL);
+        again.send(welcome("synthetic-session-2"));
+        rig.until_requests(SUBSCRIPTIONS_URL, 14);
+        let last = rig.http.requests(SUBSCRIPTIONS_URL).pop().unwrap();
+        let Body::Json(json) = &last.body else {
+            panic!("not JSON")
+        };
+        assert!(json.contains("synthetic-session-2"));
+        assert_eq!(rig.twitch.current().auth, signed_in());
+        drop(conn);
+    }
+
+    #[test]
+    fn a_closed_session_reconnects_at_once() {
+        let rig = Rig::signed_in(fast());
+        let conn = rig.welcome("synthetic-session");
+        rig.until_requests(SUBSCRIPTIONS_URL, 7);
+        drop(conn);
+        let again = rig.welcome("synthetic-session-2");
+        assert_eq!(again.url, EVENTSUB_URL);
+        rig.until_requests(SUBSCRIPTIONS_URL, 14);
+    }
+
+    #[test]
+    fn session_reconnect_moves_to_the_new_url_and_keeps_the_subscriptions() {
+        let rig = Rig::signed_in(fast());
+        let conn = rig.welcome("synthetic-session");
+        rig.until_requests(SUBSCRIPTIONS_URL, 7);
+        conn.send(
+            json!({"metadata":{"message_type":"session_reconnect"},
+                "payload":{"session":{"id":"synthetic-session","status":"reconnecting",
+                    "reconnect_url":"wss://example.test/ws?moved=1"}}})
+            .to_string(),
+        );
+        let moved = rig.welcome("synthetic-session");
+        assert_eq!(moved.url, "wss://example.test/ws?moved=1");
+        moved.send(keepalive());
+        moved.send(notification(
+            "m1",
+            "channel.follow",
+            json!({"user_name":"Viewer_One"}),
+        ));
+        rig.until("the follow", |s| s.events.len() == 1);
+        assert_eq!(rig.http.count(SUBSCRIPTIONS_URL), 7);
+    }
+
+    #[test]
+    fn a_socket_that_never_welcomes_is_an_error_then_retried() {
+        let rig = Rig::signed_in(Timing {
+            welcome_timeout: Duration::from_millis(50),
+            ..fast()
+        });
+        let silent = rig.es.accept();
+        rig.until("error", |s| matches!(s.auth, Auth::Error { .. }));
+        let again = rig.welcome("synthetic-session");
+        rig.until_auth(&signed_in());
+        rig.until_requests(SUBSCRIPTIONS_URL, 7);
+        drop((silent, again));
+    }
+
+    #[test]
+    fn a_socket_closed_before_its_welcome_is_an_error() {
+        let rig = Rig::signed_in(fast());
+        drop(rig.es.accept());
+        rig.until("error", |s| matches!(s.auth, Auth::Error { .. }));
+        rig.welcome("synthetic-session");
+        rig.until_auth(&signed_in());
+    }
+
+    #[test]
+    fn a_refused_socket_is_an_error_then_retried() {
+        let rig = Rig::signed_in(fast());
+        rig.es.refuse(Some("synthetic refused"));
+        rig.until_auth(&Auth::Error {
+            message: "synthetic refused".into(),
+        });
+        rig.es.refuse(None);
+        rig.welcome("synthetic-session");
+        rig.until_auth(&signed_in());
+    }
+
+    #[test]
+    fn a_subscription_rejected_once_is_retried_after_a_refresh() {
+        let http = FakeHttp::new();
+        http.reply(VALIDATE_URL, 200, USER);
+        http.reply(STREAMS_URL, 200, OFFLINE);
+        http.reply(SUBSCRIPTIONS_URL, 401, "");
+        http.reply(SUBSCRIPTIONS_URL, 202, "{}");
+        http.reply(REFRESH, 200, &token_body(2));
+        let rig = Rig::with(
+            Some("synthetic-client"),
+            MemoryStore::with(Some(tokens(1))),
+            http,
+            fast(),
+        );
+        rig.welcome("synthetic-session");
+        rig.until_requests(SUBSCRIPTIONS_URL, 8);
+        let subs = rig.http.requests(SUBSCRIPTIONS_URL);
+        assert_eq!(
+            subs[1].header_value("Authorization"),
+            Some("Bearer synthetic-access-2")
+        );
+        assert_eq!(subs[0].body, subs[1].body);
+        assert_eq!(rig.store.tokens(), Some(tokens(2)));
+        assert_eq!(rig.twitch.current().auth, signed_in());
+    }
+
+    #[test]
+    fn a_subscription_twitch_refuses_for_another_reason_is_skipped() {
+        let rig = Rig::signed_in(fast());
+        rig.http
+            .set(SUBSCRIPTIONS_URL, 403, r#"{"message":"missing scope"}"#);
+        let conn = rig.welcome("synthetic-session");
+        rig.until_requests(SUBSCRIPTIONS_URL, 7);
+        conn.send(notification(
+            "m1",
+            "channel.follow",
+            json!({"user_name":"Viewer_One"}),
+        ));
+        rig.until("the follow", |s| s.events.len() == 1);
+        assert_eq!(rig.http.count(REFRESH), 0);
+    }
+
+    #[test]
+    fn a_subscription_call_that_fails_is_an_error() {
+        let rig = Rig::signed_in(fast());
+        rig.http.set(SUBSCRIPTIONS_URL, 202, "{}");
+        rig.http.fail(SUBSCRIPTIONS_URL, "synthetic network down");
+        rig.http.reply(SUBSCRIPTIONS_URL, 202, "{}");
+        let _conn = rig.welcome("synthetic-session");
+        rig.until_auth(&Auth::Error {
+            message: "synthetic network down".into(),
+        });
+        rig.welcome("synthetic-session-2");
+        rig.until_auth(&signed_in());
+    }
+
+    #[test]
+    fn a_revoked_authorization_refreshes_and_signs_out_when_twitch_refuses() {
+        let rig = Rig::signed_in(fast());
+        rig.http
+            .reply(REFRESH, 400, r#"{"message":"Invalid refresh token"}"#);
+        let conn = rig.welcome("synthetic-session");
+        rig.until_auth(&signed_in());
+        conn.send(notification(
+            "m1",
+            "channel.chat.message",
+            json!({"chatter_user_name":"Viewer_One","message_id":"chat-1",
+                "message":{"text":"hello"},"color":""}),
+        ));
+        rig.until("chat", |s| s.chat.len() == 1);
+        conn.send(
+            json!({"metadata":{"message_type":"revocation"},
+                "payload":{"subscription":{"status":"authorization_revoked"}}})
+            .to_string(),
+        );
+        let out = rig.until_auth(&Auth::SignedOut);
+        assert_eq!(out, TwitchState::empty(Auth::SignedOut));
+        assert_eq!(rig.store.tokens(), None);
+    }
+
+    #[test]
+    fn a_revocation_that_refreshes_starts_a_fresh_session() {
+        let rig = Rig::signed_in(fast());
+        rig.http.reply(REFRESH, 200, &token_body(2));
+        let conn = rig.welcome("synthetic-session");
+        rig.until_requests(SUBSCRIPTIONS_URL, 7);
+        conn.send(
+            json!({"metadata":{"message_type":"revocation"},
+                "payload":{"subscription":{"status":"version_removed"}}})
+            .to_string(),
+        );
+        conn.send(
+            json!({"metadata":{"message_type":"revocation"},
+                "payload":{"subscription":{"status":"authorization_revoked"}}})
+            .to_string(),
+        );
+        let fresh = rig.welcome("synthetic-session-2");
+        assert_eq!(fresh.url, EVENTSUB_URL);
+        rig.until_requests(SUBSCRIPTIONS_URL, 14);
+        assert_eq!(rig.http.count(REFRESH), 1);
+        assert_eq!(rig.store.tokens(), Some(tokens(2)));
+    }
+
+    #[test]
+    fn hourly_validation_signs_out_a_revoked_token() {
+        let rig = Rig::signed_in(Timing {
+            validate_every: Duration::from_millis(50),
+            ..fast()
+        });
+        let _conn = rig.welcome("synthetic-session");
+        rig.until_requests(VALIDATE_URL, 2);
+        rig.http.set(VALIDATE_URL, 401, "");
+        rig.http.set(REFRESH, 400, "");
+        rig.until_auth(&Auth::SignedOut);
+    }
+
+    #[test]
+    fn a_viewer_poll_rejected_after_a_refresh_signs_out() {
+        let rig = Rig::signed_in(Timing {
+            viewers_every: Duration::from_millis(30),
+            ..fast()
+        });
+        let _conn = rig.welcome("synthetic-session");
+        rig.until_requests(SUBSCRIPTIONS_URL, 7);
+        rig.http.reply(REFRESH, 401, "");
+        rig.http.set(STREAMS_URL, 401, "");
+        rig.until_auth(&Auth::SignedOut);
+    }
+
+    #[test]
+    fn sign_out_forgets_the_tokens_and_the_feeds() {
+        let rig = Rig::signed_in(fast());
+        let conn = rig.welcome("synthetic-session");
+        conn.send(notification(
+            "m1",
+            "channel.follow",
+            json!({"user_name":"Viewer_One"}),
+        ));
+        rig.until("the follow", |s| s.events.len() == 1);
+        rig.twitch.sign_in();
+        rig.twitch.sign_out();
+        let out = rig.until_auth(&Auth::SignedOut);
+        assert_eq!(out, TwitchState::empty(Auth::SignedOut));
+        assert_eq!(rig.store.tokens(), None);
+        assert_eq!(rig.http.count(DEVICE_URL), 0);
+        rig.es.assert_none(QUIET);
+    }
+
+    #[test]
+    fn sign_out_from_an_error_forgets_the_tokens() {
+        let timing = Timing {
+            backoff_base: Duration::from_secs(60),
+            backoff_max: Duration::from_secs(60),
+            ..fast()
+        };
+        let http = FakeHttp::new();
+        http.fail(VALIDATE_URL, "synthetic network down");
+        let rig = Rig::with(
+            Some("synthetic-client"),
+            MemoryStore::with(Some(tokens(1))),
+            http,
+            timing,
+        );
+        rig.until("error", |s| matches!(s.auth, Auth::Error { .. }));
+        rig.twitch.sign_out();
+        rig.until_auth(&Auth::SignedOut);
+        assert_eq!(rig.store.tokens(), None);
+    }
+
+    #[test]
+    fn sign_in_from_an_error_starts_the_device_flow() {
+        let timing = Timing {
+            backoff_base: Duration::from_secs(60),
+            backoff_max: Duration::from_secs(60),
+            ..fast()
+        };
+        let http = FakeHttp::new();
+        http.fail(VALIDATE_URL, "synthetic network down");
+        http.reply(DEVICE_URL, 200, DEVICE);
+        http.reply(DEVICE_GRANT, 400, r#"{"message":"authorization_pending"}"#);
+        let rig = Rig::with(
+            Some("synthetic-client"),
+            MemoryStore::with(Some(tokens(1))),
+            http,
+            timing,
+        );
+        rig.until("error", |s| matches!(s.auth, Auth::Error { .. }));
+        rig.twitch.sign_in();
+        rig.until_auth(&pending());
+    }
+
+    #[test]
+    fn a_sign_out_the_store_cannot_save_is_an_error() {
+        let rig = Rig::signed_in(fast());
+        let _conn = rig.welcome("synthetic-session");
+        rig.until_requests(SUBSCRIPTIONS_URL, 7);
+        rig.store.fail(Some("synthetic store locked"));
+        rig.twitch.sign_out();
+        rig.until_auth(&Auth::Error {
+            message: "synthetic store locked".into(),
+        });
+    }
+
+    #[test]
+    fn sign_out_when_signed_out_stays_signed_out() {
+        let rig = Rig::start(Some("synthetic-client"), None, fast());
+        rig.twitch.sign_out();
+        rig.assert_quiet();
+        assert_eq!(rig.twitch.current().auth, Auth::SignedOut);
+        assert_eq!(rig.http.total(), 0);
+    }
+
+    #[test]
+    fn stop_ends_a_signed_in_worker_promptly() {
+        let rig = Rig::signed_in(Timing::default());
+        let _conn = rig.welcome("synthetic-session");
+        rig.until_auth(&signed_in());
+        let began = Instant::now();
+        rig.twitch.stop();
+        assert!(
+            began.elapsed() < Duration::from_secs(2),
+            "{:?}",
+            began.elapsed()
+        );
+        rig.twitch.stop();
+    }
+
+    #[test]
+    fn stop_interrupts_each_wait() {
+        // Signed out, pending, and an error's backoff all wake on stop.
+        let signed_out = Rig::start(Some("synthetic-client"), None, Timing::default());
+        let waiting = Rig::start(Some("synthetic-client"), None, Timing::default());
+        waiting.http.reply(DEVICE_URL, 200, DEVICE);
+        waiting.twitch.sign_in();
+        waiting.until_auth(&pending());
+        let failing = Rig::start(Some("synthetic-client"), Some(tokens(1)), Timing::default());
+        failing.until("error", |s| matches!(s.auth, Auth::Error { .. }));
+        let not_configured = Rig::start(None, None, Timing::default());
+        for rig in [signed_out, waiting, failing, not_configured] {
+            let began = Instant::now();
+            drop(rig.twitch);
+            assert!(
+                began.elapsed() < Duration::from_secs(2),
+                "{:?}",
+                began.elapsed()
+            );
+        }
+    }
+}
