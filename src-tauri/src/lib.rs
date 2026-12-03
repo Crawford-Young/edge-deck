@@ -241,7 +241,12 @@ fn twitch_sign_out(twitch: tauri::State<'_, twitch::Twitch>) {
 /// Start the Twitch worker; with no client ID compiled in it stays `not-configured`.
 fn start_twitch(app: &tauri::App) {
     let handle = app.handle().clone();
-    app.manage(twitch::start(now_ms, move |state| {
+    let mark = app
+        .path()
+        .app_data_dir()
+        .map(|dir| dir.join(twitch::SIGN_OUT_MARK))
+        .map_err(|e| e.to_string());
+    app.manage(twitch::start(now_ms, mark, move |state| {
         let _ = handle.emit("twitch-state", state);
     }));
 }

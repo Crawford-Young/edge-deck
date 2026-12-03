@@ -11,6 +11,7 @@ mod eventsub;
 mod feed;
 mod helix;
 mod http;
+mod mark;
 mod socket;
 mod store;
 mod worker;
@@ -18,6 +19,7 @@ mod worker;
 #[cfg(test)]
 mod fake;
 
+use std::path::PathBuf;
 use std::time::Duration;
 
 use serde::Serialize;
@@ -37,15 +39,23 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long a socket read waits before the worker checks its clocks and commands.
 const READ_POLL: Duration = Duration::from_millis(200);
 
+pub use mark::FILE_NAME as SIGN_OUT_MARK;
+
 /// Start the worker on the real transports, the OS credential store and the
-/// compiled-in client ID. `sink` gets each new state.
-pub fn start(now_ms: fn() -> i64, sink: impl Fn(TwitchState) + Send + 'static) -> Twitch {
+/// compiled-in client ID. `mark_path` is where a refused sign-out is
+/// remembered (`SIGN_OUT_MARK` in the app data dir). `sink` gets each new state.
+pub fn start(
+    now_ms: fn() -> i64,
+    mark_path: Result<PathBuf, String>,
+    sink: impl Fn(TwitchState) + Send + 'static,
+) -> Twitch {
     Twitch::spawn(
         Deps {
             client_id: TWITCH_CLIENT_ID.map(String::from),
             http: http::ureq_http(HTTP_TIMEOUT),
             connect: socket::connect(CONNECT_TIMEOUT, READ_POLL),
             store: Box::new(store::KeyringStore::platform()),
+            mark: Box::new(mark::FileMark::new(mark_path)),
             now_ms: Box::new(now_ms),
             timing: Timing::default(),
         },
@@ -184,8 +194,10 @@ mod tests {
     #[test]
     fn the_live_worker_is_not_configured_and_publishes_nothing() {
         let (tx, rx) = std::sync::mpsc::channel();
+        // Not configured, so the mark is never read: a path that cannot exist.
         let twitch = start(
             || 0,
+            Err("no app data dir in this test".into()),
             move |state| {
                 let _ = tx.send(state);
             },
