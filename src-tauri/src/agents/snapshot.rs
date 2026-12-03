@@ -4,6 +4,7 @@
 use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -121,19 +122,25 @@ pub struct Reader {
     db: PathBuf,
     conn: Mutex<Option<Connection>>,
     started: Instant,
-    seen_live: Mutex<bool>,
+    was_live: AtomicBool,
 }
 
-/// The one log line for #16's timed probe: how long after the reader was
-/// made the first snapshot with a live agent came back. `None` before that
-/// and every time after.
-pub fn first_live_line(seen: &mut bool, live_agents: usize, since: Duration) -> Option<String> {
-    if *seen || live_agents == 0 {
+/// A log line for #16's timed probe each time the live-agent count crosses
+/// between zero and more than zero, stamped with the time since the reader
+/// was made. Stale rows from the last run, their removal by the first
+/// registry poll and the poll that brings them back each show as one line.
+pub fn live_change_line(
+    was_live: &mut bool,
+    live_agents: usize,
+    since: Duration,
+) -> Option<String> {
+    let live = live_agents > 0;
+    if live == *was_live {
         return None;
     }
-    *seen = true;
+    *was_live = live;
     Some(format!(
-        "edge-deck: first live agents ({live_agents}) {} ms after start",
+        "edge-deck: live agents now {live_agents}, {} ms after start",
         since.as_millis()
     ))
 }
@@ -144,7 +151,7 @@ impl Reader {
             db,
             conn: Mutex::new(None),
             started: Instant::now(),
-            seen_live: Mutex::new(false),
+            was_live: AtomicBool::new(false),
         }
     }
 
@@ -162,13 +169,15 @@ impl Reader {
             *slot = None;
             format!("the Code store did not read: {e}")
         })?;
-        let mut seen = self
-            .seen_live
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        if let Some(line) =
-            first_live_line(&mut seen, snap.header.live_agents, self.started.elapsed())
-        {
+        // Reads hold the slot lock above, so this load and store never race.
+        let mut was_live = self.was_live.load(AtomicOrdering::Relaxed);
+        let line = live_change_line(
+            &mut was_live,
+            snap.header.live_agents,
+            self.started.elapsed(),
+        );
+        self.was_live.store(was_live, AtomicOrdering::Relaxed);
+        if let Some(line) = line {
             eprintln!("{line}");
         }
         Ok(snap)
@@ -344,16 +353,33 @@ mod tests {
     use super::*;
 
     #[test]
-    fn first_live_line_logs_once_at_the_first_live_agent() {
-        let mut seen = false;
-        let at = Duration::from_millis(4_250);
-        assert_eq!(first_live_line(&mut seen, 0, at), None, "nothing live yet");
-        assert!(!seen);
+    fn live_change_line_logs_each_crossing_between_none_and_some() {
+        let mut was_live = false;
+        let ms = Duration::from_millis;
         assert_eq!(
-            first_live_line(&mut seen, 3, at).as_deref(),
-            Some("edge-deck: first live agents (3) 4250 ms after start")
+            live_change_line(&mut was_live, 0, ms(10)),
+            None,
+            "starts at none"
         );
-        assert_eq!(first_live_line(&mut seen, 5, at * 2), None, "only once");
-        assert_eq!(first_live_line(&mut seen, 0, at * 3), None);
+        assert_eq!(
+            live_change_line(&mut was_live, 3, ms(40)).as_deref(),
+            Some("edge-deck: live agents now 3, 40 ms after start"),
+            "stale rows from the last run"
+        );
+        assert_eq!(
+            live_change_line(&mut was_live, 5, ms(900)),
+            None,
+            "still some"
+        );
+        assert_eq!(
+            live_change_line(&mut was_live, 0, ms(1_200)).as_deref(),
+            Some("edge-deck: live agents now 0, 1200 ms after start"),
+            "the first poll marks them gone"
+        );
+        assert_eq!(
+            live_change_line(&mut was_live, 2, ms(64_000)).as_deref(),
+            Some("edge-deck: live agents now 2, 64000 ms after start"),
+            "a later poll brings them back"
+        );
     }
 }
