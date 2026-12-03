@@ -159,11 +159,31 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("ws://{}/ws", listener.local_addr().unwrap());
         let server = thread::spawn(move || {
-            let (stream, _) = listener.accept().unwrap();
-            let mut ws = tungstenite::accept(stream).unwrap();
+            let mut ws = tungstenite::accept(accept_within(&listener)).unwrap();
             script(&mut ws);
         });
         (url, server)
+    }
+
+    /// Accept one client, panicking after five seconds instead of blocking: a
+    /// client that never arrives fails the test rather than hanging its join.
+    fn accept_within(listener: &TcpListener) -> TcpStream {
+        listener.set_nonblocking(true).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            match listener.accept() {
+                Ok((stream, _)) => {
+                    // Windows hands an accepted socket the listener's non-blocking mode.
+                    stream.set_nonblocking(false).unwrap();
+                    return stream;
+                }
+                Err(e) if e.kind() == ErrorKind::WouldBlock => {
+                    assert!(Instant::now() < deadline, "no client connected");
+                    thread::sleep(Duration::from_millis(5));
+                }
+                Err(e) => panic!("accept failed: {e}"),
+            }
+        }
     }
 
     /// Read until something other than `Idle`, failing after five seconds.
@@ -262,15 +282,11 @@ mod tests {
     fn wss_runs_a_tls_handshake_that_fails_cleanly_against_a_plain_server() {
         // Proves the rustls client builds (its crypto provider is present):
         // a missing provider panics here instead of returning an error.
+        // An IP, not `localhost`: Windows resolves that to ::1 first, which
+        // this IPv4 listener never hears.
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let url = format!(
-            "wss://localhost:{}/ws",
-            listener.local_addr().unwrap().port()
-        );
-        let server = thread::spawn(move || {
-            let (stream, _) = listener.accept().unwrap();
-            drop(stream);
-        });
+        let url = format!("wss://{}/ws", listener.local_addr().unwrap());
+        let server = thread::spawn(move || drop(accept_within(&listener)));
         assert!(open(&url).is_err());
         server.join().unwrap();
     }
