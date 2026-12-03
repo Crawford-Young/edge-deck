@@ -1,0 +1,69 @@
+import { Badge, StatTile } from '@crawfordyoung/ui'
+import type { ObsHealth, ObsState } from '../api'
+import { Panel } from '../code/Panel'
+import { runningTime } from '../code/format'
+import { Notice } from './Notice'
+
+const UNKNOWN = '—'
+const NOT_LIVE = 'Not live'
+// Sized for the 2560x720 display: the library's tile reads too small at arm's length.
+const TILE = '[&>dt]:text-lg [&>dd]:text-3xl'
+
+const count = new Intl.NumberFormat('en-US')
+
+function Tiles({
+  health,
+  streaming,
+  viewers,
+}: {
+  health: ObsHealth
+  streaming: boolean
+  viewers: number | null
+}) {
+  const dropping = health.droppedPct > health.droppedWarnPct
+  const live = (value: string) => (streaming ? { value } : { unavailable: NOT_LIVE })
+  return (
+    <div className="grid grid-cols-2 gap-3">
+      <StatTile className={TILE} label="Uptime" {...live(runningTime(health.uptimeMs))} />
+      <StatTile
+        className={TILE}
+        label="Viewers"
+        value={viewers === null ? UNKNOWN : count.format(viewers)}
+      />
+      <StatTile
+        className={TILE}
+        label="Bitrate"
+        {...live(`${count.format(Math.round(health.bitrateKbps))} kb/s`)}
+      />
+      <StatTile
+        className={`${TILE} ${streaming && dropping ? 'border-warning' : ''}`}
+        label="Dropped frames"
+        {...live(`${health.droppedPct.toFixed(1)}%`)}
+        hint={
+          streaming && dropping ? (
+            <Badge asChild variant="warning" className="text-base">
+              <span>{`Over ${health.droppedWarnPct}%`}</span>
+            </Badge>
+          ) : undefined
+        }
+      />
+      <StatTile className={TILE} label="CPU" value={`${health.cpuPct.toFixed(1)}%`} />
+      <StatTile className={TILE} label="Render time" value={`${health.renderMs.toFixed(1)} ms`} />
+    </div>
+  )
+}
+
+/** Stream health from OBS's once-a-second sample, plus Twitch's viewer count. */
+export function HealthPanel({ obs, viewers }: { obs: ObsState; viewers: number | null }) {
+  return (
+    <Panel title="Health">
+      {obs.connection !== 'connected' ? (
+        <Notice title="No stats until OBS connects" />
+      ) : obs.health === null ? (
+        <Notice title="Waiting for the first OBS sample…" />
+      ) : (
+        <Tiles health={obs.health} streaming={obs.streaming} viewers={viewers} />
+      )}
+    </Panel>
+  )
+}

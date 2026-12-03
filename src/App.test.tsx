@@ -12,9 +12,13 @@ vi.mock('./api', () => ({
   codeSnapshot: vi.fn(),
   onCodeChanged: vi.fn(),
   focusTerminal: vi.fn(),
+  twitchState: vi.fn(),
+  onTwitchState: vi.fn(),
 }))
 
-let cb: (s: ObsState) => void
+// Every obs-state subscriber, as the real event reaches each listener.
+let obsListeners: ((s: ObsState) => void)[] = []
+const cb = (s: ObsState) => obsListeners.forEach((fn) => fn(s))
 let codeChanged: () => void
 
 const live = (): CodeSnapshot => ({
@@ -54,8 +58,9 @@ async function mount() {
 
 beforeEach(() => {
   localStorage.clear()
+  obsListeners = []
   vi.mocked(api.onObsState).mockImplementation((fn) => {
-    cb = fn
+    obsListeners.push(fn)
     return Promise.resolve((() => {}) as never)
   })
   vi.mocked(api.obsState).mockResolvedValue(obsOff)
@@ -66,6 +71,13 @@ beforeEach(() => {
     return Promise.resolve((() => {}) as never)
   })
   vi.mocked(api.codeSnapshot).mockReturnValue(new Promise(() => {}))
+  vi.mocked(api.onTwitchState).mockResolvedValue((() => {}) as never)
+  vi.mocked(api.twitchState).mockResolvedValue({
+    auth: { status: 'not-configured' },
+    chat: [],
+    events: [],
+    viewers: null,
+  })
   vi.mocked(api.focusTerminal).mockReset()
   vi.mocked(api.focusTerminal).mockResolvedValue(undefined)
 })
@@ -92,11 +104,16 @@ describe('App', () => {
     expect(screen.getByText('Loading GitHub…')).toBeInTheDocument()
   })
 
-  it('tapping Stream shows the Stream setup', async () => {
+  it('tapping Stream shows the Stream setup and its four panels', async () => {
     await mount()
     fireEvent.click(screen.getByRole('radio', { name: 'Stream' }))
+    await act(async () => {})
     expect(screen.getByRole('heading', { level: 1, name: 'Stream' })).toBeInTheDocument()
     expect(screen.getByRole('radio', { name: 'Stream' })).toBeChecked()
+    for (const name of ['OBS', 'Health', 'Chat', 'Events'])
+      expect(screen.getByRole('region', { name })).toBeInTheDocument()
+    expect(screen.getByText("OBS isn't running")).toBeInTheDocument()
+    expect(screen.queryByRole('region', { name: 'Needs you' })).toBeNull()
   })
 
   it('re-tapping the selected setup keeps it selected', async () => {
