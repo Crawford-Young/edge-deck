@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest'
 import type { GraphAgent, Island } from '../types'
-import { ISLAND_GAP_PX, LINK_DISTANCE_PX, SETTLE_TICKS, layoutWeb } from './layout'
+import {
+  DENSE_ISLAND_GAP_PX,
+  ISLAND_GAP_PX,
+  LINK_DISTANCE_PX,
+  SETTLE_TICKS,
+  layoutWeb,
+} from './layout'
 import type { IslandLayout, Point } from './layout'
 import { DENSE_NODE_COUNT, nodeKey, nodeSizePx } from './rules'
 
@@ -179,11 +185,10 @@ describe.each([
     })
   })
 
-  it('places islands left to right with at least ISLAND_GAP_PX between bounds', () => {
+  it("places islands left to right with at least the look's island gap between bounds", () => {
+    const gap = dense ? DENSE_ISLAND_GAP_PX : ISLAND_GAP_PX
     for (let i = 1; i < out.length; i++) {
-      expect(at(out, i).bounds.x).toBeGreaterThanOrEqual(
-        right(at(out, i - 1)) + ISLAND_GAP_PX - 1e-6,
-      )
+      expect(at(out, i).bounds.x).toBeGreaterThanOrEqual(right(at(out, i - 1)) + gap - 1e-6)
     }
   })
 })

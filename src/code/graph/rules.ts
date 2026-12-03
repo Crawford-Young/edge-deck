@@ -23,6 +23,15 @@ export const DENSE_MIN_NODE_PX = 48
 export const LABEL_FONT_PX = 18
 /** Dense look: a label is never drawn smaller than this on screen, px. */
 export const MIN_LABEL_SCREEN_PX = 16
+/** Dense look: a label line's height, as a multiple of its font size. */
+export const LABEL_LINE_HEIGHT = 1.5
+/** Dense look: space between a disc and the label under it, flow px. */
+export const LABEL_GAP_PX = 4
+/**
+ * Dense look: the lowest zoom a whole-web fit should need. At it the smallest disc is as tall on
+ * screen as the smallest label (16px), so every agent's state still reads at a glance.
+ */
+export const MIN_DENSE_FIT_ZOOM = MIN_LABEL_SCREEN_PX / DENSE_MIN_NODE_PX
 
 export interface WebCounts {
   readonly total: number
@@ -58,8 +67,12 @@ export const nodeSizePx = (depth: number, dense: boolean): number => {
   return Math.max(DENSE_MIN_NODE_PX, DENSE_ROOT_NODE_PX - depth * DENSE_SHRINK_PER_DEPTH_PX)
 }
 
+/** A root or a hub: labelled in the dense look whatever its state. */
+export const isRootOrHub = (depth: number, childCount: number): boolean =>
+  depth === 0 || childCount >= HUB_CHILD_COUNT
+
 export const isLabelled = (agent: GraphAgent, childCount: number, dense: boolean): boolean =>
-  !dense || agent.depth === 0 || childCount >= HUB_CHILD_COUNT || agent.state === 'needs_you'
+  !dense || isRootOrHub(agent.depth, childCount) || agent.state === 'needs_you'
 
 export const webCounts = (islands: readonly Island[]): WebCounts => {
   let total = 0
