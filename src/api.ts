@@ -100,6 +100,68 @@ export function onGithubState(cb: (state: GithubState) => void): Promise<Unliste
   return listen<GithubState>('github-state', (event) => cb(event.payload))
 }
 
+/**
+ * Where Twitch sign-in stands. "not-configured": no client ID compiled in.
+ * "pending": the user enters `userCode` at `verificationUri` before `expiresAtMs`.
+ * "error": Twitch or the credential store failed; the backend retries.
+ */
+export type TwitchAuth =
+  | { status: 'not-configured' }
+  | { status: 'signed-out' }
+  | { status: 'pending'; userCode: string; verificationUri: string; expiresAtMs: number }
+  | { status: 'signed-in'; login: string }
+  | { status: 'error'; message: string }
+
+export interface TwitchChatMessage {
+  id: string
+  user: string
+  /** The chatter's name colour (#RRGGBB); null when they never set one. */
+  color: string | null
+  text: string
+  atMs: number
+}
+
+export type TwitchEventKind = 'follow' | 'sub' | 'gift' | 'resub' | 'raid' | 'cheer'
+
+export interface TwitchEvent {
+  id: string
+  kind: TwitchEventKind
+  user: string
+  /** e.g. "Tier 1", "5 Tier 1 subs", "Tier 1, 14 months: message", "42 viewers", "100 bits" */
+  detail: string
+  atMs: number
+}
+
+export interface TwitchState {
+  auth: TwitchAuth
+  /** The last 200 chat lines, oldest first. */
+  chat: TwitchChatMessage[]
+  /** The last 50 events, newest first. */
+  events: TwitchEvent[]
+  /** Live viewers; null when offline or not signed in. */
+  viewers: number | null
+}
+
+/** The backend's current Twitch state. */
+export function twitchState(): Promise<TwitchState> {
+  return invoke<TwitchState>('twitch_state')
+}
+
+/** Start the device code sign-in (or a fresh code while one is pending). */
+export function twitchSignIn(): Promise<void> {
+  return invoke<undefined>('twitch_sign_in')
+}
+
+/** Forget the Twitch tokens, chat and events. */
+export function twitchSignOut(): Promise<void> {
+  return invoke<undefined>('twitch_sign_out')
+}
+
+/** Call `cb` on every Twitch state change; resolves to the unsubscribe function. */
+export function onTwitchState(cb: (state: TwitchState) => void): Promise<UnlistenFn> {
+  return listen<TwitchState>('twitch-state', (event) => cb(event.payload))
+}
+
 /** The backend's current Code snapshot; rejects with the backend's message. */
 export function codeSnapshot(): Promise<CodeSnapshot> {
   return invoke<CodeSnapshot>('code_snapshot')

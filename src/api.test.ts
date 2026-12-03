@@ -8,9 +8,14 @@ import {
   obsState,
   onGithubState,
   onObsState,
+  onTwitchState,
+  twitchSignIn,
+  twitchSignOut,
+  twitchState,
   type GithubState,
   type ObsState,
   type SessionKind,
+  type TwitchState,
 } from './api'
 
 const { invoke, listen } = vi.hoisted(() => ({ invoke: vi.fn(), listen: vi.fn() }))
@@ -188,6 +193,65 @@ describe('codeSnapshot', () => {
   it('rejects with the backend error message', async () => {
     invoke.mockRejectedValueOnce('the Code store did not open')
     await expect(codeSnapshot()).rejects.toBe('the Code store did not open')
+  })
+})
+
+const twitchSample: TwitchState = {
+  auth: { status: 'signed-in', login: 'synthetic_streamer' },
+  chat: [{ id: 'c1', user: 'Viewer_One', color: null, text: 'hello', atMs: 5 }],
+  events: [{ id: 'e1', kind: 'raid', user: 'Other_Channel', detail: '12 viewers', atMs: 6 }],
+  viewers: 37,
+}
+
+describe('twitchState', () => {
+  it('asks the backend for the current Twitch state', async () => {
+    invoke.mockResolvedValueOnce(twitchSample)
+    await expect(twitchState()).resolves.toEqual(twitchSample)
+    expect(invoke).toHaveBeenCalledWith('twitch_state')
+  })
+})
+
+describe('twitchSignIn', () => {
+  it('asks the backend to start the device code sign-in', async () => {
+    invoke.mockResolvedValueOnce(undefined)
+    await expect(twitchSignIn()).resolves.toBeUndefined()
+    expect(invoke).toHaveBeenCalledWith('twitch_sign_in')
+  })
+})
+
+describe('twitchSignOut', () => {
+  it('asks the backend to forget the Twitch tokens', async () => {
+    invoke.mockResolvedValueOnce(undefined)
+    await expect(twitchSignOut()).resolves.toBeUndefined()
+    expect(invoke).toHaveBeenCalledWith('twitch_sign_out')
+  })
+})
+
+describe('onTwitchState', () => {
+  it('subscribes to twitch-state and hands each payload to the callback', async () => {
+    const unlisten = vi.fn()
+    listen.mockResolvedValueOnce(unlisten)
+    const seen: TwitchState[] = []
+
+    const stop = await onTwitchState((state) => seen.push(state))
+
+    expect(listen).toHaveBeenCalledWith('twitch-state', expect.any(Function))
+    const [, handler] = listen.mock.lastCall as [string, (event: { payload: TwitchState }) => void]
+    const pending: TwitchState = {
+      auth: {
+        status: 'pending',
+        userCode: 'ABCDEFGH',
+        verificationUri: 'https://example.test/activate',
+        expiresAtMs: 1_800_000,
+      },
+      chat: [],
+      events: [],
+      viewers: null,
+    }
+    handler({ payload: pending })
+    handler({ payload: twitchSample })
+    expect(seen).toEqual([pending, twitchSample])
+    expect(stop).toBe(unlisten)
   })
 })
 
