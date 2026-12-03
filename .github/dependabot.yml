@@ -4,9 +4,20 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    # Minor and patch updates come as one PR; each major comes as its own PR.
     groups:
       all:
         patterns: ['*']
+        update-types: [minor, patch]
+    ignore:
+      # Held by CLAUDE.md: typescript-eslint's peer range is <6.1.0.
+      - dependency-name: typescript
+        update-types: [version-update:semver-major, version-update:semver-minor]
+      # Held by CLAUDE.md: vitest 5.1.1+ fails to start any test file under Bun.
+      - dependency-name: vitest
+        versions: ['>5.1.0']
+      - dependency-name: '@vitest/coverage-v8'
+        versions: ['>5.1.0']
   - package-ecosystem: cargo
     directory: /
     schedule:
@@ -14,6 +25,7 @@ updates:
     groups:
       all:
         patterns: ['*']
+        update-types: [minor, patch]
   - package-ecosystem: github-actions
     directory: /
     schedule:
