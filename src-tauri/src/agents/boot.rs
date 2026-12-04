@@ -8,6 +8,9 @@
 //! new state is published, so the `code-changed` it emits makes the webview
 //! read the engine's store, or its start error.
 
+use std::any::Any;
+use std::io;
+use std::panic::{self, AssertUnwindSafe};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
@@ -79,18 +82,50 @@ impl<E: Halt> Boot<E> {
     /// Runs `start` (the engine and its store's path) on a thread of its own
     /// and returns at once. When it returns, its engine or error is
     /// published and then `on_settled` runs, so a read it prompts sees the
-    /// new state. After a [`stop`](Self::stop), nothing is published: an
-    /// engine that arrives is halted at once and `on_settled` never runs.
+    /// new state. A `start` that panics, or a thread that does not spawn,
+    /// settles the same way as an error. After a [`stop`](Self::stop),
+    /// nothing is published: an engine that arrives is halted at once and
+    /// `on_settled` never runs.
     pub fn start<S, F>(&self, start: S, on_settled: F)
     where
         S: FnOnce() -> Result<(PathBuf, E), String> + Send + 'static,
-        F: FnOnce() + Send + 'static,
+        F: Fn() + Send + Sync + 'static,
     {
+        self.start_on(
+            |job| {
+                thread::Builder::new()
+                    .name("code-engine-start".into())
+                    .spawn(job)
+                    .map(drop)
+            },
+            start,
+            on_settled,
+        );
+    }
+
+    /// [`start`](Self::start) with the thread spawn passed in.
+    fn start_on<S, F>(
+        &self,
+        spawn: impl FnOnce(Box<dyn FnOnce() + Send>) -> io::Result<()>,
+        start: S,
+        on_settled: F,
+    ) where
+        S: FnOnce() -> Result<(PathBuf, E), String> + Send + 'static,
+        F: Fn() + Send + Sync + 'static,
+    {
+        // Shared, because a spawn that fails drops the job holding it.
+        let on_settled = Arc::new(on_settled);
+        let settled = Arc::clone(&on_settled);
         let boot = self.clone();
-        thread::Builder::new()
-            .name("code-engine-start".into())
-            .spawn(move || boot.settle(start(), on_settled))
-            .expect("spawn the Code engine start thread");
+        let job = move || {
+            let started = panic::catch_unwind(AssertUnwindSafe(start))
+                .unwrap_or_else(|payload| Err(panic_message(&*payload)));
+            boot.settle(started, &*settled);
+        };
+        if let Err(error) = spawn(Box::new(job)) {
+            let error = format!("the Code engine did not start: no thread for it: {error}");
+            self.settle(Err(error), &*on_settled);
+        }
     }
 
     fn settle(&self, started: Result<(PathBuf, E), String>, on_settled: impl FnOnce()) {
@@ -142,6 +177,19 @@ impl<E: Halt> Boot<E> {
 
     fn lock(&self) -> MutexGuard<'_, Inner<E>> {
         self.inner.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// A panicked start's error: its message when it has one.
+fn panic_message(payload: &(dyn Any + Send)) -> String {
+    let prefix = "the Code engine did not start: its start panicked";
+    match payload
+        .downcast_ref::<&str>()
+        .copied()
+        .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
+    {
+        Some(detail) => format!("{prefix}: {detail}"),
+        None => prefix.to_string(),
     }
 }
 
@@ -302,5 +350,67 @@ mod tests {
         boot.stop();
         release.send(()).expect("start is waiting");
         quiet(&rx);
+        assert_eq!(boot.reader().map(|r| r.is_some()), Ok(false));
+    }
+
+    #[test]
+    fn a_start_that_panics_fails_with_its_message_and_settles() {
+        let (tx, rx) = mpsc::channel();
+        let boot: Boot<Fake> = Boot::new();
+        boot.start(
+            || panic!("the store exploded"),
+            move || {
+                let _ = tx.send("settled");
+            },
+        );
+        assert_eq!(
+            next(&rx),
+            "settled",
+            "a panic settles too, so the error shows"
+        );
+        assert_eq!(
+            boot.reader().map(|r| r.is_some()),
+            Err(
+                "the Code engine did not start: its start panicked: the store exploded".to_string()
+            )
+        );
+    }
+
+    #[test]
+    fn a_start_thread_that_does_not_spawn_fails_with_its_error_and_settles() {
+        let (tx, rx) = mpsc::channel();
+        let ran = tx.clone();
+        let boot: Boot<Fake> = Boot::new();
+        boot.start_on(
+            |_job| Err(io::Error::other("no threads left")),
+            move || {
+                let _ = ran.send("ran");
+                Err("unreachable".into())
+            },
+            move || {
+                let _ = tx.send("settled");
+            },
+        );
+        assert_eq!(next(&rx), "settled");
+        assert_eq!(
+            boot.reader().map(|r| r.is_some()),
+            Err("the Code engine did not start: no thread for it: no threads left".to_string())
+        );
+        quiet(&rx);
+    }
+
+    #[test]
+    fn a_panic_message_reads_a_formatted_or_unknown_payload() {
+        let detail = String::from("a formatted panic");
+        let formatted: Box<dyn Any + Send> = Box::new(detail);
+        assert_eq!(
+            panic_message(&*formatted),
+            "the Code engine did not start: its start panicked: a formatted panic"
+        );
+        let unknown: Box<dyn Any + Send> = Box::new(7_u8);
+        assert_eq!(
+            panic_message(&*unknown),
+            "the Code engine did not start: its start panicked"
+        );
     }
 }
