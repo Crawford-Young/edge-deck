@@ -224,16 +224,17 @@ describe('denseLabelRoom', () => {
 
   it.each([
     // [name, depth, tag, width, below], flow px, worked by hand: a root is sized at zoom 1/3
-    // (scale 8/3), a hub at natural size; a tag adds its line and the halo's reach to the gap.
-    ['worker', 0, null, 210, 76],
+    // (scale 8/3), a hub at natural size. The tag's line and the halo's reach are always kept,
+    // so the width is the wider of name and tag, and below is the same for every name.
     ['worker', 0, NEEDS_YOU_TAG, 288, 160],
-    ['ab', 0, null, 72, 76],
+    ['ab', 0, NEEDS_YOU_TAG, 288, 160],
     ['ab', 0, BLOCKED_TAG, 240, 160],
-    ['worker', 1, null, 78.75, 31],
-    ['worker', 2, NEEDS_YOU_TAG, 117, 62.5],
+    ['worker', 1, NEEDS_YOU_TAG, 117, 62.5],
+    ['worker', 2, BLOCKED_TAG, 90, 62.5],
     ['lead', 1, BLOCKED_TAG, 90, 62.5],
-    [LONG, 0, null, 288, 76],
-    [LONG, 1, null, 160, 31],
+    ['abcdefghijk', 1, NEEDS_YOU_TAG, 135, 62.5],
+    [LONG, 0, BLOCKED_TAG, 288, 160],
+    [LONG, 1, BLOCKED_TAG, 160, 62.5],
   ] as const)('%s at depth %i with tag %s: %f wide, %f below', (name, depth, tag, width, below) => {
     const room = denseLabelRoom(name, depth, tag)
     expect(room.width).toBeCloseTo(width, 9)
@@ -248,8 +249,11 @@ describe('denseLabelRoom', () => {
 
 describe('denseLabelLineMaxPx', () => {
   it.each([
-    // [room width, depth, scale, unscaled max-width]
-    [210, 0, 1, 78.75],
+    // [room width, depth, scale, unscaled max-width]: from the floor in (scale up to 8/3 for a
+    // root, 1 for a hub) the line draws exactly as wide as its room.
+    [210, 0, 1, 210],
+    [288, 0, 1, 288],
+    [288, 0, 2, 144],
     [210, 0, 8 / 3, 78.75],
     // Below the fit floor a root's label grows past its room, never past the root cap.
     [210, 0, 4, 72],

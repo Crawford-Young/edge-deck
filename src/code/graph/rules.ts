@@ -155,29 +155,27 @@ export interface DenseLabelRoom {
 /**
  * The room a dense root's or hub's label takes, flow px, at the lowest zoom it shows (a root at
  * MIN_DENSE_FIT_ZOOM, a hub at DENSE_ALL_LABELS_ZOOM), where it is widest and tallest: its name
- * and, when it needs you, `tag` (`null` when it doesn't) under the halo. The width is the
- * estimated text (`labelTextPx`), capped at the depth's maximum.
+ * and its web's `tag` line under the halo. The tag and halo are kept whether it waits or not, so
+ * a wait never re-lays out. The width is the wider estimated line (`labelTextPx`), capped at the
+ * depth's maximum.
  */
-export const denseLabelRoom = (name: string, depth: number, tag: string | null): DenseLabelRoom => {
+export const denseLabelRoom = (name: string, depth: number, tag: string): DenseLabelRoom => {
   const scale = roomScale(depth)
   const zoom = depth === 0 ? MIN_DENSE_FIT_ZOOM : DENSE_ALL_LABELS_ZOOM
-  const text = Math.max(labelTextPx(name), tag === null ? 0 : labelTextPx(tag))
-  const lines = tag === null ? 1 : 2
+  const text = Math.max(labelTextPx(name), labelTextPx(tag))
   return {
     width: Math.min(text * scale, denseLabelMaxPx(depth)),
-    below:
-      denseLabelGapPx(tag === null ? undefined : haloWidthPx(zoom)) +
-      lines * LABEL_FONT_PX * LABEL_LINE_HEIGHT * scale,
+    below: denseLabelGapPx(haloWidthPx(zoom)) + 2 * LABEL_FONT_PX * LABEL_LINE_HEIGHT * scale,
   }
 }
 
 /**
- * A dense label line's unscaled max-width at `scale`, px: it stays inside `roomWidth` from the
- * zoom its room was sized at in (its scale only shrinks there), and below the fit floor, where a
- * root's label keeps growing, it never draws wider than the root cap.
+ * A dense label line's unscaled max-width at `scale`, px: from the zoom its room was sized at in,
+ * it draws as wide as `roomWidth` and no wider. Below the fit floor, where a root's label keeps
+ * growing, it keeps its floor width until that reaches the root cap, never past it.
  */
 export const denseLabelLineMaxPx = (roomWidth: number, depth: number, scale: number): number =>
-  Math.min(roomWidth / roomScale(depth), denseLabelMaxPx(depth) / scale)
+  Math.min(roomWidth / Math.min(scale, roomScale(depth)), denseLabelMaxPx(depth) / scale)
 
 export const nodeSizePx = (depth: number, dense: boolean): number => {
   if (!dense) return depth === 0 ? ROOT_NODE_PX : DEFAULT_NODE_PX
