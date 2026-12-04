@@ -235,7 +235,7 @@ function Web({ islands }: { islands: readonly CloudIsland[] }) {
       minZoom={MIN_ZOOM}
       maxZoom={MAX_ZOOM}
       forceColorMode="dark"
-      // See AgentWeb's onMoveStart note: the press itself must start the pan.
+      // See useAutoFit's onMoveStart note: the press itself must start the pan.
       paneDragThreshold={0}
       fitView
       // Stable between layouts, so React Flow's prop sync never swaps out a queued auto-fit.
