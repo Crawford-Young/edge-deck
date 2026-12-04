@@ -7,6 +7,7 @@ import { MAX_ZOOM, MIN_ZOOM } from './AgentWeb'
 import { CloudNode, type CloudFlowNode, type CloudNodeData } from './CloudNode'
 import {
   DENSE_ALL_LABELS_ZOOM,
+  DENSE_ROOT_LABEL_MAX_PX,
   HALO_SCREEN_PX,
   HUB_CHILD_COUNT,
   LABEL_FONT_PX,
@@ -247,6 +248,31 @@ describe('CloudNode, dense look', () => {
     expect(label()?.style.marginTop).toBe(`${LABEL_GAP_PX}px`)
     expect(label()?.style.lineHeight).toBe(String(LABEL_LINE_HEIGHT))
   })
+
+  it.each([0.2, 1 / 3, 1, 2])(
+    'ellipsises a long root title at DENSE_ROOT_LABEL_MAX_PX flow px wide, scale included, at zoom %f',
+    (zoom) => {
+      const title = 'A synthetic session title long enough to run far past its island'
+      setZoom(zoom)
+      renderNode(node({ title }), true)
+      const el = label() as HTMLElement
+      const name = [...el.children].find((c) => c.textContent === title) as HTMLElement
+      const scale = Number(/scale\(([\d.e+-]+)\)/.exec(el.style.transform)?.[1])
+      expect(Number.parseFloat(name.style.maxWidth) * scale).toBeCloseTo(DENSE_ROOT_LABEL_MAX_PX, 6)
+      expect(name).toHaveClass('truncate')
+    },
+  )
+
+  it.each([0.2, 1 / 3, 1, 2])(
+    "hangs a blocked session's label LABEL_GAP_PX clear of its halo at zoom %f",
+    (zoom) => {
+      setZoom(zoom)
+      renderNode(node({ status: 'blocked' }), true)
+      // The library draws the halo's ring one width off the disc, so it reaches two widths out.
+      const reach = 2 * Number.parseFloat(ring().style.getPropertyValue('--agent-node-halo'))
+      expect(Number.parseFloat(label()?.style.marginTop ?? '') - reach).toBeCloseTo(LABEL_GAP_PX, 6)
+    },
+  )
 
   it("scales a root's label up when zoomed out so it stays legible", () => {
     setZoom(0.25)

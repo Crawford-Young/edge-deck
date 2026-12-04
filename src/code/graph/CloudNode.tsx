@@ -4,9 +4,10 @@ import type { CloudNode as CloudSession, CloudStatus } from '../types'
 import { cloudState } from './cloudLayout'
 import {
   LABEL_FONT_PX,
-  LABEL_GAP_PX,
   LABEL_LINE_HEIGHT,
   denseLabel,
+  denseLabelGapPx,
+  denseLabelMaxPx,
   haloWidthPx,
   isHub,
   labelScale,
@@ -95,15 +96,18 @@ export function CloudNode({ data }: NodeProps<CloudFlowNode>) {
           aria-hidden="true"
           className="absolute top-full flex flex-col items-center font-semibold whitespace-nowrap text-foreground"
           style={{
-            // layout.ts counts this gap and line height in DENSE_LABEL_BELOW_PX.
-            marginTop: LABEL_GAP_PX,
+            // layout.ts counts this gap (clear of the halo), line height and width in its
+            // dense label footprint.
+            marginTop: denseLabelGapPx(haloWidth),
             fontSize: LABEL_FONT_PX,
             lineHeight: LABEL_LINE_HEIGHT,
             transform: `scale(${scale})`,
             transformOrigin: 'top center',
           }}
         >
-          <span>{node.title}</span>
+          <span className="truncate" style={{ maxWidth: denseLabelMaxPx(node.depth) / scale }}>
+            {node.title}
+          </span>
           {shown === 'name-and-tag' && <span className="text-warning">blocked</span>}
         </span>
       )}

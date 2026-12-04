@@ -78,6 +78,34 @@ export const labelScale = (zoom: number): number =>
 /** The `haloWidth`, flow px, that draws the needs-you halo HALO_SCREEN_PX wide at `zoom`. */
 export const haloWidthPx = (zoom: number): number => HALO_SCREEN_PX / zoom
 
+/** The library draws the halo's ring one `haloWidth` off the disc and one wide (ui 0.41). */
+const HALO_REACH_WIDTHS = 2
+
+/** How far the needs-you halo reaches past the disc at `zoom`, flow px. */
+export const haloReachPx = (zoom: number): number => HALO_REACH_WIDTHS * haloWidthPx(zoom)
+
+/**
+ * Dense look: the space between a disc and the label under it, flow px. A node drawing the halo
+ * (`haloWidth` set) hangs its label LABEL_GAP_PX past the halo's reach, so the outline never runs
+ * under its own name.
+ */
+export const denseLabelGapPx = (haloWidth: number | undefined): number =>
+  LABEL_GAP_PX + HALO_REACH_WIDTHS * (haloWidth ?? 0)
+
+/**
+ * Dense look: the widest a root's label draws, flow px, at every zoom; a longer name is
+ * ellipsised. The label is enlarged below DENSE_ALL_LABELS_ZOOM, so its unscaled width is capped
+ * at this over `labelScale`: it never leaves the room the layout keeps for it, at whatever zoom.
+ * At a fit near MIN_DENSE_FIT_ZOOM that is about 96px on screen.
+ */
+export const DENSE_ROOT_LABEL_MAX_PX = 288
+/** Dense look: the widest a hub's label draws, flow px; it only shows at natural size. */
+export const DENSE_HUB_LABEL_MAX_PX = 160
+
+/** Dense look: the widest a named node's label draws, flow px, at every zoom. */
+export const denseLabelMaxPx = (depth: number): number =>
+  depth === 0 ? DENSE_ROOT_LABEL_MAX_PX : DENSE_HUB_LABEL_MAX_PX
+
 export const nodeSizePx = (depth: number, dense: boolean): number => {
   if (!dense) return depth === 0 ? ROOT_NODE_PX : DEFAULT_NODE_PX
   return Math.max(DENSE_MIN_NODE_PX, DENSE_ROOT_NODE_PX - depth * DENSE_SHRINK_PER_DEPTH_PX)

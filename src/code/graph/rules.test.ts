@@ -6,10 +6,13 @@ import {
   DENSE_NODE_COUNT,
   HALO_SCREEN_PX,
   HUB_CHILD_COUNT,
+  LABEL_GAP_PX,
   MIN_TAP_PX,
   ROOT_NODE_PX,
   TAP_SLOP_PX,
   childCounts,
+  denseLabelGapPx,
+  haloReachPx,
   haloWidthPx,
   isDense,
   isRootOrHub,
@@ -127,8 +130,23 @@ describe('haloWidthPx', () => {
     },
   )
 
-  it('is a visible width: at least 2px on screen', () => {
-    expect(HALO_SCREEN_PX).toBeGreaterThanOrEqual(2)
+  it.each([0.1, 1 / 3, 1, 2.4])(
+    'reaches twice its width past the disc at zoom %f: its ring and the gap inside it (ui 0.41)',
+    (zoom) => {
+      expect(haloReachPx(zoom)).toBeCloseTo(2 * haloWidthPx(zoom), 9)
+    },
+  )
+
+  it.each([0.1, 1 / 3, 1, 2.4])(
+    'leaves a needs-you label LABEL_GAP_PX clear of the halo at zoom %f',
+    (zoom) => {
+      const gap = denseLabelGapPx(haloWidthPx(zoom))
+      expect(gap - haloReachPx(zoom)).toBeCloseTo(LABEL_GAP_PX, 9)
+    },
+  )
+
+  it('leaves a label with no halo LABEL_GAP_PX under its disc', () => {
+    expect(denseLabelGapPx(undefined)).toBe(LABEL_GAP_PX)
   })
 })
 

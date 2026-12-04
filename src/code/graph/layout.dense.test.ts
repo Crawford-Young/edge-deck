@@ -11,19 +11,24 @@ import {
   COLLIDE_GAP_PX,
   DENSE_COLLIDE_GAP_PX,
   DENSE_ISLAND_GAP_PX,
-  DENSE_LABEL_BELOW_PX,
   ISLAND_GAP_PX,
   LINK_DISTANCE_PX,
   layoutWeb,
 } from './layout'
-import type { IslandLayout } from './layout'
+import type { IslandLayout, Point } from './layout'
 import {
+  DENSE_ALL_LABELS_ZOOM,
   DENSE_MIN_NODE_PX,
+  HUB_CHILD_COUNT,
   LABEL_FONT_PX,
-  LABEL_GAP_PX,
   LABEL_LINE_HEIGHT,
   MIN_DENSE_FIT_ZOOM,
   MIN_LABEL_SCREEN_PX,
+  denseLabel,
+  denseLabelGapPx,
+  denseLabelMaxPx,
+  haloReachPx,
+  haloWidthPx,
   labelScale,
   nodeKey,
   nodeSizePx,
@@ -144,40 +149,113 @@ describe('the normal look is untouched by the dense tuning', () => {
   })
 })
 
-describe('dense label footprint in island bounds', () => {
-  it("is the label's height below its disc at the floor zoom, its tallest at any fit", () => {
-    const lineHeight = LABEL_FONT_PX * LABEL_LINE_HEIGHT
-    expect(DENSE_LABEL_BELOW_PX).toBeCloseTo(
-      LABEL_GAP_PX + lineHeight * labelScale(MIN_DENSE_FIT_ZOOM),
-      6,
-    )
+/** Every zoom a dense label is drawn at that a whole-web fit can land on, up to the closest in. */
+const LABEL_ZOOMS = [MIN_DENSE_FIT_ZOOM, 0.5, DENSE_ALL_LABELS_ZOOM, 1, 2, MAX_ZOOM]
+
+interface Box {
+  readonly left: number
+  readonly top: number
+  readonly right: number
+  readonly bottom: number
+}
+
+/**
+ * Where a node's dense label draws at `zoom`, flow px, or null when it is unnamed there: the
+ * nodes' own rules (`denseLabel`, `labelScale`, `denseLabelGapPx`), for a node that needs you
+ * (its halo pushes the label down and "needs you" adds a line), with a name long enough to be
+ * ellipsised at `denseLabelMaxPx`.
+ */
+const labelBox = (p: Point, depth: number, hub: boolean, zoom: number): Box | null => {
+  const shown = denseLabel(depth, hub, 'needs_you', zoom)
+  if (shown === 'none') return null
+  const scale = depth === 0 ? labelScale(zoom) : 1
+  const lines = shown === 'name-and-tag' ? 2 : 1
+  const top = p.y + nodeSizePx(depth, true) / 2 + denseLabelGapPx(haloWidthPx(zoom))
+  const half = denseLabelMaxPx(depth) / 2
+  return {
+    left: p.x - half,
+    right: p.x + half,
+    top,
+    bottom: top + lines * LABEL_FONT_PX * LABEL_LINE_HEIGHT * scale,
+  }
+}
+
+/** Every disc and every label of `island` at every zoom in LABEL_ZOOMS. */
+const drawn = (island: Island, out: IslandLayout): Box[] => {
+  const children = new Map<number, number>()
+  for (const e of island.edges) children.set(e.parent, (children.get(e.parent) ?? 0) + 1)
+  return island.agents.flatMap((a) => {
+    const p = out.positions.get(nodeKey(island.sessionId, a.id))
+    if (!p) throw new Error(`no position for ${a.id}`)
+    const r = nodeSizePx(a.depth, true) / 2
+    const disc = { left: p.x - r, right: p.x + r, top: p.y - r, bottom: p.y + r }
+    const hub = (children.get(a.id) ?? 0) >= HUB_CHILD_COUNT
+    const labels = LABEL_ZOOMS.flatMap((z) => labelBox(p, a.depth, hub, z) ?? [])
+    return [disc, ...labels]
+  })
+}
+
+/** A root with `children` leaves: a small island whose root label is wider than its discs. */
+const fan = (sessionId: string, children: number): Island => tree(sessionId, children + 1, children)
+
+describe.each([
+  ['a bushy island of 120', [tree('s-1', 120, 8)]],
+  ['six islands of 20 at branch 3', islands(6, 20, 3)],
+  ['a root and one child', [fan('s-1', 1)]],
+  ['a root with three children (a hub)', [fan('s-1', 3)]],
+  ['three small islands side by side', [fan('s-1', 3), fan('s-2', 1), fan('s-3', 4)]],
+])('dense label footprint in the island bounds of %s', (_name, web) => {
+  const out = layoutWeb(web, { dense: true })
+
+  it("holds every root's and hub's label, a long name included, at every zoom from the fit floor", () => {
+    web.forEach((island, i) => {
+      const placed = out[i] as IslandLayout
+      for (const box of drawn(island, placed)) {
+        expect(box.left).toBeGreaterThanOrEqual(placed.bounds.x - 1e-6)
+        expect(box.right).toBeLessThanOrEqual(right(placed) + 1e-6)
+        expect(box.top).toBeGreaterThanOrEqual(placed.bounds.y - 1e-6)
+        expect(box.bottom).toBeLessThanOrEqual(bottom(placed) + 1e-6)
+      }
+    })
   })
 
-  it("reaches below a lone root's disc by the label footprint", () => {
-    const [out] = layoutWeb([tree('s-1', 1, 3)], { dense: true })
-    if (!out) throw new Error('no layout')
-    const p = out.positions.get(nodeKey('s-1', 1))
-    if (!p) throw new Error('no root position')
-    expect(bottom(out)).toBeCloseTo(p.y + nodeSizePx(0, true) / 2 + DENSE_LABEL_BELOW_PX, 6)
+  it('reserves nothing past what is drawn: a hub keeps room for its natural-size label only', () => {
+    web.forEach((island, i) => {
+      const placed = out[i] as IslandLayout
+      const boxes = drawn(island, placed)
+      expect(placed.bounds.x).toBeCloseTo(Math.min(...boxes.map((b) => b.left)), 6)
+      expect(right(placed)).toBeCloseTo(Math.max(...boxes.map((b) => b.right)), 6)
+      expect(placed.bounds.y).toBeCloseTo(Math.min(...boxes.map((b) => b.top)), 6)
+      expect(bottom(placed)).toBeCloseTo(Math.max(...boxes.map((b) => b.bottom)), 6)
+    })
   })
+})
 
-  it('holds every root and hub label inside its island in a bushy dense web', () => {
-    const island = tree('s-1', 120, 8)
-    const [out] = layoutWeb([island], { dense: true })
-    if (!out) throw new Error('no layout')
-    const children = new Map<number, number>()
-    for (const e of island.edges) children.set(e.parent, (children.get(e.parent) ?? 0) + 1)
-    const labelled = island.agents.filter((a) => a.depth === 0 || (children.get(a.id) ?? 0) >= 3)
-    expect(labelled.length).toBeGreaterThan(1)
-    for (const a of labelled) {
-      const p = out.positions.get(nodeKey('s-1', a.id))
-      if (!p) throw new Error(`no position for ${a.id}`)
-      const labelBottom = p.y + nodeSizePx(a.depth, true) / 2 + DENSE_LABEL_BELOW_PX
-      expect(labelBottom).toBeLessThanOrEqual(bottom(out) + 1e-6)
-    }
+describe.each([
+  ['one island of 120 agents at branch 8', [tree('s-1', 120, 8)]],
+  ['six islands of 20 agents at branch 3', islands(6, 20, 3)],
+  ['six islands of 20 agents at branch 8', islands(6, 20, 8)],
+])('the needs-you halo in a dense web of %s', (_name, web) => {
+  it('never reaches a neighbouring disc at any zoom from the fit floor', () => {
+    const out = layoutWeb(web, { dense: true })
+    const reach = haloReachPx(MIN_DENSE_FIT_ZOOM)
+    web.forEach((island, i) => {
+      const discs = island.agents.map((a) => ({
+        p: (out[i] as IslandLayout).positions.get(nodeKey(island.sessionId, a.id)) as Point,
+        r: nodeSizePx(a.depth, true) / 2,
+      }))
+      discs.forEach((a, ai) => {
+        for (const b of discs.slice(ai + 1)) {
+          const gap = Math.hypot(a.p.x - b.p.x, a.p.y - b.p.y) - a.r - b.r
+          expect(gap).toBeGreaterThan(reach)
+        }
+      })
+    })
   })
+})
 
-  it('leaves an unlabelled leaf out: a lone leaf-only bound is its disc', () => {
+describe('an unlabelled leaf', () => {
+  it('adds no label room: a lone leaf-only bound is its disc', () => {
     // Agent 2 has no children and is not a root, so only its disc counts.
     const island: Island = {
       sessionId: 's-1',
@@ -189,5 +267,6 @@ describe('dense label footprint in island bounds', () => {
     const [out] = layoutWeb([island], { dense: true })
     if (!out) throw new Error('no layout')
     expect(out.bounds.height).toBeCloseTo(nodeSizePx(3, true), 6)
+    expect(out.bounds.width).toBeCloseTo(nodeSizePx(3, true), 6)
   })
 })
