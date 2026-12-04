@@ -35,11 +35,13 @@ export const CLUSTER_PAD_PX = 48
 export const TAP_ZOOM_MARGIN = 1.1
 /** Fit, cluster and tap-zoom animation length, ms. */
 export const VIEW_ANIMATION_MS = 300
+/** React Flow 12's fitView padding: the frame is 1/(1 + this) of the view. */
+const XYFLOW_FIT_PADDING = 0.1
 /**
  * Room fitView leaves on each side of what it frames, as a share of the view: the frame fills
  * 1/1.1 of it (React Flow 12's padding 0.1; from 13 a bare number is pixels).
  */
-export const FIT_PADDING = `${(100 * 0.1) / 2.2}%`
+export const FIT_PADDING = `${(100 * XYFLOW_FIT_PADDING) / (2 * (1 + XYFLOW_FIT_PADDING))}%`
 /** Far enough out to frame a large run. */
 export const MIN_ZOOM = 0.1
 /** The Re-fit button's size in the canvas's top-right corner, screen px. */

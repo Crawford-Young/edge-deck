@@ -256,14 +256,14 @@ describe('AgentsPanel cloud roster states', () => {
     ).toBeVisible()
   })
 
-  it('keeps the status line to one line: truncated with an ellipsis, clear of Re-fit', () => {
+  it('keeps the status line to one line, truncated, with no tooltip, clear of Re-fit', () => {
     const reason = 'a very long reason '.repeat(20).trim()
     const down = cloud({ status: 'unavailable', reason, writtenAtMs: null, islands: [] })
     render(<AgentsPanel islands={[]} liveAgents={0} cloud={down} />)
     fireEvent.click(tab('Cloud'))
     const line = within(region()).getByText(`Cloud roster unavailable: ${reason}`)
     expect(line).toHaveClass('truncate', 'min-w-0')
-    expect(line).toHaveAttribute('title', `Cloud roster unavailable: ${reason}`)
+    expect(line).not.toHaveAttribute('title')
     // The band ends 128px from the right: Re-fit is 96px plus React Flow's 15px panel margin.
     expect(line.parentElement).toHaveClass('right-32')
   })
