@@ -22,9 +22,9 @@ export const SETTLE_TICKS = 300
 /** Minimum horizontal space between two islands' bounds, px. */
 export const ISLAND_GAP_PX = 160
 /**
- * Dense look: minimum horizontal space between two islands' bounds, px. Islands sit in one row,
- * so a many-island web is as wide as its gaps let it be; this still keeps the two cluster targets'
- * 48px pads (`CLUSTER_PAD_PX`) 16px apart.
+ * Dense look: minimum space between two islands' bounds, beside or between rows, px. A many-island
+ * web is as wide as its gaps let it be; this still keeps the two cluster targets' 48px pads
+ * (`CLUSTER_PAD_PX`) 16px apart.
  */
 export const DENSE_ISLAND_GAP_PX = 112
 /**
@@ -318,46 +318,188 @@ const moveTo = (layout: IslandLayout, x: number): IslandLayout => {
   }
 }
 
-const rightOf = (layout: IslandLayout): number => layout.bounds.x + layout.bounds.width
+/** Translate a whole island by (dx, dy); inner offsets are unchanged. */
+const moveBy = (layout: IslandLayout, dx: number, dy: number): IslandLayout => ({
+  sessionId: layout.sessionId,
+  positions: new Map([...layout.positions].map(([k, p]) => [k, { x: p.x + dx, y: p.y + dy }])),
+  bounds: { ...layout.bounds, x: layout.bounds.x + dx, y: layout.bounds.y + dy },
+})
+
+const rightOf = (bounds: Bounds): number => bounds.x + bounds.width
+const bottomOf = (bounds: Bounds): number => bounds.y + bounds.height
+
+interface Entry {
+  layout: IslandLayout
+  /** Where the island's survivors sit; null for an all-new island. */
+  readonly anchor: Point | null
+}
+
+/**
+ * Normal look: islands with survivors keep their place unless a left neighbour grew into them:
+ * walking left to right, each is pushed right just enough to keep the gap. Nothing is pulled
+ * left, so a shrink or an unchanged refetch moves nothing. All-new islands go side by side to the
+ * right of everything placed.
+ */
+const packRow = (entries: readonly Entry[]): IslandLayout[] => {
+  const kept = entries
+    .flatMap((entry) => (entry.anchor === null ? [] : [{ entry, anchor: entry.anchor.x }]))
+    .sort((a, b) => a.anchor - b.anchor)
+  let cursor = 0
+  let minX = -Infinity
+  for (const { entry } of kept) {
+    if (entry.layout.bounds.x < minX - PACK_TOLERANCE_PX) entry.layout = moveTo(entry.layout, minX)
+    minX = rightOf(entry.layout.bounds) + ISLAND_GAP_PX
+    cursor = Math.max(cursor, minX)
+  }
+  return entries.map((entry) => {
+    if (entry.anchor !== null) return entry.layout
+    const placed = moveTo(entry.layout, cursor)
+    cursor += placed.bounds.width + ISLAND_GAP_PX
+    return placed
+  })
+}
+
+/**
+ * Dense look: the Edge's Agents pane (1130x534) less a whole-web fit's padding (AgentWeb's
+ * FIT_FRAME_PADDING: 51 each side, 127 above for Re-fit, 24 below), screen px. Rows are sized
+ * to fill it.
+ */
+export const DENSE_FIT_VIEW_PX = { width: 1028, height: 383 } as const
+/** A fit frames each island's cluster target: its bounds padded this much (CLUSTER_PAD_PX). */
+export const FIT_FRAME_PAD_PX = 48
+
+/** The zoom a whole-web fit of `layouts` lands on in the Agents pane, before React Flow clamps it. */
+export const denseFitZoom = (layouts: readonly IslandLayout[]): number => {
+  const boxes = layouts.map((l) => l.bounds)
+  const width = Math.max(...boxes.map(rightOf)) - Math.min(...boxes.map((b) => b.x))
+  const height = Math.max(...boxes.map(bottomOf)) - Math.min(...boxes.map((b) => b.y))
+  return Math.min(
+    DENSE_FIT_VIEW_PX.width / (width + 2 * FIT_FRAME_PAD_PX),
+    DENSE_FIT_VIEW_PX.height / (height + 2 * FIT_FRAME_PAD_PX),
+  )
+}
+
+/** Whether two islands come closer than DENSE_ISLAND_GAP_PX on both axes. */
+const clashes = (a: Bounds, b: Bounds): boolean =>
+  a.x < rightOf(b) + DENSE_ISLAND_GAP_PX - PACK_TOLERANCE_PX &&
+  b.x < rightOf(a) + DENSE_ISLAND_GAP_PX - PACK_TOLERANCE_PX &&
+  a.y < bottomOf(b) + DENSE_ISLAND_GAP_PX - PACK_TOLERANCE_PX &&
+  b.y < bottomOf(a) + DENSE_ISLAND_GAP_PX - PACK_TOLERANCE_PX
+
+/**
+ * Dense look: islands with survivors keep their place unless a grown island now crowds them.
+ * Walking them left to right, each moves right or down, whichever is shorter, just far enough to
+ * keep the gap to every island already walked. Nothing moves left or up, so a shrink, a departure
+ * or an unchanged refetch moves nothing.
+ */
+const keepSurvivors = (entries: readonly Entry[]): IslandLayout[] => {
+  const kept = entries
+    .flatMap((entry) => (entry.anchor === null ? [] : [{ entry, anchor: entry.anchor }]))
+    .sort((a, b) => a.anchor.x - b.anchor.x || a.anchor.y - b.anchor.y)
+  const placed: IslandLayout[] = []
+  for (const { entry } of kept) {
+    let layout = entry.layout
+    // Each walked island is cleared at most once: a move never comes back left or up.
+    for (
+      let hit = placed.find((p) => clashes(layout.bounds, p.bounds));
+      hit !== undefined;
+      hit = placed.find((p) => clashes(layout.bounds, p.bounds))
+    ) {
+      const dx = rightOf(hit.bounds) + DENSE_ISLAND_GAP_PX - layout.bounds.x
+      const dy = bottomOf(hit.bounds) + DENSE_ISLAND_GAP_PX - layout.bounds.y
+      layout = dx <= dy ? moveBy(layout, dx, 0) : moveBy(layout, 0, dy)
+    }
+    entry.layout = layout
+    placed.push(layout)
+  }
+  return placed
+}
+
+/**
+ * Where a new island of `size` goes among `boxes`: the first spot in reading order right of a
+ * placed island, top-aligned with it, that keeps the gap to every island and ends within `limit`
+ * of the web's left edge; else a new row under everything.
+ */
+const spotFor = (boxes: readonly Bounds[], size: Bounds, limit: number): Point => {
+  if (boxes.length === 0) return { x: 0, y: 0 }
+  const left = Math.min(...boxes.map((b) => b.x))
+  const fits = (p: Point): boolean =>
+    p.x + size.width <= left + limit + PACK_TOLERANCE_PX &&
+    !boxes.some((b) => clashes({ ...size, ...p }, b))
+  const beside = boxes
+    .map((b) => ({ x: rightOf(b) + DENSE_ISLAND_GAP_PX, y: b.y }))
+    .filter(fits)
+    .sort((a, b) => a.y - b.y || a.x - b.x)
+  return beside[0] ?? { x: left, y: Math.max(...boxes.map(bottomOf)) + DENSE_ISLAND_GAP_PX }
+}
+
+/** Place the all-new islands, in order, around the `kept` ones; rows end at `limit`. */
+const placeNew = (
+  kept: readonly IslandLayout[],
+  fresh: readonly IslandLayout[],
+  limit: number,
+): IslandLayout[] => {
+  const boxes = kept.map((l) => l.bounds)
+  return fresh.map((layout) => {
+    const spot = spotFor(boxes, layout.bounds, limit)
+    const placed = moveBy(layout, spot.x - layout.bounds.x, spot.y - layout.bounds.y)
+    boxes.push(placed.bounds)
+    return placed
+  })
+}
+
+/**
+ * The row widths worth trying for `widths` in order, widest first: for each k, the widest run of
+ * k neighbours a gap apart, so every row holds at least k islands.
+ */
+const rowLimits = (widths: readonly number[]): number[] =>
+  widths.map((_, i) => {
+    const k = widths.length - i
+    let widest = 0
+    for (let start = 0; start + k <= widths.length; start++) {
+      const run = widths.slice(start, start + k).reduce((sum, w) => sum + w, 0)
+      widest = Math.max(widest, run + (k - 1) * DENSE_ISLAND_GAP_PX)
+    }
+    return widest
+  })
+
+/**
+ * Dense look: survivors keep their places (`keepSurvivors`) and new islands fill rows around
+ * them. One row while it fits the Agents pane at or above MIN_DENSE_FIT_ZOOM; past that, the row
+ * width that fits the whole web at the largest zoom (the fewest rows on a tie).
+ */
+const packRows = (entries: readonly Entry[]): IslandLayout[] => {
+  const kept = keepSurvivors(entries)
+  const fresh = entries.flatMap((e) => (e.anchor === null ? [e.layout] : []))
+  let best = placeNew(kept, fresh, Infinity)
+  const zoomOf = (placed: readonly IslandLayout[]) => denseFitZoom([...kept, ...placed])
+  if (fresh.length > 0 && zoomOf(best) < MIN_DENSE_FIT_ZOOM) {
+    let bestZoom = zoomOf(best)
+    for (const limit of rowLimits(entries.map((e) => e.layout.bounds.width))) {
+      const placed = placeNew(kept, fresh, limit)
+      const zoom = zoomOf(placed)
+      if (zoom > bestZoom) [best, bestZoom] = [placed, zoom]
+    }
+  }
+  let next = 0
+  return entries.map((e) => (e.anchor === null ? (best[next++] as IslandLayout) : e.layout))
+}
 
 export const layoutWeb = (
   islands: readonly Island[],
   options: LayoutOptions = {},
 ): IslandLayout[] => {
   const { previous, dense = false, tag = NEEDS_YOU_TAG } = options
-  const gap = dense ? DENSE_ISLAND_GAP_PX : ISLAND_GAP_PX
-  const entries = islands.map((island) => {
+  const entries: Entry[] = islands.map((island) => {
     const { nodes, positions, survivors } = settle(island, dense, previous, tag)
     const layout: IslandLayout = {
       sessionId: island.sessionId,
       positions,
       bounds: boundsOf(nodes),
     }
-    // Where the island's survivors sit orders the walk below; growth can't reorder it.
-    const anchor = survivors > 0 ? boundsOf(nodes.filter((n) => n.fx !== undefined)).x : null
-    return { layout, anchor }
+    // Where the island's survivors sit orders the walk; growth can't reorder it.
+    const pinned = survivors > 0 ? boundsOf(nodes.filter((n) => n.fx !== undefined)) : null
+    return { layout, anchor: pinned && { x: pinned.x, y: pinned.y } }
   })
-
-  // Islands with survivors keep their place unless a left neighbour grew into
-  // them: walking left to right, each is pushed right just enough to keep
-  // the look's gap. Nothing is pulled left, so a shrink or an unchanged refetch
-  // moves nothing.
-  const kept = entries
-    .flatMap((entry) => (entry.anchor === null ? [] : [{ entry, anchor: entry.anchor }]))
-    .sort((a, b) => a.anchor - b.anchor)
-  let cursor = 0
-  let minX = -Infinity
-  for (const { entry } of kept) {
-    if (entry.layout.bounds.x < minX - PACK_TOLERANCE_PX) entry.layout = moveTo(entry.layout, minX)
-    minX = rightOf(entry.layout) + gap
-    cursor = Math.max(cursor, minX)
-  }
-
-  // All-new islands go side by side to the right of everything placed.
-  return entries.map((entry) => {
-    if (entry.anchor !== null) return entry.layout
-    const placed = moveTo(entry.layout, cursor)
-    cursor += placed.bounds.width + gap
-    return placed
-  })
+  return dense ? packRows(entries) : packRow(entries)
 }
