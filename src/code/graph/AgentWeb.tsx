@@ -11,7 +11,7 @@ import {
   type NodeProps,
   type NodeTypes,
 } from '@xyflow/react'
-import { useEffect, useRef, useState } from 'react'
+import { useState } from 'react'
 import { focusTerminal } from '../../api'
 import type { Island } from '../types'
 import { AgentNode, type AgentFlowNode } from './AgentNode'
@@ -22,13 +22,13 @@ import {
   DENSE_MIN_NODE_PX,
   isDense,
   isRootOrHub,
-  isTapJitter,
   isTappable,
   MIN_TAP_PX,
   nodeKey,
   nodeSizePx,
   webCounts,
 } from './rules'
+import { useAutoFit } from './useAutoFit'
 
 /** Space between an island's layout bounds and its cluster target's edge, px. */
 export const CLUSTER_PAD_PX = 48
@@ -40,7 +40,7 @@ export const VIEW_ANIMATION_MS = 300
 const XYFLOW_FIT_PADDING = 0.1
 /**
  * Room fitView leaves on each side of what it frames, as a share of the view: the frame fills
- * 1/1.1 of it (React Flow 12's padding 0.1; from 13 a bare number is pixels).
+ * 1/1.1 of it (React Flow 12's padding, `XYFLOW_FIT_PADDING`; from 13 a bare number is pixels).
  */
 export const FIT_PADDING = `${(100 * XYFLOW_FIT_PADDING) / (2 * (1 + XYFLOW_FIT_PADDING))}%`
 /** Far enough out to frame a large run. */
@@ -63,15 +63,6 @@ export const FIT_FRAME_PADDING = {
   bottom: FIT_PADDING,
   left: FIT_PADDING,
 } as const
-
-/** Where a one-pointer press sits on screen; null for a wheel or a multi-touch, which are never taps. */
-const pointOf = (event: MouseEvent | TouchEvent): Point | null => {
-  if ('touches' in event) {
-    const [only, ...rest] = Array.from(event.touches)
-    return only && rest.length === 0 ? { x: only.clientX, y: only.clientY } : null
-  }
-  return event.type === 'wheel' ? null : { x: event.clientX, y: event.clientY }
-}
 
 type ClusterNodeData = Readonly<{ label: string }>
 type ClusterFlowNode = Node<ClusterNodeData, 'cluster'>
@@ -230,35 +221,7 @@ function Web({ islands }: { islands: readonly Island[] }) {
   const [state, setState] = useState<WebState>(() => lay(islands, [], null))
   const [failed, setFailed] = useState(false)
   // Auto-fit: on until the user moves the view, back on with Re-fit.
-  const autoFit = useRef(true)
-  const fitted = useRef(state.fit)
-
-  // A layout change re-frames the web unless the user has moved the view since the last fit.
-  // The mount fit is the `fitView` prop, so only later layouts land here.
-  useEffect(() => {
-    if (fitted.current === state.fit) return
-    fitted.current = state.fit
-    if (autoFit.current) void fitView({ ...state.fit, duration: VIEW_ANIMATION_MS })
-  }, [state.fit, fitView])
-
-  // React Flow hands d3-zoom's source event to onMove: the DOM event (pointer, wheel, touch)
-  // for a user gesture, null for fitView / setCenter (@xyflow/system src/xypanzoom/
-  // eventhandler.ts, createPanZoomStartHandler / createPanZoomHandler). onMoveStart only records
-  // where the press began: with `paneDragThreshold={0}` the pan starts on pointer down before
-  // anything moves (a larger threshold would start it, and onMoveStart, on the first move past
-  // it), so a still tap would count if it disarmed. onMove fires on every pointer move, so a
-  // jittery tap would count too; it disarms once the pointer has travelled TAP_SLOP_PX from the
-  // press, or at once for a wheel or a second finger (no tap reading).
-  const pressStart = useRef<Point | null>(null)
-  const onMoveStart = (event: MouseEvent | TouchEvent | null) => {
-    pressStart.current = event === null ? null : pointOf(event)
-  }
-  const onMove = (event: MouseEvent | TouchEvent | null) => {
-    if (event === null) return
-    const at = pointOf(event)
-    const from = pressStart.current
-    if (at === null || from === null || !isTapJitter(from, at)) autoFit.current = false
-  }
+  const autoFit = useAutoFit(state.fit)
 
   // A new snapshot: refresh node data; lay out again only when the shape changed.
   if (state.islands !== islands) {
@@ -275,7 +238,7 @@ function Web({ islands }: { islands: readonly Island[] }) {
 
   const onNodeClick: NodeMouseHandler<WebNode> = (_event, node) => {
     if (node.type === 'cluster') {
-      autoFit.current = false
+      autoFit.stop()
       // The cluster's own box holds its nodes' labels; its members' discs would cut them off.
       void fitView({
         nodes: [{ id: node.id }],
@@ -287,7 +250,7 @@ function Web({ islands }: { islands: readonly Island[] }) {
     const { agent, dense } = node.data
     const size = nodeSizePx(agent.depth, dense)
     if (!isTappable(size, getZoom())) {
-      autoFit.current = false
+      autoFit.stop()
       void setCenter(node.position.x, node.position.y, {
         zoom: (MIN_TAP_PX / size) * TAP_ZOOM_MARGIN,
         duration: VIEW_ANIMATION_MS,
@@ -309,11 +272,9 @@ function Web({ islands }: { islands: readonly Island[] }) {
       nodeOrigin={NODE_ORIGIN}
       onNodesChange={onNodesChange}
       onNodeClick={onNodeClick}
-      onMoveStart={onMoveStart}
-      onMove={onMove}
-      onNodeDragStart={() => {
-        autoFit.current = false
-      }}
+      onMoveStart={autoFit.onMoveStart}
+      onMove={autoFit.onMove}
+      onNodeDragStart={autoFit.stop}
       nodesConnectable={false}
       nodesFocusable={false}
       disableKeyboardA11y
@@ -333,15 +294,7 @@ function Web({ islands }: { islands: readonly Island[] }) {
       className="[--xy-background-color:transparent] [--xy-edge-stroke:theme(colors.muted.foreground/50%)]"
     >
       <Panel position="top-right">
-        <Button
-          type="button"
-          variant="outline"
-          size="touch"
-          onClick={() => {
-            autoFit.current = true
-            void fitView({ ...state.fit, duration: VIEW_ANIMATION_MS })
-          }}
-        >
+        <Button type="button" variant="outline" size="touch" onClick={autoFit.refit}>
           Re-fit
         </Button>
       </Panel>
