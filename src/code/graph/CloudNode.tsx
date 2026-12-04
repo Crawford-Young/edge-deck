@@ -3,11 +3,13 @@ import { Handle, Position, useViewportStore, type Node, type NodeProps } from '@
 import type { CloudNode as CloudSession, CloudStatus } from '../types'
 import { cloudState } from './cloudLayout'
 import {
+  BLOCKED_TAG,
   LABEL_FONT_PX,
   LABEL_LINE_HEIGHT,
   denseLabel,
   denseLabelGapPx,
-  denseLabelMaxPx,
+  denseLabelLineMaxPx,
+  denseLabelRoom,
   haloWidthPx,
   isHub,
   labelScale,
@@ -59,6 +61,13 @@ export function CloudNode({ data }: NodeProps<CloudFlowNode>) {
     node.status === 'blocked' ? haloWidthPx(s.transform[2]) : undefined,
   )
   const size = nodeSizePx(node.depth, dense)
+  // Both lines stay inside the room layout.ts keeps for this label (`denseLabelRoom`).
+  const room = denseLabelRoom(
+    node.title,
+    node.depth,
+    node.status === 'blocked' ? BLOCKED_TAG : null,
+  )
+  const lineMax = denseLabelLineMaxPx(room.width, node.depth, scale)
   const { words, variant } = STATUS[node.status]
   const ring = {
     name: node.title,
@@ -105,10 +114,14 @@ export function CloudNode({ data }: NodeProps<CloudFlowNode>) {
             transformOrigin: 'top center',
           }}
         >
-          <span className="truncate" style={{ maxWidth: denseLabelMaxPx(node.depth) / scale }}>
+          <span className="truncate" style={{ maxWidth: lineMax }}>
             {node.title}
           </span>
-          {shown === 'name-and-tag' && <span className="text-warning">blocked</span>}
+          {shown === 'name-and-tag' && (
+            <span className="truncate text-warning" style={{ maxWidth: lineMax }}>
+              {BLOCKED_TAG}
+            </span>
+          )}
         </span>
       )}
       <Handle

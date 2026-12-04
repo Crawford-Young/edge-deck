@@ -1,4 +1,4 @@
-import type { AgentState, Island } from '../types'
+import type { AgentState, GraphAgent, Island } from '../types'
 import type { Point } from './layout'
 
 /** The web is dense when the total agent count is strictly greater than this. */
@@ -93,18 +93,91 @@ export const denseLabelGapPx = (haloWidth: number | undefined): number =>
   LABEL_GAP_PX + HALO_REACH_WIDTHS * (haloWidth ?? 0)
 
 /**
- * Dense look: the widest a root's label draws, flow px, at every zoom; a longer name is
- * ellipsised. The label is enlarged below DENSE_ALL_LABELS_ZOOM, so its unscaled width is capped
- * at this over `labelScale`: it never leaves the room the layout keeps for it, at whatever zoom.
- * At a fit near MIN_DENSE_FIT_ZOOM that is about 96px on screen.
+ * Dense look: the widest a root's label draws, flow px, at any zoom; a longer name is
+ * ellipsised. At a fit near MIN_DENSE_FIT_ZOOM that is about 96px on screen.
  */
 export const DENSE_ROOT_LABEL_MAX_PX = 288
 /** Dense look: the widest a hub's label draws, flow px; it only shows at natural size. */
 export const DENSE_HUB_LABEL_MAX_PX = 160
 
-/** Dense look: the widest a named node's label draws, flow px, at every zoom. */
-export const denseLabelMaxPx = (depth: number): number =>
+/** Dense look: the widest a named node's label draws, flow px, at any zoom. */
+const denseLabelMaxPx = (depth: number): number =>
   depth === 0 ? DENSE_ROOT_LABEL_MAX_PX : DENSE_HUB_LABEL_MAX_PX
+
+/** The line a named local agent that needs you draws under its name. */
+export const NEEDS_YOU_TAG = 'needs you'
+/** The line a named blocked cloud session draws under its title. */
+export const BLOCKED_TAG = 'blocked'
+
+/** What a node is called: its role, else its agent name, else its kind. */
+export const agentLabel = (agent: GraphAgent): string => agent.role ?? agent.name ?? agent.kind
+
+/**
+ * Per-character advance bounds for the label font (system-ui, weight 600), em. Every printable
+ * ASCII glyph's advance in Inter SemiBold, DejaVu Sans Bold, Liberation Sans Bold, FreeSans Bold
+ * and Carlito Bold (Chromium canvas, 2026-12) is at most its tier's: the narrow tier's widest is
+ * 0.5 (a backtick), the middle's 0.733 (`P`), every other ASCII glyph's 1.104 (`W`). DejaVu Sans Bold
+ * is the widest of them on nearly every glyph. Anything past ASCII counts 1.5 em (CJK is 1 em);
+ * a wider glyph is ellipsised, never drawn past its room.
+ */
+const NARROW_GLYPHS = " !'(),-./:;I[\\]`fijlrt|"
+const NARROW_EM = 0.5
+const MID_GLYPHS = '"$*0123456789?EFJLPSTYZ_abcdeghknopqsuvxyz{}'
+const MID_EM = 0.75
+const WIDE_EM = 1.125
+const NON_ASCII_EM = 1.5
+const LAST_ASCII = 0x7e
+
+const glyphEm = (c: string): number => {
+  if (NARROW_GLYPHS.includes(c)) return NARROW_EM
+  if (MID_GLYPHS.includes(c)) return MID_EM
+  return (c.codePointAt(0) as number) <= LAST_ASCII ? WIDE_EM : NON_ASCII_EM
+}
+
+/** An upper bound on `text`'s width drawn unscaled in the dense label font, px. */
+export const labelTextPx = (text: string): number => {
+  let em = 0
+  for (const c of text) em += glyphEm(c)
+  return em * LABEL_FONT_PX
+}
+
+/** The label's scale at the lowest zoom it shows: a root's at the fit floor, a hub's natural. */
+const roomScale = (depth: number): number => (depth === 0 ? labelScale(MIN_DENSE_FIT_ZOOM) : 1)
+
+/** Room a dense root's or hub's label takes beside and below its disc, flow px. */
+export interface DenseLabelRoom {
+  /** Full width, centred on the disc. */
+  readonly width: number
+  /** From the disc's bottom edge. */
+  readonly below: number
+}
+
+/**
+ * The room a dense root's or hub's label takes, flow px, at the lowest zoom it shows (a root at
+ * MIN_DENSE_FIT_ZOOM, a hub at DENSE_ALL_LABELS_ZOOM), where it is widest and tallest: its name
+ * and, when it needs you, `tag` (`null` when it doesn't) under the halo. The width is the
+ * estimated text (`labelTextPx`), capped at the depth's maximum.
+ */
+export const denseLabelRoom = (name: string, depth: number, tag: string | null): DenseLabelRoom => {
+  const scale = roomScale(depth)
+  const zoom = depth === 0 ? MIN_DENSE_FIT_ZOOM : DENSE_ALL_LABELS_ZOOM
+  const text = Math.max(labelTextPx(name), tag === null ? 0 : labelTextPx(tag))
+  const lines = tag === null ? 1 : 2
+  return {
+    width: Math.min(text * scale, denseLabelMaxPx(depth)),
+    below:
+      denseLabelGapPx(tag === null ? undefined : haloWidthPx(zoom)) +
+      lines * LABEL_FONT_PX * LABEL_LINE_HEIGHT * scale,
+  }
+}
+
+/**
+ * A dense label line's unscaled max-width at `scale`, px: it stays inside `roomWidth` from the
+ * zoom its room was sized at in (its scale only shrinks there), and below the fit floor, where a
+ * root's label keeps growing, it never draws wider than the root cap.
+ */
+export const denseLabelLineMaxPx = (roomWidth: number, depth: number, scale: number): number =>
+  Math.min(roomWidth / roomScale(depth), denseLabelMaxPx(depth) / scale)
 
 export const nodeSizePx = (depth: number, dense: boolean): number => {
   if (!dense) return depth === 0 ? ROOT_NODE_PX : DEFAULT_NODE_PX

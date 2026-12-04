@@ -14,9 +14,10 @@ import {
 import { useEffect, useRef, useState } from 'react'
 import { focusTerminal } from '../../api'
 import type { Island } from '../types'
-import { AgentNode, agentLabel, type AgentFlowNode } from './AgentNode'
-import { layoutWeb, type IslandLayout, type Point } from './layout'
+import { AgentNode, type AgentFlowNode } from './AgentNode'
+import { layoutKey, layoutWeb, type IslandLayout, type Point } from './layout'
 import {
+  agentLabel,
   childCounts,
   DENSE_MIN_NODE_PX,
   isDense,
@@ -95,17 +96,6 @@ const NODE_ORIGIN: [number, number] = [0.5, 0.5]
 export const MAX_ZOOM = (MIN_TAP_PX / DENSE_MIN_NODE_PX) * TAP_ZOOM_MARGIN
 
 const clusterId = (sessionId: string): string => `cluster:${sessionId.length}:${sessionId}`
-
-/** Only what moves nodes: membership, sizes, edges and the look. */
-const layoutKey = (islands: readonly Island[], dense: boolean): string =>
-  JSON.stringify([
-    dense,
-    islands.map((i) => [
-      i.sessionId,
-      i.agents.map((a) => [a.id, a.depth]),
-      i.edges.map((e) => [e.parent, e.child]),
-    ]),
-  ])
 
 const clusterLabel = (island: Island): string | null => {
   const root = island.agents.find((a) => a.depth === 0) ?? island.agents[0]

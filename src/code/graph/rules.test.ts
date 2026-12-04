@@ -1,23 +1,32 @@
 import { describe, expect, it } from 'vitest'
 import type { AgentState, GraphAgent, Island } from '../types'
 import {
+  BLOCKED_TAG,
   DEFAULT_NODE_PX,
+  DENSE_HUB_LABEL_MAX_PX,
   DENSE_MIN_NODE_PX,
   DENSE_NODE_COUNT,
+  DENSE_ROOT_LABEL_MAX_PX,
   HALO_SCREEN_PX,
   HUB_CHILD_COUNT,
+  LABEL_FONT_PX,
   LABEL_GAP_PX,
   MIN_TAP_PX,
+  NEEDS_YOU_TAG,
   ROOT_NODE_PX,
   TAP_SLOP_PX,
+  agentLabel,
   childCounts,
   denseLabelGapPx,
+  denseLabelLineMaxPx,
+  denseLabelRoom,
   haloReachPx,
   haloWidthPx,
   isDense,
   isRootOrHub,
   isTapJitter,
   isTappable,
+  labelTextPx,
   nodeKey,
   nodeSizePx,
   webCounts,
@@ -147,6 +156,107 @@ describe('haloWidthPx', () => {
 
   it('leaves a label with no halo LABEL_GAP_PX under its disc', () => {
     expect(denseLabelGapPx(undefined)).toBe(LABEL_GAP_PX)
+  })
+})
+
+/**
+ * Every printable ASCII glyph's advance, em, at weight 600: the widest of Inter SemiBold, DejaVu
+ * Sans Bold, Liberation Sans Bold, FreeSans Bold and Carlito Bold, read off Chromium's canvas
+ * `measureText` (2026-12) and rounded up. Measured, so independent of the estimator's tiers.
+ */
+const ASCII =
+  ' !"#$%&\'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~'
+const MEASURED_EM = [
+  0.349, 0.457, 0.523, 0.838, 0.696, 1.005, 0.873, 0.326, 0.458, 0.458, 0.54, 0.838, 0.38, 0.466,
+  0.38, 0.43, 0.696, 0.696, 0.696, 0.696, 0.696, 0.696, 0.696, 0.696, 0.696, 0.696, 0.4, 0.4, 0.838,
+  0.838, 0.838, 0.611, 1, 0.774, 0.763, 0.737, 0.831, 0.684, 0.684, 0.821, 0.837, 0.373, 0.58,
+  0.775, 0.638, 0.996, 0.837, 0.851, 0.733, 0.851, 0.771, 0.721, 0.683, 0.813, 0.774, 1.104, 0.771,
+  0.725, 0.726, 0.458, 0.43, 0.458, 0.838, 0.557, 0.5, 0.675, 0.716, 0.593, 0.716, 0.679, 0.436,
+  0.716, 0.712, 0.343, 0.343, 0.666, 0.343, 1.042, 0.712, 0.688, 0.716, 0.716, 0.494, 0.596, 0.479,
+  0.712, 0.652, 0.924, 0.646, 0.652, 0.583, 0.712, 0.476, 0.712, 0.838,
+]
+
+describe('labelTextPx', () => {
+  it('bounds every printable ASCII glyph as measured in five sans fonts at 18px', () => {
+    expect(MEASURED_EM).toHaveLength(ASCII.length)
+    ;[...ASCII].forEach((c, i) => {
+      expect(labelTextPx(c), c).toBeGreaterThanOrEqual((MEASURED_EM[i] as number) * LABEL_FONT_PX)
+    })
+  })
+
+  it.each([
+    // The widest of the five fonts' whole-word widths at 18px, measured as above.
+    ['needs you', 104.01],
+    ['blocked', 78.68],
+    ['worker', 70.45],
+    ['director', 80.66],
+    ['implementer', 129.66],
+    ['orchestrator', 127.13],
+  ])('is no narrower than %j as drawn (%f px)', (text, measured) => {
+    expect(labelTextPx(text)).toBeGreaterThanOrEqual(measured)
+  })
+
+  it.each([
+    ['', 0],
+    ['il', 18],
+    ['ab', 27],
+    ['Wm', 40.5],
+    ['worker', 78.75],
+    ['needs you', 117],
+    ['blocked', 90],
+    ['日本', 54],
+  ])('sums per-character bounds: %j is %f px', (text, px) => {
+    expect(labelTextPx(text)).toBeCloseTo(px, 9)
+  })
+})
+
+describe('agentLabel', () => {
+  it('is the role, else the name, else the kind', () => {
+    const base = agent(1)
+    expect(agentLabel({ ...base, role: 'r', name: 'n' })).toBe('r')
+    expect(agentLabel({ ...base, role: null, name: 'n' })).toBe('n')
+    expect(agentLabel({ ...base, role: null, name: null })).toBe('orchestrator')
+  })
+})
+
+describe('denseLabelRoom', () => {
+  const LONG = 'a_synthetic_name_far_longer_than_any_label_may_draw_on_screen'
+
+  it.each([
+    // [name, depth, tag, width, below], flow px, worked by hand: a root is sized at zoom 1/3
+    // (scale 8/3), a hub at natural size; a tag adds its line and the halo's reach to the gap.
+    ['worker', 0, null, 210, 76],
+    ['worker', 0, NEEDS_YOU_TAG, 288, 160],
+    ['ab', 0, null, 72, 76],
+    ['ab', 0, BLOCKED_TAG, 240, 160],
+    ['worker', 1, null, 78.75, 31],
+    ['worker', 2, NEEDS_YOU_TAG, 117, 62.5],
+    ['lead', 1, BLOCKED_TAG, 90, 62.5],
+    [LONG, 0, null, 288, 76],
+    [LONG, 1, null, 160, 31],
+  ] as const)('%s at depth %i with tag %s: %f wide, %f below', (name, depth, tag, width, below) => {
+    const room = denseLabelRoom(name, depth, tag)
+    expect(room.width).toBeCloseTo(width, 9)
+    expect(room.below).toBeCloseTo(below, 9)
+  })
+
+  it('never exceeds the cap', () => {
+    expect(denseLabelRoom(LONG, 0, NEEDS_YOU_TAG).width).toBe(DENSE_ROOT_LABEL_MAX_PX)
+    expect(denseLabelRoom(LONG, 3, NEEDS_YOU_TAG).width).toBe(DENSE_HUB_LABEL_MAX_PX)
+  })
+})
+
+describe('denseLabelLineMaxPx', () => {
+  it.each([
+    // [room width, depth, scale, unscaled max-width]
+    [210, 0, 1, 78.75],
+    [210, 0, 8 / 3, 78.75],
+    // Below the fit floor a root's label grows past its room, never past the root cap.
+    [210, 0, 4, 72],
+    [288, 0, 8 / 3, 108],
+    [117, 1, 1, 117],
+  ])('room %f at depth %i, scale %f: %f', (room, depth, scale, max) => {
+    expect(denseLabelLineMaxPx(room, depth, scale)).toBeCloseTo(max, 9)
   })
 })
 

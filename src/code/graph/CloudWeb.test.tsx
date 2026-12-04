@@ -7,7 +7,7 @@ import type { CloudIsland, CloudNode } from '../types'
 import { FIT_FRAME_PADDING } from './AgentWeb'
 import { CloudWeb } from './CloudWeb'
 import { layoutWeb } from './layout'
-import { DENSE_NODE_COUNT, MIN_TAP_PX, nodeKey, nodeSizePx } from './rules'
+import { BLOCKED_TAG, DENSE_NODE_COUNT, MIN_TAP_PX, nodeKey, nodeSizePx } from './rules'
 
 vi.mock('@xyflow/react', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@xyflow/react')>()),
@@ -247,6 +247,26 @@ describe('CloudWeb node tap', () => {
     fireEvent.click(nodeRing('a', 2))
     expect(openUrl).not.toHaveBeenCalled()
     expect(centerCalls).toHaveLength(0)
+  })
+})
+
+describe('CloudWeb dense label room', () => {
+  const dense = (): CloudIsland => island('a', DENSE_NODE_COUNT + 1)
+
+  it('lays out with the "blocked" line as the tag a waiting node reserves', () => {
+    render(<CloudWeb islands={[dense()]} />)
+    expect(vi.mocked(layoutWeb).mock.calls[0]?.[1]?.tag).toBe(BLOCKED_TAG)
+  })
+
+  it('lays out again when a dense root is retitled or blocked, not when a leaf is', () => {
+    const a = dense()
+    const { rerender } = render(<CloudWeb islands={[a]} />)
+    rerender(<CloudWeb islands={[withNode(a, 3, { status: 'blocked', title: 'x' })]} />)
+    expect(layoutWeb).toHaveBeenCalledTimes(1)
+    rerender(<CloudWeb islands={[withNode(a, 1, { status: 'blocked' })]} />)
+    expect(layoutWeb).toHaveBeenCalledTimes(2)
+    rerender(<CloudWeb islands={[withNode(a, 1, { status: 'blocked', title: 'renamed' })]} />)
+    expect(layoutWeb).toHaveBeenCalledTimes(3)
   })
 })
 

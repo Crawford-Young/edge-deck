@@ -209,6 +209,20 @@ describe('AgentWeb auto-fit', () => {
     expect(fitView).toHaveBeenCalled()
   })
 
+  it("fits again when a dense root's label room changes (it needs you), not a leaf's state", () => {
+    const web = island('a', 26)
+    const waiting = (id: number): Island => ({
+      ...web,
+      agents: web.agents.map((a) => (a.id === id ? { ...a, state: 'needs_you' as const } : a)),
+    })
+    const { rerender } = render(<AgentWeb islands={[web]} />)
+    fitView.mockClear()
+    rerender(<AgentWeb islands={[waiting(5)]} />)
+    expect(fitView).not.toHaveBeenCalled()
+    rerender(<AgentWeb islands={[waiting(1)]} />)
+    expect(fitView).toHaveBeenCalledTimes(1)
+  })
+
   it('never moves the view for a refetch that changes no layout', () => {
     const { rerender } = render(<AgentWeb islands={[island('a', 3)]} />)
     fitView.mockClear()

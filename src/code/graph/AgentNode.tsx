@@ -4,9 +4,12 @@ import type { AgentState, GraphAgent } from '../types'
 import {
   LABEL_FONT_PX,
   LABEL_LINE_HEIGHT,
+  NEEDS_YOU_TAG,
+  agentLabel,
   denseLabel,
   denseLabelGapPx,
-  denseLabelMaxPx,
+  denseLabelLineMaxPx,
+  denseLabelRoom,
   haloWidthPx,
   isHub,
   labelScale,
@@ -23,9 +26,6 @@ const RING_STATE: Record<AgentState, AgentNodeState> = {
   idle: 'idle',
   done: 'done',
 }
-
-/** What a node is called: its role, else its agent name, else its kind. */
-export const agentLabel = (agent: GraphAgent): string => agent.role ?? agent.name ?? agent.kind
 
 // Both ends sit on the disc's centre, hidden, so a straight edge runs centre to centre.
 const HANDLE_STYLE = { top: '50%' }
@@ -50,6 +50,9 @@ export function AgentNode({ data }: NodeProps<AgentFlowNode>) {
   )
   const size = nodeSizePx(agent.depth, dense)
   const name = agentLabel(agent)
+  // Both lines stay inside the room layout.ts keeps for this label (`denseLabelRoom`).
+  const room = denseLabelRoom(name, agent.depth, agent.state === 'needs_you' ? NEEDS_YOU_TAG : null)
+  const lineMax = denseLabelLineMaxPx(room.width, agent.depth, scale)
   const ring = {
     name,
     state: RING_STATE[agent.state],
@@ -86,10 +89,14 @@ export function AgentNode({ data }: NodeProps<AgentFlowNode>) {
             transformOrigin: 'top center',
           }}
         >
-          <span className="truncate" style={{ maxWidth: denseLabelMaxPx(agent.depth) / scale }}>
+          <span className="truncate" style={{ maxWidth: lineMax }}>
             {name}
           </span>
-          {shown === 'name-and-tag' && <span className="text-warning">needs you</span>}
+          {shown === 'name-and-tag' && (
+            <span className="truncate text-warning" style={{ maxWidth: lineMax }}>
+              {NEEDS_YOU_TAG}
+            </span>
+          )}
         </span>
       )}
       <Handle

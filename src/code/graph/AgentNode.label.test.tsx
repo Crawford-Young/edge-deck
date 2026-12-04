@@ -99,15 +99,14 @@ describe('AgentNode dense label minimum size', () => {
   })
 
   it.each([0.2, 1 / 3, 0.5, 1, 2])(
-    'ellipsises a long root name at DENSE_ROOT_LABEL_MAX_PX flow px wide, scale included, at zoom %f',
+    'ellipsises a long root name within DENSE_ROOT_LABEL_MAX_PX flow px, scale included, at zoom %f',
     (zoom) => {
       setZoom(zoom)
       const el = label(renderDense(LONG).container)
       const name = [...el.children].find((c) => c.textContent === LONG) as HTMLElement
-      expect(Number.parseFloat(name.style.maxWidth) * appliedScale(el)).toBeCloseTo(
-        DENSE_ROOT_LABEL_MAX_PX,
-        6,
-      )
+      // Its room is the 288 cap at the floor's 8/3 scale: 108px unscaled, and never past the cap.
+      const max = Number.parseFloat(name.style.maxWidth)
+      expect(max).toBeCloseTo(Math.min(108, DENSE_ROOT_LABEL_MAX_PX / appliedScale(el)), 6)
       expect(name).toHaveClass('truncate')
     },
   )
@@ -123,6 +122,33 @@ describe('AgentNode dense label minimum size', () => {
       expect(name).toHaveClass('truncate')
     },
   )
+
+  it.each([
+    // [zoom, flow px the lines may take]: a needs-you root named "ab" reserves "needs you"
+    // (117px bound) at 8/3 scale, capped at 288; below the floor the cap still holds.
+    [0.2, 288],
+    [1 / 3, 288],
+    [1, 108],
+  ])('caps the "needs you" line with the name at zoom %f (%f flow px)', (zoom, flow) => {
+    setZoom(zoom)
+    const el = label(renderDense('labelrole', 'needs_you').container)
+    const [name, tag] = [...el.children] as HTMLElement[]
+    expect(tag).toHaveTextContent('needs you')
+    for (const line of [name, tag] as HTMLElement[]) {
+      expect(line).toHaveClass('truncate')
+      expect(Number.parseFloat(line.style.maxWidth) * appliedScale(el)).toBeCloseTo(flow, 6)
+    }
+  })
+
+  it('draws a short root name no wider than its own room, not the cap', () => {
+    setZoom(1 / 3)
+    // "ab" bounds at 1.5em, 27px unscaled: 72 flow px at 8/3 scale.
+    const { container } = renderDense('ab')
+    const line = [...container.querySelectorAll<HTMLElement>('.truncate')].find(
+      (n) => n.textContent === 'ab',
+    ) as HTMLElement
+    expect(Number.parseFloat(line.style.maxWidth)).toBeCloseTo(27, 6)
+  })
 
   it.each([0.2, 1 / 3, 1, 2])(
     'hangs a needs-you label LABEL_GAP_PX clear of the halo at zoom %f',
