@@ -3,12 +3,17 @@ import type { SimulationLinkDatum, SimulationNodeDatum } from 'd3-force'
 import type { Island } from '../types'
 import {
   DEFAULT_NODE_PX,
+  DENSE_ALL_LABELS_ZOOM,
+  HALO_SCREEN_PX,
   LABEL_FONT_PX,
-  LABEL_GAP_PX,
   LABEL_LINE_HEIGHT,
   MIN_DENSE_FIT_ZOOM,
   ROOT_NODE_PX,
   childCounts,
+  denseLabelGapPx,
+  denseLabelMaxPx,
+  haloReachPx,
+  haloWidthPx,
   isRootOrHub,
   labelScale,
   nodeKey,
@@ -34,8 +39,15 @@ export const LABEL_BELOW_PX = 103
 export const LABEL_SIDE_PX = 55
 /** Extra clearance around each node's disc in the collide force, px. */
 export const COLLIDE_GAP_PX = 24
-/** Dense look: extra clearance around each disc in the collide force, px. */
-export const DENSE_COLLIDE_GAP_PX = 8
+/**
+ * Dense look: extra clearance around each disc in the collide force, px. The layout runs once,
+ * not per zoom, and the needs-you halo reaches `haloReachPx(zoom)` past its disc, further the
+ * further out the view. This counts its reach at MIN_DENSE_FIT_ZOOM, the lowest zoom a whole-web
+ * fit is sized to land on, plus a halo's width at zoom 1, so from that zoom in no halo touches a
+ * neighbouring disc. Reserving the reach at MIN_ZOOM instead would push every fit far below the
+ * floor, where the reach only grows.
+ */
+export const DENSE_COLLIDE_GAP_PX = haloReachPx(MIN_DENSE_FIT_ZOOM) + HALO_SCREEN_PX
 /** Extra link length beyond the two radii, px. */
 export const LINK_SLACK_PX = 48
 /** Link length: the largest pair of radii (root + child) plus the slack, px. */
@@ -47,12 +59,19 @@ export const DENSE_LINK_DISTANCE_PX = 32
 /** Dense look: many-body repulsion strength; weak so a big web stays compact. */
 export const DENSE_CHARGE_STRENGTH = -20
 /**
- * Dense look: how far a root's or hub's one-line label hangs below its disc, flow px. The label
- * scales up as the view zooms out (`labelScale`), so this is its height at MIN_DENSE_FIT_ZOOM:
- * the tallest it gets at any fit that meets the floor.
+ * Dense look: how far a label drawn from `zoom` in hangs below its disc at its tallest, flow px:
+ * the name and "needs you" under a halo, at the lowest zoom it shows. Its gap and scale only
+ * shrink as the view zooms in.
  */
-export const DENSE_LABEL_BELOW_PX =
-  LABEL_GAP_PX + LABEL_FONT_PX * LABEL_LINE_HEIGHT * labelScale(MIN_DENSE_FIT_ZOOM)
+const denseLabelBelowPx = (zoom: number): number =>
+  denseLabelGapPx(haloWidthPx(zoom)) + 2 * LABEL_FONT_PX * LABEL_LINE_HEIGHT * labelScale(zoom)
+/**
+ * A root's label shows at every zoom and grows as the view zooms out (`labelScale`), so this is
+ * its height at MIN_DENSE_FIT_ZOOM: the tallest it gets at any fit that meets the floor.
+ */
+export const DENSE_ROOT_LABEL_BELOW_PX = denseLabelBelowPx(MIN_DENSE_FIT_ZOOM)
+/** A hub's label shows only from DENSE_ALL_LABELS_ZOOM, at natural size. */
+export const DENSE_HUB_LABEL_BELOW_PX = denseLabelBelowPx(DENSE_ALL_LABELS_ZOOM)
 /** Collide force iterations per tick. */
 export const COLLIDE_ITERATIONS = 4
 /** Footprint force passes per tick. */
@@ -98,6 +117,8 @@ interface SimNode extends SimulationNodeDatum {
   radius: number
   /** How far the node's label reaches below its disc, flow px. */
   below: number
+  /** How far the node's disc or label reaches either side of its centre, flow px. */
+  halfWidth: number
   key: string
   x: number
   y: number
@@ -112,20 +133,19 @@ const seededRandom = (): (() => number) => {
 }
 
 /**
- * Dense bounds count only the height of a root's or hub's label, whose width depends on its text.
- * A needs-you state changes no label room (leaves are never labelled), so it never re-lays out.
+ * Dense bounds count a root's or hub's label at its widest and tallest, a needs-you label
+ * included, so a state change never needs a re-layout (leaves are never labelled).
  */
-const boundsOf = (nodes: readonly SimNode[], dense: boolean): Bounds => {
+const boundsOf = (nodes: readonly SimNode[]): Bounds => {
   if (nodes.length === 0) return { x: 0, y: 0, width: 0, height: 0 }
-  const side = dense ? 0 : LABEL_SIDE_PX
   let minX = Infinity
   let minY = Infinity
   let maxX = -Infinity
   let maxY = -Infinity
   for (const n of nodes) {
-    minX = Math.min(minX, n.x - n.radius - side)
+    minX = Math.min(minX, n.x - n.halfWidth)
     minY = Math.min(minY, n.y - n.radius)
-    maxX = Math.max(maxX, n.x + n.radius + side)
+    maxX = Math.max(maxX, n.x + n.halfWidth)
     maxY = Math.max(maxY, n.y + n.radius + n.below)
   }
   return { x: minX, y: minY, width: maxX - minX, height: maxY - minY }
@@ -169,6 +189,21 @@ const footprintForce = (nodes: readonly SimNode[]): (() => void) => {
   }
 }
 
+/** The room a node's label takes below and beside its disc, in the look's rules. */
+const labelRoom = (
+  depth: number,
+  radius: number,
+  dense: boolean,
+  childCount: number,
+): Pick<SimNode, 'below' | 'halfWidth'> => {
+  if (!dense) return { below: LABEL_BELOW_PX, halfWidth: radius + LABEL_SIDE_PX }
+  if (!isRootOrHub(depth, childCount)) return { below: 0, halfWidth: radius }
+  return {
+    below: depth === 0 ? DENSE_ROOT_LABEL_BELOW_PX : DENSE_HUB_LABEL_BELOW_PX,
+    halfWidth: Math.max(radius, denseLabelMaxPx(depth) / 2),
+  }
+}
+
 /** Settle one island; survivors in `previous` are pinned at their old point. */
 const settle = (
   island: Island,
@@ -179,15 +214,12 @@ const settle = (
   const nodes: SimNode[] = island.agents.map((agent, i) => {
     const key = nodeKey(island.sessionId, agent.id)
     const spiral = SPIRAL_STEP_PX * Math.sqrt(i)
+    const radius = nodeSizePx(agent.depth, dense) / 2
     const node: SimNode = {
       id: agent.id,
       key,
-      radius: nodeSizePx(agent.depth, dense) / 2,
-      below: !dense
-        ? LABEL_BELOW_PX
-        : isRootOrHub(agent.depth, counts.get(agent.id) as number)
-          ? DENSE_LABEL_BELOW_PX
-          : 0,
+      radius,
+      ...labelRoom(agent.depth, radius, dense, counts.get(agent.id) as number),
       x: spiral * Math.cos(i * GOLDEN_ANGLE),
       y: spiral * Math.sin(i * GOLDEN_ANGLE),
     }
@@ -284,16 +316,10 @@ export const layoutWeb = (
     const layout: IslandLayout = {
       sessionId: island.sessionId,
       positions,
-      bounds: boundsOf(nodes, dense),
+      bounds: boundsOf(nodes),
     }
     // Where the island's survivors sit orders the walk below; growth can't reorder it.
-    const anchor =
-      survivors > 0
-        ? boundsOf(
-            nodes.filter((n) => n.fx !== undefined),
-            dense,
-          ).x
-        : null
+    const anchor = survivors > 0 ? boundsOf(nodes.filter((n) => n.fx !== undefined)).x : null
     return { layout, anchor }
   })
 

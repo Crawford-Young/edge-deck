@@ -4,7 +4,13 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { resetFlow, setZoom } from '../../../tests/xyflow-mock'
 import type { GraphAgent } from '../types'
 import { AgentNode, type AgentFlowNode, type AgentNodeData } from './AgentNode'
-import { LABEL_GAP_PX, LABEL_LINE_HEIGHT } from './rules'
+import {
+  DENSE_HUB_LABEL_MAX_PX,
+  DENSE_ROOT_LABEL_MAX_PX,
+  HUB_CHILD_COUNT,
+  LABEL_GAP_PX,
+  LABEL_LINE_HEIGHT,
+} from './rules'
 
 vi.mock('@xyflow/react', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@xyflow/react')>()),
@@ -27,8 +33,16 @@ const root: GraphAgent = {
   focus: null,
 }
 
-const renderDense = () => {
-  const data: AgentNodeData = { agent: root, dense: true, childCount: 0 }
+/** A synthetic name far wider than any label may draw. */
+const LONG = 'labelrole_with_a_very_long_synthetic_name_that_runs_on_and_on'
+
+const renderDense = (
+  role = 'labelrole',
+  state: GraphAgent['state'] = 'working',
+  depth = 0,
+  childCount = 0,
+) => {
+  const data: AgentNodeData = { agent: { ...root, role, state, depth }, dense: true, childCount }
   return render(<AgentNode {...({ id: 'k', data } as unknown as NodeProps<AgentFlowNode>)} />)
 }
 
@@ -83,6 +97,48 @@ describe('AgentNode dense label minimum size', () => {
     expect(el.style.marginTop).toBe(`${LABEL_GAP_PX}px`)
     expect(el.style.lineHeight).toBe(String(LABEL_LINE_HEIGHT))
   })
+
+  it.each([0.2, 1 / 3, 0.5, 1, 2])(
+    'ellipsises a long root name at DENSE_ROOT_LABEL_MAX_PX flow px wide, scale included, at zoom %f',
+    (zoom) => {
+      setZoom(zoom)
+      const el = label(renderDense(LONG).container)
+      const name = [...el.children].find((c) => c.textContent === LONG) as HTMLElement
+      expect(Number.parseFloat(name.style.maxWidth) * appliedScale(el)).toBeCloseTo(
+        DENSE_ROOT_LABEL_MAX_PX,
+        6,
+      )
+      expect(name).toHaveClass('truncate')
+    },
+  )
+
+  it.each([8 / 9, 1, 2])(
+    'ellipsises a long hub name at DENSE_HUB_LABEL_MAX_PX flow px wide at zoom %f',
+    (zoom) => {
+      setZoom(zoom)
+      const el = label(renderDense(LONG, 'working', 2, HUB_CHILD_COUNT).container)
+      const name = [...el.children].find((c) => c.textContent === LONG) as HTMLElement
+      expect(appliedScale(el)).toBe(1)
+      expect(Number.parseFloat(name.style.maxWidth)).toBeCloseTo(DENSE_HUB_LABEL_MAX_PX, 6)
+      expect(name).toHaveClass('truncate')
+    },
+  )
+
+  it.each([0.2, 1 / 3, 1, 2])(
+    'hangs a needs-you label LABEL_GAP_PX clear of the halo at zoom %f',
+    (zoom) => {
+      setZoom(zoom)
+      const { container } = renderDense('labelrole', 'needs_you')
+      const ring = container.querySelector<HTMLElement>('[data-size]') as HTMLElement
+      const halo = Number.parseFloat(ring.style.getPropertyValue('--agent-node-halo'))
+      // The library draws the halo's ring one width off the disc, so it reaches two widths out.
+      const reach = 2 * halo
+      expect(Number.parseFloat(label(container).style.marginTop) - reach).toBeCloseTo(
+        LABEL_GAP_PX,
+        6,
+      )
+    },
+  )
 
   it.each([0.9, 1, 2])('applies no enlargement at zoom %f', (zoom) => {
     setZoom(zoom)
