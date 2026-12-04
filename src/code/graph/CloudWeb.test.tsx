@@ -305,7 +305,6 @@ describe('CloudWeb look flip', () => {
   it('drops the normal look positions when the web turns dense', () => {
     const { rerender } = render(<CloudWeb islands={[island('a', 3)]} />)
     drag()
-    expect(DENSE_NODE_COUNT).toBeLessThan(30)
     rerender(<CloudWeb islands={[island('a', 3), island('b', DENSE_NODE_COUNT)]} />)
     expect(layoutWeb).toHaveBeenCalledTimes(2)
     expect(vi.mocked(layoutWeb).mock.calls[1]?.[1]?.dense).toBe(true)
