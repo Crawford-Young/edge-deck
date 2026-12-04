@@ -154,7 +154,7 @@ describe('CodeSetup', () => {
                     title: 'Placeholder director',
                     status: 'working',
                     model: null,
-                    url: null,
+                    url: 'https://claude.ai/code/session_placeholder',
                     depth: 0,
                   },
                 ],

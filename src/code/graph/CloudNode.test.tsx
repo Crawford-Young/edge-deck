@@ -3,9 +3,11 @@ import { render, screen } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { resetFlow, setZoom } from '../../../tests/xyflow-mock'
 import type { CloudNode as CloudNodeT, CloudStatus } from '../types'
+import { MAX_ZOOM, MIN_ZOOM } from './AgentWeb'
 import { CloudNode, type CloudFlowNode, type CloudNodeData } from './CloudNode'
 import {
   DENSE_ALL_LABELS_ZOOM,
+  HALO_SCREEN_PX,
   HUB_CHILD_COUNT,
   LABEL_FONT_PX,
   LABEL_GAP_PX,
@@ -35,10 +37,19 @@ const renderNode = (n: CloudNodeT, dense = false, childCount = 0) => {
   return render(<CloudNode {...props} />)
 }
 
+const PAGE = 'https://claude.ai/code/session_placeholder'
+
+/** The library ring: a button when the session opens a page, else a plain group. */
 const ring = (): HTMLElement => {
-  const el = document.querySelector<HTMLElement>('button[data-size]')
-  if (!el) throw new Error('no ring button')
+  const el = document.querySelector<HTMLElement>('[data-size]')
+  if (!el) throw new Error('no ring')
   return el
+}
+
+/** The needs-you halo's on-screen width at `zoom`, or null when the node sets none. */
+const haloScreenPx = (zoom: number): number | null => {
+  const flowPx = ring().style.getPropertyValue('--agent-node-halo')
+  return flowPx === '' ? null : Number.parseFloat(flowPx) * zoom
 }
 
 /** Text a sighted user sees: everything outside `.sr-only` and `aria-hidden` subtrees. */
@@ -74,25 +85,48 @@ beforeEach(() => {
 
 describe('CloudNode, normal look', () => {
   it('shows only its title and one status badge; "cloud" and the model are spoken, not drawn', () => {
-    renderNode(node({ model: 'model-x', status: 'blocked' }))
+    renderNode(node({ model: 'model-x', status: 'blocked', url: PAGE }))
     const words = visibleText(ring()).split(/\s+/).filter(Boolean).join(' ')
     expect(words).toBe('Repo director blocked')
     expect(ring()).toHaveAccessibleName(/\bcloud\b/)
     expect(ring()).toHaveAccessibleName(/model-x/)
   })
 
-  it('is a button named by its title, marked cloud, with its status', () => {
-    renderNode(node({ status: 'review-ready' }))
+  it('is a button named by its title, marked cloud, with its status, when it opens a page', () => {
+    renderNode(node({ status: 'review-ready', url: PAGE }))
     const named = screen.getByRole('button', { name: /Repo director/ })
     expect(named).toHaveAccessibleName(/\bcloud\b/)
     expect(named).toHaveAccessibleName(/review ready/)
   })
 
+  it.each([false, true])(
+    'with no page to open is no button and takes no focus, yet reads the same (dense %s)',
+    (dense) => {
+      renderNode(node({ status: 'review-ready', model: 'model-x' }), dense)
+      expect(screen.queryByRole('button')).toBeNull()
+      expect(ring()).not.toHaveAttribute('tabindex')
+      expect(ring().tagName).not.toBe('BUTTON')
+      // A group takes no name from its content; its text (sr-only included) is what is read.
+      const group = screen.getByRole('group')
+      expect(group).toBe(ring())
+      expect(group).toHaveTextContent(/Repo director/)
+      expect(group).toHaveTextContent(/\bcloud\b/)
+      expect(group).toHaveTextContent(/model-x/)
+      expect(group).toHaveTextContent(/review ready/)
+    },
+  )
+
+  it.each([false, true])('with a page to open stays a button (dense %s)', (dense) => {
+    renderNode(node({ url: PAGE }), dense)
+    expect(ring().tagName).toBe('BUTTON')
+    expect(screen.queryByRole('group')).toBeNull()
+  })
+
   it('shows the model when the roster gives one, and nothing for it otherwise', () => {
-    const { unmount } = renderNode(node({ model: 'model-x' }))
+    const { unmount } = renderNode(node({ model: 'model-x', url: PAGE }))
     expect(ring()).toHaveAccessibleName(/model-x/)
     unmount()
-    renderNode(node())
+    renderNode(node({ url: PAGE }))
     expect(ring()).not.toHaveAccessibleName(/null|undefined/)
   })
 
@@ -105,7 +139,7 @@ describe('CloudNode, normal look', () => {
 
   it('names every status in words', () => {
     for (const status of STATUSES) {
-      const { unmount } = renderNode(node({ status }))
+      const { unmount } = renderNode(node({ status, url: PAGE }))
       expect(ring()).toHaveAccessibleName(new RegExp(WORDS[status]))
       unmount()
     }
@@ -128,6 +162,24 @@ describe('CloudNode, normal look', () => {
   it('marks a blocked session as needing the user on the ring', () => {
     renderNode(node({ status: 'blocked' }))
     expect(ring()).toHaveAttribute('data-state', 'needs-you')
+  })
+
+  it.each([false, true])(
+    "keeps a blocked session's halo HALO_SCREEN_PX wide on screen from min to max zoom (dense %s)",
+    (dense) => {
+      for (const zoom of [MIN_ZOOM, 0.5, 1, MAX_ZOOM]) {
+        setZoom(zoom)
+        const { unmount } = renderNode(node({ status: 'blocked', depth: 2 }), dense)
+        expect(haloScreenPx(zoom)).toBeCloseTo(HALO_SCREEN_PX, 9)
+        unmount()
+      }
+    },
+  )
+
+  it('sets no halo width on a session that is not blocked', () => {
+    setZoom(0.5)
+    renderNode(node({ status: 'working' }))
+    expect(haloScreenPx(0.5)).toBeNull()
   })
 
   it('draws the top-level session at the root size and the rest at the default size', () => {
@@ -154,7 +206,7 @@ describe('CloudNode, normal look', () => {
 
 describe('CloudNode, dense look', () => {
   it('is a dot of its depth size, still named by title, cloud and status', () => {
-    renderNode(node({ depth: 3, status: 'failed' }), true)
+    renderNode(node({ depth: 3, status: 'failed', url: PAGE }), true)
     expect(ring()).toHaveAttribute('data-size', 'dense')
     expect(ring().style.width).toBe(`${nodeSizePx(3, true)}px`)
     expect(ring()).toHaveAccessibleName(/Repo director/)

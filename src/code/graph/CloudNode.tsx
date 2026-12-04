@@ -7,6 +7,7 @@ import {
   LABEL_GAP_PX,
   LABEL_LINE_HEIGHT,
   denseLabel,
+  haloWidthPx,
   isHub,
   labelScale,
   nodeSizePx,
@@ -52,11 +53,18 @@ export function CloudNode({ data }: NodeProps<CloudFlowNode>) {
   const scale = useViewportStore((s) =>
     dense && node.depth === 0 ? labelScale(s.transform[2]) : 1,
   )
+  // Only a node that needs you draws the halo, so only it re-renders as the zoom changes.
+  const haloWidth = useViewportStore((s) =>
+    node.status === 'blocked' ? haloWidthPx(s.transform[2]) : undefined,
+  )
   const size = nodeSizePx(node.depth, dense)
   const { words, variant } = STATUS[node.status]
   const ring = {
     name: node.title,
     state: RING_STATE[node.status],
+    haloWidth,
+    // A session with no page has nothing to open: the same look on a plain, unfocusable group.
+    interactive: node.url !== null,
     // The whole tab is cloud, so "cloud" and the model are spoken only: drawn, a title and one
     // badge stay legible at a whole-web fit.
     stateLabel: (

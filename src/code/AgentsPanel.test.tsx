@@ -40,7 +40,15 @@ const island = (sessionId: string, states: GraphAgent['state'][], depthOf = 0): 
 const cloudIsland: CloudIsland = {
   sessionId: 'cloud-1',
   nodes: [
-    { id: 1, title: 'Director', status: 'working', model: null, url: null, depth: 0 },
+    // Director opens a page, so it is a button; Worker has none, so it is a plain group.
+    {
+      id: 1,
+      title: 'Director',
+      status: 'working',
+      model: null,
+      url: 'https://claude.ai/code/session_placeholder',
+      depth: 0,
+    },
     { id: 2, title: 'Worker', status: 'blocked', model: null, url: null, depth: 1 },
   ],
   edges: [{ parent: 1, child: 2 }],

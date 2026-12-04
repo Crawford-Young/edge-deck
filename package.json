@@ -27,7 +27,7 @@
     "*.{json,md,css,yml,yaml,html}": "prettier --write"
   },
   "dependencies": {
-    "@crawfordyoung/ui": "^0.39.0",
+    "@crawfordyoung/ui": "^0.41.1",
     "@tauri-apps/api": "^2.12.5",
     "@xyflow/react": "^13.0.3",
     "d3-force": "^3.0.1",
