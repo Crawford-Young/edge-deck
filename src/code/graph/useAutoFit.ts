@@ -14,12 +14,19 @@ const pointOf = (event: MouseEvent | TouchEvent): Point | null => {
 }
 
 /**
- * The web's auto-fit, as AgentWeb's inline one: a new `fit` (a layout change) re-frames the view
- * until the user moves it (a pan, wheel, pinch, drag, cluster or tap zoom; a press within
- * TAP_SLOP_PX is a tap and keeps it on); `refit` frames it again and turns auto-fit back on.
- * Spread `onMoveStart` / `onMove` onto the flow and call `stop` for every other user move.
- * React Flow hands d3-zoom's source event to them: a DOM event for a user gesture, null when the
- * library moves the view itself (see AgentWeb's note).
+ * The auto-fit both agent webs share: a new `fit` (a layout change) re-frames the view until the
+ * user moves it (a pan, wheel, pinch, drag, cluster or tap zoom); `refit` frames it again and
+ * turns auto-fit back on. Spread `onMoveStart` / `onMove` onto the flow and call `stop` for every
+ * other user move.
+ *
+ * React Flow hands d3-zoom's source event to onMove: the DOM event (pointer, wheel, touch) for a
+ * user gesture, null for fitView / setCenter (@xyflow/system src/xypanzoom/eventhandler.ts,
+ * createPanZoomStartHandler / createPanZoomHandler). onMoveStart only records where the press
+ * began: with `paneDragThreshold={0}` the pan starts on pointer down before anything moves (a
+ * larger threshold would start it, and onMoveStart, on the first move past it), so a still tap
+ * would count if it disarmed. onMove fires on every pointer move, so a jittery tap would count
+ * too; it disarms once the pointer has travelled TAP_SLOP_PX from the press, or at once for a
+ * wheel or a second finger (no tap reading).
  */
 export function useAutoFit(fit: FitViewOptions) {
   const { fitView } = useReactFlow()
