@@ -83,6 +83,48 @@ fn windowed_on(m: &MonitorInfo) -> Placement {
     }
 }
 
+/// A monitor's physical geometry: `((x, y), (width, height))`.
+pub type Geometry = ((i32, i32), (u32, u32));
+
+/// Whether `monitor` is the primary one: same position and size as `primary`
+/// (`None` when the OS reports no primary monitor).
+pub fn is_primary(primary: Option<Geometry>, monitor: Geometry) -> bool {
+    primary.is_some_and(|p| p == monitor)
+}
+
+/// One call to make on the main window, in order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WindowOp {
+    Decorations(bool),
+    Position(i32, i32),
+    Size(u32, u32),
+    Fullscreen(bool),
+}
+
+/// The window calls that realise a placement, in the order to make them.
+pub fn window_ops(placement: &Placement) -> Vec<WindowOp> {
+    match *placement {
+        Placement::Fullscreen {
+            x,
+            y,
+            width,
+            height,
+        } => vec![
+            WindowOp::Decorations(false),
+            WindowOp::Position(x, y),
+            WindowOp::Size(width, height),
+            WindowOp::Fullscreen(true),
+        ],
+        Placement::Windowed {
+            x,
+            y,
+            width,
+            height,
+        } => vec![WindowOp::Size(width, height), WindowOp::Position(x, y)],
+        Placement::Default => Vec::new(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -212,5 +254,49 @@ mod tests {
     #[test]
     fn empty_list_keeps_os_default() {
         assert_eq!(choose_placement(&[]), Placement::Default);
+    }
+
+    #[test]
+    fn primary_needs_same_position_and_size() {
+        let m = ((10, 20), (1920, 1080));
+        assert!(is_primary(Some(m), m));
+        assert!(!is_primary(Some(((0, 20), (1920, 1080))), m));
+        assert!(!is_primary(Some(((10, 0), (1920, 1080))), m));
+        assert!(!is_primary(Some(((10, 20), (1280, 1080))), m));
+        assert!(!is_primary(Some(((10, 20), (1920, 720))), m));
+        assert!(!is_primary(None, m));
+    }
+
+    #[test]
+    fn fullscreen_ops_drop_decorations_then_place_then_fullscreen() {
+        let ops = window_ops(&edge_at(-5, 7));
+        assert_eq!(
+            ops,
+            vec![
+                WindowOp::Decorations(false),
+                WindowOp::Position(-5, 7),
+                WindowOp::Size(2560, 720),
+                WindowOp::Fullscreen(true),
+            ]
+        );
+    }
+
+    #[test]
+    fn windowed_ops_size_then_position() {
+        let p = Placement::Windowed {
+            x: 3,
+            y: 4,
+            width: 800,
+            height: 600,
+        };
+        assert_eq!(
+            window_ops(&p),
+            vec![WindowOp::Size(800, 600), WindowOp::Position(3, 4)]
+        );
+    }
+
+    #[test]
+    fn default_placement_makes_no_calls() {
+        assert!(window_ops(&Placement::Default).is_empty());
     }
 }
