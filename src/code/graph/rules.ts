@@ -114,7 +114,7 @@ export const agentLabel = (agent: GraphAgent): string => agent.role ?? agent.nam
 
 /**
  * Per-character advance bounds for the label font (system-ui, weight 600), em. Every printable
- * ASCII glyph's advance in Inter SemiBold, Segoe UI Semibold, DejaVu Sans Bold, Liberation Sans Bold, FreeSans Bold
+ * ASCII glyph's advance in Inter SemiBold, DejaVu Sans Bold, Liberation Sans Bold, FreeSans Bold
  * and Carlito Bold (Chromium canvas, 2026-12) is at most its tier's: the narrow tier's widest is
  * 0.5 (a backtick), the middle's 0.733 (`P`), every other ASCII glyph's 1.104 (`W`). DejaVu Sans Bold
  * is the widest of them on nearly every glyph. Anything past ASCII counts 1.5 em (CJK is 1 em);
