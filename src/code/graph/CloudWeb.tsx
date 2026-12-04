@@ -132,22 +132,30 @@ const buildEdges = (islands: readonly CloudIsland[]): Edge[] =>
 interface WebState {
   readonly islands: readonly CloudIsland[]
   readonly key: string
+  /** The look this layout was made in; a flip starts afresh (survivors keep places within a look). */
+  readonly dense: boolean
   readonly nodes: WebNode[]
   readonly edges: Edge[]
   /** Frames every cluster target; a new object exactly when the layout changed. */
   readonly fit: { readonly nodes: { id: string }[]; readonly padding: typeof FIT_FRAME_PADDING }
 }
 
-const lay = (islands: readonly CloudIsland[], current: readonly WebNode[]): WebState => {
+const lay = (
+  islands: readonly CloudIsland[],
+  current: readonly WebNode[],
+  last: boolean | null,
+): WebState => {
   const dense = isDense(countOf(islands))
+  // Positions settled in the other look carry its spacing; only the same look's are kept.
   const previous = new Map<string, Point>(
-    current.filter((n) => n.type === 'cloud').map((n) => [n.id, n.position]),
+    last === dense ? current.filter((n) => n.type === 'cloud').map((n) => [n.id, n.position]) : [],
   )
   const layout = layoutWeb(islands.map(asIsland), { previous, dense, tag: BLOCKED_TAG })
   const nodes = buildNodes(islands, dense, current, layout)
   return {
     islands,
     key: cloudLayoutKey(islands, dense),
+    dense,
     nodes,
     edges: buildEdges(islands),
     fit: {
@@ -159,7 +167,7 @@ const lay = (islands: readonly CloudIsland[], current: readonly WebNode[]): WebS
 
 function Web({ islands }: { islands: readonly CloudIsland[] }) {
   const { fitView, getZoom, setCenter } = useReactFlow()
-  const [state, setState] = useState<WebState>(() => lay(islands, []))
+  const [state, setState] = useState<WebState>(() => lay(islands, [], null))
   const [failed, setFailed] = useState(false)
   const { onMoveStart, onMove, stop, refit } = useAutoFit(state.fit)
 
@@ -169,7 +177,7 @@ function Web({ islands }: { islands: readonly CloudIsland[] }) {
     setState(
       cloudLayoutKey(islands, dense) === state.key
         ? { ...state, islands, nodes: buildNodes(islands, dense, state.nodes, null) }
-        : lay(islands, state.nodes),
+        : lay(islands, state.nodes, state.dense),
     )
   }
 

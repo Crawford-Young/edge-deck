@@ -472,7 +472,7 @@ const packRows = (entries: readonly Entry[]): IslandLayout[] => {
   const kept = keepSurvivors(entries)
   const fresh = entries.flatMap((e) => (e.anchor === null ? [e.layout] : []))
   let best = placeNew(kept, fresh, Infinity)
-  const zoomOf = (placed: readonly IslandLayout[]) => denseFitZoom([...kept, ...placed])
+  const zoomOf = (placed: readonly IslandLayout[]): number => denseFitZoom([...kept, ...placed])
   if (fresh.length > 0 && zoomOf(best) < MIN_DENSE_FIT_ZOOM) {
     let bestZoom = zoomOf(best)
     for (const limit of rowLimits(entries.map((e) => e.layout.bounds.width))) {
