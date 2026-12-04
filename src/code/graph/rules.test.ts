@@ -254,11 +254,11 @@ describe('denseLabelLineMaxPx', () => {
     [210, 0, 1, 210],
     [288, 0, 1, 288],
     [288, 0, 2, 144],
+    [117, 1, 1, 117],
     [210, 0, 8 / 3, 78.75],
     [288, 0, 8 / 3, 108],
     // Below the fit floor a root's label grows past its room, never past the root cap.
     [210, 0, 4, 72],
-    [117, 1, 1, 117],
   ])('room %f at depth %i, scale %f: %f', (room, depth, scale, max) => {
     expect(denseLabelLineMaxPx(room, depth, scale)).toBeCloseTo(max, 9)
   })

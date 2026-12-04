@@ -316,6 +316,7 @@ describe('CloudWeb look flip', () => {
     const { rerender } = render(<CloudWeb islands={dense} />)
     drag()
     rerender(<CloudWeb islands={[island('a', 3)]} />)
+    expect(layoutWeb).toHaveBeenCalledTimes(2)
     expect(vi.mocked(layoutWeb).mock.calls[1]?.[1]?.dense).toBe(false)
     expect(previousOfLast()?.size).toBe(0)
   })

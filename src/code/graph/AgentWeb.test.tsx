@@ -243,6 +243,35 @@ describe('AgentWeb layout', () => {
   })
 })
 
+describe('AgentWeb look flip', () => {
+  const drag = () =>
+    act(() =>
+      flowProps().onNodesChange?.(
+        new NodeChangeset([
+          { id: nodeKey('a', 2), type: 'position', position: { x: 999, y: -7 }, dragging: true },
+        ]),
+      ),
+    )
+  const previousOfLast = () => vi.mocked(layoutWeb).mock.calls.at(-1)?.[1]?.previous
+
+  it('drops the dense look positions when the web turns normal again', () => {
+    const { rerender } = render(<AgentWeb islands={[island('a', DENSE_NODE_COUNT + 1)]} />)
+    drag()
+    rerender(<AgentWeb islands={[island('a', 3)]} />)
+    expect(layoutWeb).toHaveBeenCalledTimes(2)
+    expect(vi.mocked(layoutWeb).mock.calls[1]?.[1]?.dense).toBe(false)
+    expect(previousOfLast()?.size).toBe(0)
+  })
+
+  it('drops the normal look positions when the web turns dense', () => {
+    const { rerender } = render(<AgentWeb islands={[island('a', 3)]} />)
+    drag()
+    rerender(<AgentWeb islands={[island('a', DENSE_NODE_COUNT + 1)]} />)
+    expect(vi.mocked(layoutWeb).mock.calls[1]?.[1]?.dense).toBe(true)
+    expect(previousOfLast()?.size).toBe(0)
+  })
+})
+
 describe('AgentWeb re-fit and clusters', () => {
   it("Re-fit fits the view to every island's cluster target", () => {
     render(<AgentWeb islands={[island('a', 3), island('b', 2)]} />)
