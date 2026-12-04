@@ -291,6 +291,44 @@ describe('CloudWeb layout', () => {
   })
 })
 
+describe('CloudWeb look flip', () => {
+  const drag = () =>
+    act(() =>
+      flowProps().onNodesChange?.(
+        new NodeChangeset([
+          { id: nodeKey('a', 2), type: 'position', position: { x: 999, y: -7 }, dragging: true },
+        ]),
+      ),
+    )
+  const previousOfLast = () => vi.mocked(layoutWeb).mock.calls.at(-1)?.[1]?.previous
+
+  it('drops the normal look positions when the web turns dense', () => {
+    const { rerender } = render(<CloudWeb islands={[island('a', 3)]} />)
+    drag()
+    expect(DENSE_NODE_COUNT).toBeLessThan(30)
+    rerender(<CloudWeb islands={[island('a', 3), island('b', DENSE_NODE_COUNT)]} />)
+    expect(layoutWeb).toHaveBeenCalledTimes(2)
+    expect(vi.mocked(layoutWeb).mock.calls[1]?.[1]?.dense).toBe(true)
+    expect(previousOfLast()?.size).toBe(0)
+  })
+
+  it('drops the dense look positions when the web turns normal again', () => {
+    const dense = [island('a', 3), island('b', DENSE_NODE_COUNT)]
+    const { rerender } = render(<CloudWeb islands={dense} />)
+    drag()
+    rerender(<CloudWeb islands={[island('a', 3)]} />)
+    expect(vi.mocked(layoutWeb).mock.calls[1]?.[1]?.dense).toBe(false)
+    expect(previousOfLast()?.size).toBe(0)
+  })
+
+  it('keeps survivors within one look', () => {
+    const { rerender } = render(<CloudWeb islands={[island('a', 3)]} />)
+    drag()
+    rerender(<CloudWeb islands={[island('a', 4)]} />)
+    expect(previousOfLast()?.get(nodeKey('a', 2))).toEqual({ x: 999, y: -7 })
+  })
+})
+
 describe('CloudWeb auto-fit', () => {
   const grow = (rerender: (ui: React.ReactElement) => void) =>
     rerender(<CloudWeb islands={[island('a', 3), island('b', 2)]} />)

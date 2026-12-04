@@ -136,6 +136,10 @@ describe('denseFitZoom', () => {
     }
   })
 
+  it('is unbounded for no layouts: nothing to frame limits no zoom (not -0)', () => {
+    expect(denseFitZoom([])).toBe(Infinity)
+  })
+
   it('names the view a fit frames into: the pane less the fit padding', () => {
     // Wide content is limited by the view's width, tall content by its height.
     const wide = { x: 0, y: 0, width: 10_000, height: 10 }
