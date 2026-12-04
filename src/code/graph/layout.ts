@@ -368,8 +368,12 @@ export const DENSE_FIT_VIEW_PX = { width: 1028, height: 383 } as const
 /** A fit frames each island's cluster target: its bounds padded this much (CLUSTER_PAD_PX). */
 export const FIT_FRAME_PAD_PX = 48
 
-/** The zoom a whole-web fit of `layouts` lands on in the Agents pane, before React Flow clamps it. */
+/**
+ * The zoom a whole-web fit of `layouts` lands on in the Agents pane, before React Flow clamps it.
+ * No layouts frame nothing, so nothing limits the zoom: `Infinity` (never the `-0` the maths gives).
+ */
 export const denseFitZoom = (layouts: readonly IslandLayout[]): number => {
+  if (layouts.length === 0) return Infinity
   const boxes = layouts.map((l) => l.bounds)
   const width = Math.max(...boxes.map(rightOf)) - Math.min(...boxes.map((b) => b.x))
   const height = Math.max(...boxes.map(bottomOf)) - Math.min(...boxes.map((b) => b.y))
