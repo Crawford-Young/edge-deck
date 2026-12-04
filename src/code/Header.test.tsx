@@ -30,6 +30,18 @@ describe('Header', () => {
     expect(screen.queryByText(/agent/)).toBeNull()
   })
 
+  it('says the agents are loading, not that there is no session, while it loads', () => {
+    render(<Header data={null} loading />)
+    expect(screen.getByText('Loading agents…')).toBeInTheDocument()
+    expect(screen.queryByText('No live session')).toBeNull()
+  })
+
+  it('ignores loading once there is data', () => {
+    render(<Header data={data()} loading />)
+    expect(screen.queryByText('Loading agents…')).toBeNull()
+    expect(screen.getByText('$12.00')).toBeInTheDocument()
+  })
+
   it('shows running time from startedAtMs as h:mm:ss', () => {
     render(<Header data={data({ startedAtMs: NOW - (3600 + 125) * 1000 })} />)
     expect(screen.getByText('1:02:05')).toBeInTheDocument()

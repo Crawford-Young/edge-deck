@@ -8,6 +8,7 @@ import type {
   CloudRosterStatus,
   CloudStatus,
   CodeSnapshot,
+  CodeSnapshotReply,
   FocusTarget,
   SessionKind,
   WaitSource,
@@ -21,6 +22,7 @@ export type {
   CloudRosterStatus,
   CloudStatus,
   CodeSnapshot,
+  CodeSnapshotReply,
   FocusTarget,
   SessionKind,
   WaitSource,
@@ -240,9 +242,12 @@ export function onTwitchState(cb: (state: TwitchState) => void): Promise<Unliste
   return listen<TwitchState>('twitch-state', (event) => cb(event.payload))
 }
 
-/** The backend's current Code snapshot; rejects with the backend's message. */
-export function codeSnapshot(): Promise<CodeSnapshot> {
-  return invoke<CodeSnapshot>('code_snapshot')
+/**
+ * The backend's current Code snapshot, or null while the Code engine is still starting (a
+ * `code-changed` follows once it is up); rejects with the backend's message.
+ */
+export function codeSnapshot(): Promise<CodeSnapshotReply> {
+  return invoke<CodeSnapshotReply>('code_snapshot')
 }
 
 /** Call `cb` on every Code change (a payload-less event); resolves to the unsubscribe function. */

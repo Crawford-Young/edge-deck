@@ -52,6 +52,15 @@ describe('useCodeSnapshot', () => {
     expect(result.current.error).toBeNull()
   })
 
+  it('keeps no snapshot and no error while the engine starts, until code-changed brings one', async () => {
+    vi.mocked(api.codeSnapshot).mockResolvedValue(null)
+    const { result } = await mount()
+    expect(result.current).toEqual({ snapshot: null, error: null })
+    vi.mocked(api.codeSnapshot).mockResolvedValue(snap(2))
+    await act(async () => changed())
+    expect(result.current).toEqual({ snapshot: snap(2), error: null })
+  })
+
   it('re-reads on every code-changed event', async () => {
     const { result } = await mount()
     expect(api.codeSnapshot).toHaveBeenCalledTimes(1)

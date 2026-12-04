@@ -92,6 +92,15 @@ describe('AgentsPanel tabs', () => {
     expect(tab('Local')).not.toBeChecked()
   })
 
+  it('says Local is loading, not that no agents run, while the snapshot loads', () => {
+    render(<AgentsPanel islands={[]} liveAgents={0} cloud={OFF} loading />)
+    fireEvent.click(tab('Local'))
+    expect(within(region()).getByText('Loading…')).toBeInTheDocument()
+    expect(within(region()).queryByText('No agents running')).toBeNull()
+    fireEvent.click(tab('Cloud'))
+    expect(within(region()).getByText('Reading the cloud roster…')).toBeInTheDocument()
+  })
+
   it('makes both tabs 96px touch targets', () => {
     render(<AgentsPanel islands={[]} liveAgents={0} cloud={cloud()} />)
     // 96px = Tailwind h-24 / min-w-24 (happy-dom has no layout; real size is live QA).

@@ -49,6 +49,13 @@ describe('NeedsYouPanel', () => {
     expect(within(region).getByText('Nothing needs you')).toBeInTheDocument()
   })
 
+  it('says it is loading, not that nothing needs you, while the snapshot loads', () => {
+    render(<NeedsYouPanel waits={[]} loading />)
+    const region = screen.getByRole('region', { name: 'Needs you' })
+    expect(within(region).getByText('Loading…')).toBeInTheDocument()
+    expect(within(region).queryByText('Nothing needs you')).toBeNull()
+  })
+
   it('shows the number of waits as the count and hides the empty state', () => {
     render(<NeedsYouPanel waits={[wait('Planner', 10), wait('Builder', 20)]} />)
     const region = screen.getByRole('region', { name: 'Needs you' })

@@ -51,7 +51,13 @@ const tapOf = (wait: Wait): { run: () => Promise<void>; failure: string } | null
   return null
 }
 
-export function NeedsYouPanel({ waits }: { waits: readonly Wait[] }) {
+export interface NeedsYouPanelProps {
+  waits: readonly Wait[]
+  /** No snapshot yet: say so rather than that nothing needs you. */
+  loading?: boolean
+}
+
+export function NeedsYouPanel({ waits, loading = false }: NeedsYouPanelProps) {
   const now = useNow()
   const [failed, setFailed] = useState<string | null>(null)
   const sorted = [...waits].sort(longestFirst)
@@ -59,7 +65,9 @@ export function NeedsYouPanel({ waits }: { waits: readonly Wait[] }) {
   return (
     <Panel title="Needs you" count={<span>{waits.length}</span>}>
       {sorted.length === 0 ? (
-        <p className="text-xl text-muted-foreground">Nothing needs you</p>
+        <p className="text-xl text-muted-foreground">
+          {loading ? 'Loading…' : 'Nothing needs you'}
+        </p>
       ) : (
         <ul className="flex flex-col gap-3">
           {sorted.map((w, i) => {

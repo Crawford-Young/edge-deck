@@ -272,6 +272,11 @@ describe('codeSnapshot', () => {
     expect(invoke).toHaveBeenCalledWith('code_snapshot')
   })
 
+  it('resolves null while the Code engine is still starting', async () => {
+    invoke.mockResolvedValueOnce(null)
+    await expect(codeSnapshot()).resolves.toBeNull()
+  })
+
   it('rejects with the backend error message', async () => {
     invoke.mockRejectedValueOnce('the Code store did not open')
     await expect(codeSnapshot()).rejects.toBe('the Code store did not open')

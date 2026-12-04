@@ -9,7 +9,6 @@ mod placement;
 mod twitch;
 
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, PoisonError};
 
 use clock::now_ms;
 use github::{Gh, GithubState, Refresher};
@@ -18,13 +17,6 @@ use placement::{MonitorInfo, Placement, WindowOp, choose_placement, is_primary, 
 use strate_core::engine::Engine;
 use strate_core::registry::resolve_claude;
 use tauri::{Emitter, Manager, PhysicalPosition, PhysicalSize};
-
-/// The Code engine's store, or why it did not start, and the engine itself,
-/// taken and stopped on exit.
-struct Code {
-    reader: Result<Arc<agents::Reader>, String>,
-    engine: Mutex<Option<Engine>>,
-}
 
 fn geometry(m: &tauri::Monitor) -> placement::Geometry {
     let (p, s) = (m.position(), m.size());
@@ -161,19 +153,24 @@ fn start_github_refresher(app: &tauri::App) {
 }
 
 /// The Code setup's graph, needs-you and header, read from edge-deck's own
-/// store on a blocking thread. An error when the engine did not start or
-/// the store cannot be read.
+/// store on a blocking thread. `None` while the engine is still starting;
+/// an error when it did not start or the store cannot be read.
 #[tauri::command]
-async fn code_snapshot(code: tauri::State<'_, Code>) -> Result<agents::Snapshot, String> {
-    let reader = code.reader.clone()?;
-    tauri::async_runtime::spawn_blocking(move || reader.read(now_ms()))
+async fn code_snapshot(
+    code: tauri::State<'_, agents::Boot<Engine>>,
+) -> Result<Option<agents::Snapshot>, String> {
+    let Some(reader) = code.reader()? else {
+        return Ok(None);
+    };
+    tauri::async_runtime::spawn_blocking(move || reader.read(now_ms()).map(Some))
         .await
         .map_err(|e| e.to_string())?
 }
 
 /// Start strate-core's engine on the real Claude config dir into edge-deck's
-/// own store; each store change emits `code-changed`.
-fn start_code_engine(app: &tauri::App) -> Result<(PathBuf, Engine), String> {
+/// own store; each store change emits `code-changed`. Blocks while the store
+/// opens, so it runs on the engine's start thread.
+fn start_code_engine(app: &tauri::AppHandle) -> Result<(PathBuf, Engine), String> {
     let data = app.path().app_data_dir().map_err(|e| e.to_string())?;
     std::fs::create_dir_all(&data).map_err(|e| e.to_string())?;
     let home = app.path().home_dir().ok();
@@ -182,23 +179,27 @@ fn start_code_engine(app: &tauri::App) -> Result<(PathBuf, Engine), String> {
     let claude = resolve_claude(None, std::env::var_os("PATH"), home);
     let config = agents::engine_config(root, &data, claude, github::roster_runner(github::run_gh));
     let db = config.db.clone();
-    let handle = app.handle().clone();
+    let handle = app.clone();
     let engine = agents::start(config, move || {
         let _ = handle.emit(agents::CHANGED_EVENT, ());
     })?;
     Ok((db, engine))
 }
 
-/// Manage the Code engine, or its start error for `code_snapshot` to report.
+/// Manage the Code engine and start it off the setup thread, so the window
+/// is placed while its store opens. `code-changed` once it is up (or failed)
+/// makes the webview read again.
 fn manage_code_engine(app: &tauri::App) {
-    let (db, engine) = match start_code_engine(app) {
-        Ok((db, engine)) => (Ok(Arc::new(agents::Reader::new(db))), Some(engine)),
-        Err(error) => (Err(error), None),
-    };
-    app.manage(Code {
-        reader: db,
-        engine: Mutex::new(engine),
-    });
+    let boot = agents::Boot::<Engine>::new();
+    let handle = app.handle().clone();
+    let settled = app.handle().clone();
+    boot.start(
+        move || start_code_engine(&handle),
+        move || {
+            let _ = settled.emit(agents::CHANGED_EVENT, ());
+        },
+    );
+    app.manage(boot);
 }
 
 /// Start the OBS watcher; it re-reads OBS's own config file on every attempt.
@@ -287,14 +288,8 @@ pub fn run() {
                 if let Some(restorer) = app.try_state::<cursor::Restorer>() {
                     restorer.stop();
                 }
-                if let Some(code) = app.try_state::<Code>()
-                    && let Some(engine) = code
-                        .engine
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .take()
-                {
-                    engine.stop();
+                if let Some(code) = app.try_state::<agents::Boot<Engine>>() {
+                    code.stop();
                 }
             }
         });

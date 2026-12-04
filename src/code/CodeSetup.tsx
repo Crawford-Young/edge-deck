@@ -20,10 +20,12 @@ export interface CodeSetupProps {
 }
 
 export function CodeSetup({ snapshot, error }: CodeSetupProps) {
+  // No snapshot and no error: the first read is in flight or the engine is still starting.
+  const loading = snapshot === null && !error
   return (
     <div className="relative flex h-full flex-col gap-4 p-4">
       <h1 className="sr-only">Code</h1>
-      <Header data={snapshot?.header ?? null} />
+      <Header data={snapshot?.header ?? null} loading={loading} />
       {error && (
         <p role="alert" className="text-xl text-destructive">
           {error}
@@ -31,13 +33,14 @@ export function CodeSetup({ snapshot, error }: CodeSetupProps) {
       )}
       <div className="flex min-h-0 flex-1 gap-4">
         <div className="flex w-[580px] shrink-0 flex-col">
-          <NeedsYouPanel waits={snapshot?.needsYou ?? []} />
+          <NeedsYouPanel waits={snapshot?.needsYou ?? []} loading={loading} />
         </div>
         <div className="flex min-w-0 flex-1 flex-col">
           <AgentsPanel
             islands={snapshot?.graphs ?? []}
             liveAgents={snapshot?.header.liveAgents ?? 0}
             cloud={snapshot?.cloud ?? NO_ROSTER}
+            loading={loading}
           />
         </div>
         <div className="flex w-[640px] shrink-0 flex-col">

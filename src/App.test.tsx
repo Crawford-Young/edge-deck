@@ -102,11 +102,11 @@ describe('App', () => {
     expect(needs.compareDocumentPosition(agents) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     expect(agents.compareDocumentPosition(github) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     expect(screen.getByRole('heading', { level: 1, name: 'Code' })).toBeInTheDocument()
-    expect(screen.getByText('No live session')).toBeInTheDocument()
-    expect(screen.getByText('Nothing needs you')).toBeInTheDocument()
+    expect(screen.getByText('Loading agents…')).toBeInTheDocument()
+    expect(within(needs).getByText('Loading…')).toBeInTheDocument()
     expect(within(agents).getByText('Reading the cloud roster…')).toBeInTheDocument()
     fireEvent.click(within(agents).getByRole('radio', { name: 'Local' }))
-    expect(within(agents).getByText('No agents running')).toBeInTheDocument()
+    expect(within(agents).getByText('Loading…')).toBeInTheDocument()
     expect(screen.getByText('Loading GitHub…')).toBeInTheDocument()
   })
 
@@ -176,6 +176,19 @@ describe('App', () => {
     await act(async () => codeChanged())
     expect(screen.getByText('Nothing needs you')).toBeInTheDocument()
     expect(screen.queryByText('1 need you')).toBeNull()
+  })
+
+  it('loads while the engine starts, then shows its snapshot on code-changed', async () => {
+    // null: the backend's engine is still opening its store.
+    vi.mocked(api.codeSnapshot).mockResolvedValue(null)
+    await mount()
+    expect(api.codeSnapshot).toHaveBeenCalledTimes(1)
+    expect(screen.getByText('Loading agents…')).toBeInTheDocument()
+    expect(screen.queryByRole('alert')).toBeNull()
+    vi.mocked(api.codeSnapshot).mockResolvedValue(live())
+    await act(async () => codeChanged())
+    expect(screen.queryByText('Loading agents…')).toBeNull()
+    expect(screen.getByText('1 need you')).toBeInTheDocument()
   })
 
   it('shows a failed code read as an alert', async () => {

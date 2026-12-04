@@ -36,16 +36,37 @@ afterEach(() => {
 })
 
 describe('CodeSetup', () => {
-  it('renders header and the three panels in order, with empty states, before a snapshot', () => {
+  it('renders header and the three panels in order, loading, before a snapshot', () => {
     render(<CodeSetup snapshot={null} />)
-    expect(screen.getByText('No live session')).toBeInTheDocument()
+    expect(screen.getByText('Loading agents…')).toBeInTheDocument()
+    expect(screen.queryByText('No live session')).toBeNull()
     const needs = screen.getByRole('region', { name: 'Needs you' })
     const agents = screen.getByRole('region', { name: 'Agents' })
     const github = screen.getByRole('region', { name: 'GitHub' })
     expect(needs.compareDocumentPosition(agents) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     expect(agents.compareDocumentPosition(github) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-    expect(within(needs).getByText('Nothing needs you')).toBeInTheDocument()
+    expect(within(needs).getByText('Loading…')).toBeInTheDocument()
+    expect(within(needs).queryByText('Nothing needs you')).toBeNull()
+    fireEvent.click(within(agents).getByRole('radio', { name: 'Local' }))
+    expect(within(agents).getByText('Loading…')).toBeInTheDocument()
+    expect(within(agents).queryByText('No agents running')).toBeNull()
     expect(within(github).getByText('Loading GitHub…')).toBeInTheDocument()
+  })
+
+  it('is not loading once a read failed with no snapshot: it shows the error and empty panels', () => {
+    render(<CodeSetup snapshot={null} error="the Code engine did not start: no store" />)
+    expect(screen.getByRole('alert')).toHaveTextContent('the Code engine did not start: no store')
+    expect(screen.queryByText('Loading agents…')).toBeNull()
+    expect(screen.getByText('No live session')).toBeInTheDocument()
+    const needs = screen.getByRole('region', { name: 'Needs you' })
+    expect(within(needs).getByText('Nothing needs you')).toBeInTheDocument()
+  })
+
+  it('is not loading with a snapshot', () => {
+    render(<CodeSetup snapshot={snapshot({ header: { ...snapshot().header, liveAgents: 0 } })} />)
+    expect(screen.queryByText('Loading agents…')).toBeNull()
+    expect(screen.queryByText('Loading…')).toBeNull()
+    expect(screen.getByText('Nothing needs you')).toBeInTheDocument()
   })
 
   it('has a level-1 heading named Code', () => {
