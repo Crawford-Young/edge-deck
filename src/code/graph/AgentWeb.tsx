@@ -53,9 +53,9 @@ const PANEL_MARGIN_PX = 15
 const REFIT_GAP_PX = 16
 
 /**
- * Every fit keeps its content below the Re-fit corner. The islands run side by side, so the web
- * is usually wider than the canvas and the vertical slack absorbs this reserve without zooming
- * out; the other sides keep the share-of-view padding.
+ * Every fit keeps its content below the Re-fit corner. The islands run side by side (wrapped into
+ * rows in a many-island dense web), so the web is usually wider than the canvas and the vertical
+ * slack absorbs this reserve without zooming out; the other sides keep the share-of-view padding.
  */
 export const FIT_FRAME_PADDING = {
   top: `${REFIT_PANEL_PX + PANEL_MARGIN_PX + REFIT_GAP_PX}px`,
@@ -192,22 +192,30 @@ interface WholeFit {
 interface WebState {
   readonly islands: readonly Island[]
   readonly key: string
+  /** The look this layout was made in; a flip starts afresh (survivors keep places within a look). */
+  readonly dense: boolean
   readonly nodes: WebNode[]
   readonly edges: Edge[]
   /** Frames every cluster target; a new object exactly when the layout changed. */
   readonly fit: WholeFit
 }
 
-const lay = (islands: readonly Island[], current: readonly WebNode[]): WebState => {
+const lay = (
+  islands: readonly Island[],
+  current: readonly WebNode[],
+  last: boolean | null,
+): WebState => {
   const dense = isDense(webCounts(islands).total)
+  // Positions settled in the other look carry its spacing; only the same look's are kept.
   const previous = new Map<string, Point>(
-    current.filter((n) => n.type === 'agent').map((n) => [n.id, n.position]),
+    last === dense ? current.filter((n) => n.type === 'agent').map((n) => [n.id, n.position]) : [],
   )
   const layout = layoutWeb(islands, { previous, dense })
   const nodes = buildNodes(islands, dense, current, layout)
   return {
     islands,
     key: layoutKey(islands, dense),
+    dense,
     nodes,
     edges: buildEdges(islands),
     fit: {
@@ -219,7 +227,7 @@ const lay = (islands: readonly Island[], current: readonly WebNode[]): WebState 
 
 function Web({ islands }: { islands: readonly Island[] }) {
   const { fitView, getZoom, setCenter } = useReactFlow()
-  const [state, setState] = useState<WebState>(() => lay(islands, []))
+  const [state, setState] = useState<WebState>(() => lay(islands, [], null))
   const [failed, setFailed] = useState(false)
   // Auto-fit: on until the user moves the view, back on with Re-fit.
   const autoFit = useRef(true)
@@ -258,7 +266,7 @@ function Web({ islands }: { islands: readonly Island[] }) {
     setState(
       layoutKey(islands, dense) === state.key
         ? { ...state, islands, nodes: buildNodes(islands, dense, state.nodes, null) }
-        : lay(islands, state.nodes),
+        : lay(islands, state.nodes, state.dense),
     )
   }
 
