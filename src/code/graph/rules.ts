@@ -40,6 +40,12 @@ export const MIN_DENSE_FIT_ZOOM = MIN_LABEL_SCREEN_PX / DENSE_MIN_NODE_PX
  */
 export const DENSE_ALL_LABELS_ZOOM = MIN_LABEL_SCREEN_PX / LABEL_FONT_PX
 
+/**
+ * The needs-you halo's on-screen width, px, at every zoom. The library draws it `haloWidth` flow
+ * px wide (and as far off the disc), so a fixed flow width thins to nothing at a whole-web fit.
+ */
+export const HALO_SCREEN_PX = 2
+
 export interface WebCounts {
   readonly total: number
   readonly working: number
@@ -68,6 +74,9 @@ export const isTappable = (sizePx: number, zoom: number): boolean => sizePx * zo
 /** Label scale at `zoom`: 1 when the label is legible, else exactly enough to reach the minimum. */
 export const labelScale = (zoom: number): number =>
   zoom >= DENSE_ALL_LABELS_ZOOM ? 1 : MIN_LABEL_SCREEN_PX / (LABEL_FONT_PX * zoom)
+
+/** The `haloWidth`, flow px, that draws the needs-you halo HALO_SCREEN_PX wide at `zoom`. */
+export const haloWidthPx = (zoom: number): number => HALO_SCREEN_PX / zoom
 
 export const nodeSizePx = (depth: number, dense: boolean): number => {
   if (!dense) return depth === 0 ? ROOT_NODE_PX : DEFAULT_NODE_PX

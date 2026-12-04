@@ -4,11 +4,13 @@ import {
   DEFAULT_NODE_PX,
   DENSE_MIN_NODE_PX,
   DENSE_NODE_COUNT,
+  HALO_SCREEN_PX,
   HUB_CHILD_COUNT,
   MIN_TAP_PX,
   ROOT_NODE_PX,
   TAP_SLOP_PX,
   childCounts,
+  haloWidthPx,
   isDense,
   isRootOrHub,
   isTapJitter,
@@ -114,6 +116,19 @@ describe('isTappable', () => {
     expect(isTappable(MIN_TAP_PX / 2, 2)).toBe(true)
     expect(isTappable(MIN_TAP_PX, 0.99)).toBe(false)
     expect(isTappable(MIN_TAP_PX - 1, 1)).toBe(false)
+  })
+})
+
+describe('haloWidthPx', () => {
+  it.each([0.1, 0.25, 1 / 3, 1, 2, 2.4])(
+    'keeps the needs-you halo HALO_SCREEN_PX wide on screen at zoom %f',
+    (zoom) => {
+      expect(haloWidthPx(zoom) * zoom).toBeCloseTo(HALO_SCREEN_PX, 9)
+    },
+  )
+
+  it('is a visible width: at least 2px on screen', () => {
+    expect(HALO_SCREEN_PX).toBeGreaterThanOrEqual(2)
   })
 })
 

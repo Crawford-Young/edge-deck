@@ -6,6 +6,7 @@ import {
   LABEL_GAP_PX,
   LABEL_LINE_HEIGHT,
   denseLabel,
+  haloWidthPx,
   isHub,
   labelScale,
   nodeSizePx,
@@ -42,6 +43,10 @@ export function AgentNode({ data }: NodeProps<AgentFlowNode>) {
   const scale = useViewportStore((s) =>
     dense && agent.depth === 0 ? labelScale(s.transform[2]) : 1,
   )
+  // Only a node that needs you draws the halo, so only it re-renders as the zoom changes.
+  const haloWidth = useViewportStore((s) =>
+    agent.state === 'needs_you' ? haloWidthPx(s.transform[2]) : undefined,
+  )
   const size = nodeSizePx(agent.depth, dense)
   const name = agentLabel(agent)
   const ring = {
@@ -50,6 +55,7 @@ export function AgentNode({ data }: NodeProps<AgentFlowNode>) {
     charge: agent.chargeKey ?? undefined,
     cost: agent.costUsd === null ? undefined : `$${agent.costUsd.toFixed(2)}`,
     context: agent.contextPct ?? undefined,
+    haloWidth,
   }
   return (
     <div className="relative flex items-start justify-center" style={{ width: size, height: size }}>

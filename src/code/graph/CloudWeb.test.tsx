@@ -46,10 +46,12 @@ const withNode = (isl: CloudIsland, id: number, over: Partial<CloudNode>): Cloud
   nodes: isl.nodes.map((n) => (n.id === id ? { ...n, ...over } : n)),
 })
 
-const nodeButton = (sessionId: string, id: number): HTMLElement => {
-  const found = screen
-    .getAllByRole('button', { name: new RegExp(`\\btitle-${sessionId}-${id}\\b`) })
-    .filter((el) => el.hasAttribute('data-size'))
+/** A session's ring (a button when it opens a page, else a plain group), found by its text. */
+const nodeRing = (sessionId: string, id: number): HTMLElement => {
+  const name = new RegExp(`\\btitle-${sessionId}-${id}(?!\\d)`)
+  const found = [...document.querySelectorAll<HTMLElement>('[data-size]')].filter((el) =>
+    name.test(el.textContent ?? ''),
+  )
   const [only] = found
   if (found.length !== 1 || !only) throw new Error(`expected one node, found ${found.length}`)
   return only
@@ -95,7 +97,7 @@ describe('CloudWeb surface', () => {
       ]),
     )
     expect(flowProps().edges).toHaveLength(3)
-    expect(nodeButton('a', 2)).toHaveAccessibleName(/\bcloud\b/)
+    expect(nodeRing('a', 2)).toHaveTextContent(/\bcloud\b/)
   })
 
   it('drops an edge to a session the island does not list', () => {
@@ -132,7 +134,7 @@ describe('CloudWeb surface', () => {
 
   it('uses the dense look past the dense count, across islands', () => {
     render(<CloudWeb islands={[island('a', DENSE_NODE_COUNT), island('b', 1)]} />)
-    expect(nodeButton('a', 2)).toHaveAttribute('data-size', 'dense')
+    expect(nodeRing('a', 2)).toHaveAttribute('data-size', 'dense')
   })
 
   it('lifts a dense root and hub over other nodes, so their hanging names stay on top', () => {
@@ -152,7 +154,7 @@ describe('CloudWeb surface', () => {
 
   it('uses the normal look at the dense count', () => {
     render(<CloudWeb islands={[island('a', DENSE_NODE_COUNT)]} />)
-    expect(nodeButton('a', 2)).toHaveAttribute('data-size', 'default')
+    expect(nodeRing('a', 2)).toHaveAttribute('data-size', 'default')
   })
 })
 
@@ -195,16 +197,26 @@ describe('CloudWeb clusters and Re-fit', () => {
 })
 
 describe('CloudWeb node tap', () => {
+  it('makes only sessions with a page buttons; the rest are plain groups no one can focus', () => {
+    render(<CloudWeb islands={[withNode(island('a', 3), 2, { url: PAGE })]} />)
+    expect(nodeRing('a', 2).tagName).toBe('BUTTON')
+    for (const id of [1, 3]) {
+      expect(nodeRing('a', id).tagName).not.toBe('BUTTON')
+      expect(nodeRing('a', id)).toHaveAttribute('role', 'group')
+      expect(nodeRing('a', id)).not.toHaveAttribute('tabindex')
+    }
+  })
+
   it("opens a tappable session's page", () => {
     render(<CloudWeb islands={[withNode(island('a', 3), 2, { url: PAGE })]} />)
-    fireEvent.click(nodeButton('a', 2))
+    fireEvent.click(nodeRing('a', 2))
     expect(openUrl).toHaveBeenCalledExactlyOnceWith(PAGE)
     expect(centerCalls).toHaveLength(0)
   })
 
   it('does nothing for a session with no page', () => {
     render(<CloudWeb islands={[island('a', 3)]} />)
-    fireEvent.click(nodeButton('a', 2))
+    fireEvent.click(nodeRing('a', 2))
     expect(openUrl).not.toHaveBeenCalled()
     expect(centerCalls).toHaveLength(0)
   })
@@ -212,9 +224,9 @@ describe('CloudWeb node tap', () => {
   it('shows an alert when the page does not open, and clears it on the next success', async () => {
     render(<CloudWeb islands={[withNode(island('a', 3), 2, { url: PAGE })]} />)
     vi.mocked(openUrl).mockRejectedValueOnce(new Error('refused'))
-    fireEvent.click(nodeButton('a', 2))
+    fireEvent.click(nodeRing('a', 2))
     expect(await screen.findByRole('alert')).toHaveTextContent('Could not open that page')
-    fireEvent.click(nodeButton('a', 2))
+    fireEvent.click(nodeRing('a', 2))
     await act(() => Promise.resolve())
     expect(screen.queryByRole('alert')).toBeNull()
   })
@@ -223,7 +235,7 @@ describe('CloudWeb node tap', () => {
     setZoom(0.4)
     render(<CloudWeb islands={[withNode(island('a', 3), 2, { url: PAGE })]} />)
     const size = nodeSizePx(1, false)
-    fireEvent.click(nodeButton('a', 2))
+    fireEvent.click(nodeRing('a', 2))
     expect(openUrl).not.toHaveBeenCalled()
     expect(centerCalls).toHaveLength(1)
     expect((centerCalls[0]?.zoom ?? 0) * size).toBeGreaterThanOrEqual(MIN_TAP_PX)
@@ -232,7 +244,7 @@ describe('CloudWeb node tap', () => {
   it('gives a session with no page no tap at all: no open and no zoom, even drawn small', () => {
     setZoom(0.4)
     render(<CloudWeb islands={[island('a', 3)]} />)
-    fireEvent.click(nodeButton('a', 2))
+    fireEvent.click(nodeRing('a', 2))
     expect(openUrl).not.toHaveBeenCalled()
     expect(centerCalls).toHaveLength(0)
   })
@@ -249,7 +261,7 @@ describe('CloudWeb layout', () => {
     act(() => flowProps().onNodesChange?.(dragged))
     rerender(<CloudWeb islands={[withNode(a, 2, { status: 'failed' })]} />)
     expect(layoutWeb).toHaveBeenCalledTimes(1)
-    expect(nodeButton('a', 2)).toHaveAccessibleName(/failed/)
+    expect(nodeRing('a', 2)).toHaveTextContent(/failed/)
     rerender(<CloudWeb islands={[island('a', 4)]} />)
     expect(layoutWeb).toHaveBeenCalledTimes(2)
     expect(vi.mocked(layoutWeb).mock.calls[1]?.[1]?.previous?.get(nodeKey('a', 2))).toEqual({
@@ -321,7 +333,7 @@ describe('CloudWeb auto-fit', () => {
     },
     'a tap-zoom': () => {
       setZoom(0.4)
-      fireEvent.click(nodeButton('a', 2))
+      fireEvent.click(nodeRing('a', 2))
     },
   }
   for (const [name, signal] of Object.entries(disarms)) {

@@ -10,6 +10,18 @@ describe('Rail', () => {
     expect(nav).toContainElement(screen.getByRole('radio', { name: 'Code' }))
   })
 
+  it('is one single-choice radiogroup named Setup, each setup a 96px touch target', () => {
+    render(<Rail selected="code" onSelect={() => {}} />)
+    const group = screen.getByRole('radiogroup', { name: 'Setup' })
+    for (const name of ['Stream', 'Code']) {
+      const item = screen.getByRole('radio', { name })
+      expect(group).toContainElement(item)
+      // 96px = Tailwind h-24 / min-w-24 (happy-dom has no layout; real size is live QA).
+      expect(item).toHaveClass('h-24', 'min-w-24')
+    }
+    expect(screen.queryByRole('toolbar')).toBeNull()
+  })
+
   it('marks only the selected setup as checked', () => {
     render(<Rail selected="stream" onSelect={() => {}} />)
     expect(screen.getByRole('radio', { name: 'Stream' })).toBeChecked()

@@ -4,7 +4,14 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { resetFlow, setZoom } from '../../../tests/xyflow-mock'
 import type { GraphAgent } from '../types'
 import { AgentNode, type AgentFlowNode, type AgentNodeData } from './AgentNode'
-import { DENSE_ALL_LABELS_ZOOM, HUB_CHILD_COUNT, MIN_DENSE_FIT_ZOOM, nodeSizePx } from './rules'
+import { MAX_ZOOM, MIN_ZOOM } from './AgentWeb'
+import {
+  DENSE_ALL_LABELS_ZOOM,
+  HALO_SCREEN_PX,
+  HUB_CHILD_COUNT,
+  MIN_DENSE_FIT_ZOOM,
+  nodeSizePx,
+} from './rules'
 
 vi.mock('@xyflow/react', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@xyflow/react')>()),
@@ -40,6 +47,12 @@ const renderNode = (a: GraphAgent, dense = false, childCount = 0) => {
 }
 
 const button = (): HTMLElement => screen.getByRole('button')
+
+/** The needs-you halo's on-screen width at `zoom`, or null when the node sets none. */
+const haloScreenPx = (zoom: number): number | null => {
+  const flowPx = button().style.getPropertyValue('--agent-node-halo')
+  return flowPx === '' ? null : Number.parseFloat(flowPx) * zoom
+}
 
 /** Text a sighted user sees: everything outside `.sr-only` subtrees. */
 const visibleText = (root: HTMLElement): string => {
@@ -103,6 +116,21 @@ describe('AgentNode, normal look', () => {
     unmount()
     renderNode(agent({ depth: 2 }))
     expect(button()).toHaveAttribute('data-size', 'default')
+  })
+
+  it.each([MIN_ZOOM, 0.5, 1, MAX_ZOOM])(
+    'keeps the needs-you halo HALO_SCREEN_PX wide on screen at zoom %f',
+    (zoom) => {
+      setZoom(zoom)
+      renderNode(agent({ state: 'needs_you' }))
+      expect(haloScreenPx(zoom)).toBeCloseTo(HALO_SCREEN_PX, 9)
+    },
+  )
+
+  it('sets no halo width on a node that does not need you', () => {
+    setZoom(0.5)
+    renderNode(agent({ state: 'idle' }))
+    expect(haloScreenPx(0.5)).toBeNull()
   })
 
   it('carries state by library tokens only: no inline colour or hex', () => {
@@ -172,7 +200,7 @@ describe('AgentNode, dense look', () => {
       renderNode(agent({ depth: 3, state: 'needs_you' }), true, 0)
       // The library's dense needs-you mark: a halo ring around the dot (shape, not colour alone).
       expect(button()).toHaveAttribute('data-state', 'needs-you')
-      expect(button().className).toMatch(/\bring-2\b/)
+      expect(haloScreenPx(zoom)).toBeCloseTo(HALO_SCREEN_PX, 9)
       expect(button()).toHaveAccessibleName(/needs you/)
     },
   )
@@ -180,7 +208,8 @@ describe('AgentNode, dense look', () => {
   it('a node that does not need you carries no halo', () => {
     setZoom(FITTED)
     renderNode(agent({ depth: 3, state: 'working' }), true, 0)
-    expect(button().className).not.toMatch(/\bring-2\b/)
+    expect(button()).not.toHaveAttribute('data-state', 'needs-you')
+    expect(haloScreenPx(FITTED)).toBeNull()
   })
 
   it('a hub shows its role from the threshold zoom', () => {
@@ -220,14 +249,18 @@ describe('AgentNode, dense look', () => {
 
 describe('AgentNode, normal look at any zoom', () => {
   it.each([0.1, FITTED, BELOW, DENSE_ALL_LABELS_ZOOM, 2])(
-    'renders the same markup at zoom %f as at zoom 1',
+    'renders the same markup at zoom %f as at zoom 1, but for the halo width',
     (zoom) => {
       const node = agent({ depth: 2, state: 'needs_you' })
+      // Only the needs-you halo's flow width follows the zoom (so its screen width does not).
+      const markup = (html: string) => html.replace(/--agent-node-halo:\s*[\d.e+-]+px;?/, '')
       setZoom(1)
       const atOne = renderNode(node).container.innerHTML
       cleanup()
       setZoom(zoom)
-      expect(renderNode(node).container.innerHTML).toBe(atOne)
+      const atZoom = renderNode(node).container.innerHTML
+      expect(markup(atZoom)).toBe(markup(atOne))
+      expect(atZoom).toMatch(/--agent-node-halo/)
     },
   )
 
