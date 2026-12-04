@@ -1,4 +1,5 @@
 pub mod agents;
+mod clock;
 mod cursor;
 mod focus;
 mod github;
@@ -9,11 +10,11 @@ mod twitch;
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{SystemTime, UNIX_EPOCH};
 
+use clock::now_ms;
 use github::{Gh, GithubState, Refresher};
 use obs::{Command, ObsState, Timing, Watcher};
-use placement::{MonitorInfo, Placement, choose_placement};
+use placement::{MonitorInfo, Placement, WindowOp, choose_placement, is_primary, window_ops};
 use strate_core::engine::Engine;
 use strate_core::registry::resolve_claude;
 use tauri::{Emitter, Manager, PhysicalPosition, PhysicalSize};
@@ -25,6 +26,11 @@ struct Code {
     engine: Mutex<Option<Engine>>,
 }
 
+fn geometry(m: &tauri::Monitor) -> placement::Geometry {
+    let (p, s) = (m.position(), m.size());
+    ((p.x, p.y), (s.width, s.height))
+}
+
 fn describe(monitor: &tauri::Monitor, primary: Option<&tauri::Monitor>) -> MonitorInfo {
     MonitorInfo {
         width: monitor.size().width,
@@ -32,8 +38,7 @@ fn describe(monitor: &tauri::Monitor, primary: Option<&tauri::Monitor>) -> Monit
         x: monitor.position().x,
         y: monitor.position().y,
         scale_factor: monitor.scale_factor(),
-        is_primary: primary
-            .is_some_and(|p| p.position() == monitor.position() && p.size() == monitor.size()),
+        is_primary: is_primary(primary.map(geometry), geometry(monitor)),
     }
 }
 
@@ -49,28 +54,13 @@ fn place_main_window(app: &tauri::App) -> tauri::Result<Placement> {
         .map(|m| describe(m, primary.as_ref()))
         .collect();
     let placement = choose_placement(&monitors);
-    match placement {
-        Placement::Fullscreen {
-            x,
-            y,
-            width,
-            height,
-        } => {
-            window.set_decorations(false)?;
-            window.set_position(PhysicalPosition::new(x, y))?;
-            window.set_size(PhysicalSize::new(width, height))?;
-            window.set_fullscreen(true)?;
+    for op in window_ops(&placement) {
+        match op {
+            WindowOp::Decorations(on) => window.set_decorations(on)?,
+            WindowOp::Position(x, y) => window.set_position(PhysicalPosition::new(x, y))?,
+            WindowOp::Size(w, h) => window.set_size(PhysicalSize::new(w, h))?,
+            WindowOp::Fullscreen(on) => window.set_fullscreen(on)?,
         }
-        Placement::Windowed {
-            x,
-            y,
-            width,
-            height,
-        } => {
-            window.set_size(PhysicalSize::new(width, height))?;
-            window.set_position(PhysicalPosition::new(x, y))?;
-        }
-        Placement::Default => {}
     }
     window.show()?;
     Ok(placement)
@@ -168,12 +158,6 @@ fn start_github_refresher(app: &tauri::App) {
         github::REFRESH_INTERVAL,
     );
     app.manage(refresher);
-}
-
-fn now_ms() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis() as i64)
 }
 
 /// The Code setup's graph, needs-you and header, read from edge-deck's own
