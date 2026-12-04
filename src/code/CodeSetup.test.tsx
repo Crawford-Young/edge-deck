@@ -60,6 +60,10 @@ describe('CodeSetup', () => {
     expect(screen.getByText('No live session')).toBeInTheDocument()
     const needs = screen.getByRole('region', { name: 'Needs you' })
     expect(within(needs).getByText('Nothing needs you')).toBeInTheDocument()
+    const agents = screen.getByRole('region', { name: 'Agents' })
+    fireEvent.click(within(agents).getByRole('radio', { name: 'Local' }))
+    expect(within(agents).getByText('No agents running')).toBeInTheDocument()
+    expect(within(agents).queryByText('Loading…')).toBeNull()
   })
 
   it('is not loading with a snapshot', () => {
