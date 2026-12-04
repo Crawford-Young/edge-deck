@@ -113,11 +113,7 @@ export function AgentsPanel({ islands, liveAgents, cloud }: AgentsPanelProps) {
           <ToggleGroupItem value="cloud">Cloud</ToggleGroupItem>
           <ToggleGroupItem value="local">Local</ToggleGroupItem>
         </ToggleGroup>
-        {note !== null && (
-          <p title={note} className="min-w-0 truncate text-xl text-muted-foreground">
-            {note}
-          </p>
-        )}
+        {note !== null && <p className="min-w-0 truncate text-xl text-muted-foreground">{note}</p>}
       </div>
     </Panel>
   )
