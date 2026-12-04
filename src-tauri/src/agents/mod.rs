@@ -6,6 +6,7 @@
 //! commit; the host turns that into one [`CHANGED_EVENT`], and the webview
 //! answers it with the `code_snapshot` command ([`Reader`]).
 
+mod boot;
 mod snapshot;
 
 use std::ffi::OsString;
@@ -17,6 +18,7 @@ use strate_core::discovery::resolve_config_dir;
 use strate_core::engine::{Config, Engine};
 use strate_core::registry::{PollOptions, cli_runner};
 
+pub use boot::{Boot, Halt};
 pub use snapshot::{
     Agent, Cloud, CloudEdge, CloudIsland, CloudNode, CloudStatus, Edge, Focus, Header, Island,
     Reader, RosterStatus, Snapshot, Wait, WaitSource, snapshot, wait_order,

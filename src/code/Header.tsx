@@ -15,12 +15,20 @@ function Stat({ label, children }: { label: string; children: ReactNode }) {
   )
 }
 
-export function Header({ data }: { data: HeaderData | null }) {
+export interface HeaderProps {
+  data: HeaderData | null
+  /** No snapshot yet and no error: the Code engine is still starting. */
+  loading?: boolean
+}
+
+export function Header({ data, loading = false }: HeaderProps) {
   const now = useNow()
   return (
     <header className="flex h-14 shrink-0 items-center gap-10 rounded-xl border border-border bg-surface px-5 text-[22px]">
       {data === null ? (
-        <span className="text-muted-foreground">No live session</span>
+        <span className="text-muted-foreground">
+          {loading ? 'Loading agents…' : 'No live session'}
+        </span>
       ) : (
         <>
           <Stat label="Running">

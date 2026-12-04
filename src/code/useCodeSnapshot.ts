@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { codeSnapshot, onCodeChanged, type CodeSnapshot } from '../api'
 
 export interface CodeSnapshotState {
+  /** Null before the first snapshot: the first read is in flight or the engine is still starting. */
   snapshot: CodeSnapshot | null
   error: string | null
 }

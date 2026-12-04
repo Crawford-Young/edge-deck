@@ -114,6 +114,9 @@ export interface CloudData {
   islands: CloudIsland[]
 }
 
+/** The `code_snapshot` command's reply: null while the Code engine is still starting. */
+export type CodeSnapshotReply = CodeSnapshot | null
+
 /** The `code_snapshot` command's document. */
 export interface CodeSnapshot {
   /** One island per live root session, oldest first. */

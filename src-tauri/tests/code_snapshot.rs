@@ -84,6 +84,9 @@ const QUIET_DAY_MS: i64 = 1_767_268_800_000;
 
 const PROJECT: &str = "/cfg/projects/-work-alpha";
 
+/// How long a test waits for the engine's start thread.
+const WAIT: Duration = Duration::from_secs(10);
+
 /// A temp dir that is removed when it drops, so a run leaves nothing behind.
 struct Scratch(PathBuf);
 
@@ -1118,6 +1121,58 @@ fn a_store_that_cannot_open_is_an_error_the_app_survives() {
     let started = agents::start(config, || {});
     assert!(started.is_err());
     assert!(!started.err().expect("error").is_empty());
+}
+
+#[test]
+fn the_engine_boots_off_the_calling_thread_and_hands_its_store_to_reads() {
+    let root = scratch("boot-root");
+    let app_data = scratch("boot-data");
+    let config = agents::engine_config(root.to_path_buf(), &app_data, None, no_gh());
+    let db = config.db.clone();
+    let (release, gate) = std::sync::mpsc::channel::<()>();
+    let (settled, done) = std::sync::mpsc::channel::<()>();
+    let boot: agents::Boot<Engine> = agents::Boot::new();
+    boot.start(
+        move || {
+            gate.recv_timeout(WAIT)
+                .expect("the test releases the start");
+            agents::start(config, || {}).map(|engine| (db, engine))
+        },
+        move || {
+            let _ = settled.send(());
+        },
+    );
+    assert!(
+        matches!(boot.reader(), Ok(None)),
+        "starting: the loading state, not an error"
+    );
+    release.send(()).expect("the start is waiting");
+    done.recv_timeout(WAIT).expect("the start settles");
+    let reader = boot.reader().expect("no error").expect("the engine is up");
+    let snap = reader.read(NOW_MS).expect("the engine's own store reads");
+    assert!(snap.graphs.is_empty());
+    assert!(agents::store_path(&app_data).is_file());
+    boot.stop();
+}
+
+#[test]
+fn an_engine_that_cannot_start_settles_as_the_reads_error() {
+    let root = scratch("boot-bad-root");
+    let data = scratch("boot-bad-data");
+    let app_data = data.join("no-such-dir");
+    let config = agents::engine_config(root.to_path_buf(), &app_data, None, no_gh());
+    let db = config.db.clone();
+    let (settled, done) = std::sync::mpsc::channel::<()>();
+    let boot: agents::Boot<Engine> = agents::Boot::new();
+    boot.start(
+        move || agents::start(config, || {}).map(|engine| (db, engine)),
+        move || {
+            let _ = settled.send(());
+        },
+    );
+    done.recv_timeout(WAIT).expect("the start settles");
+    let error = boot.reader().err().expect("the start error");
+    assert!(error.contains("did not start"), "{error}");
 }
 
 /// A `gh` that is never there: the engine's cloud thread reads no roster.

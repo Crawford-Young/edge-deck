@@ -16,6 +16,8 @@ interface AgentsPanelProps {
   islands: readonly Island[]
   liveAgents: number
   cloud: CloudData
+  /** No snapshot yet: Local says so rather than that no agents run. */
+  loading?: boolean
 }
 
 /** The one line the Cloud tab shows beside the switch, or null when the roster is fine. */
@@ -62,7 +64,7 @@ function Pane({ name, shown, children }: { name: Tab; shown: boolean; children: 
   )
 }
 
-export function AgentsPanel({ islands, liveAgents, cloud }: AgentsPanelProps) {
+export function AgentsPanel({ islands, liveAgents, cloud, loading = false }: AgentsPanelProps) {
   const now = useNow()
   const [tab, setTab] = useState<Tab>('cloud')
   // The first roster read decides the opening tab: unavailable opens on Local. A later failure,
@@ -77,7 +79,14 @@ export function AgentsPanel({ islands, liveAgents, cloud }: AgentsPanelProps) {
   const localCount = isDense(total)
     ? `${total} total · ${working} working · ${finished} finished · ${depth} deep`
     : String(liveAgents)
-  const note = tab === 'cloud' ? cloudNote(cloud, now) : total === 0 ? 'No agents running' : null
+  const note =
+    tab === 'cloud'
+      ? cloudNote(cloud, now)
+      : total > 0
+        ? null
+        : loading
+          ? 'Loading…'
+          : 'No agents running'
   const cloudNodes = cloud.islands.some((i) => i.nodes.length > 0)
 
   return (
