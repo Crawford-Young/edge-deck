@@ -1,4 +1,6 @@
 import type { AgentState, CloudIsland, CloudNode, CloudStatus, GraphAgent, Island } from '../types'
+import { layoutKey } from './layout'
+import { BLOCKED_TAG } from './rules'
 
 const CLOUD_STATE: Record<CloudStatus, AgentState> = {
   working: 'working',
@@ -38,13 +40,9 @@ export const asIsland = (island: CloudIsland): Island => {
   }
 }
 
-/** Only what moves nodes: membership, depths, edges and the look. */
+/**
+ * Only what moves nodes or changes an island's room: the local web's `layoutKey` (membership,
+ * depths, edges, the look and, dense, each root's and hub's title and whether it is blocked).
+ */
 export const cloudLayoutKey = (islands: readonly CloudIsland[], dense: boolean): string =>
-  JSON.stringify([
-    dense,
-    islands.map((i) => [
-      i.sessionId,
-      i.nodes.map((n) => [n.id, n.depth]),
-      i.edges.map((e) => [e.parent, e.child]),
-    ]),
-  ])
+  layoutKey(islands.map(asIsland), dense, BLOCKED_TAG)

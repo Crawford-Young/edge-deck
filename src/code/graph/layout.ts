@@ -1,23 +1,20 @@
 import { forceCollide, forceLink, forceManyBody, forceSimulation } from 'd3-force'
 import type { SimulationLinkDatum, SimulationNodeDatum } from 'd3-force'
-import type { Island } from '../types'
+import type { GraphAgent, Island } from '../types'
 import {
   DEFAULT_NODE_PX,
-  DENSE_ALL_LABELS_ZOOM,
   HALO_SCREEN_PX,
-  LABEL_FONT_PX,
-  LABEL_LINE_HEIGHT,
   MIN_DENSE_FIT_ZOOM,
+  NEEDS_YOU_TAG,
   ROOT_NODE_PX,
+  agentLabel,
   childCounts,
-  denseLabelGapPx,
-  denseLabelMaxPx,
+  denseLabelRoom,
   haloReachPx,
-  haloWidthPx,
   isRootOrHub,
-  labelScale,
   nodeKey,
   nodeSizePx,
+  type DenseLabelRoom,
 } from './rules'
 
 /** Synchronous simulation ticks per island. */
@@ -58,20 +55,6 @@ export const CHARGE_STRENGTH = -400
 export const DENSE_LINK_DISTANCE_PX = 32
 /** Dense look: many-body repulsion strength; weak so a big web stays compact. */
 export const DENSE_CHARGE_STRENGTH = -20
-/**
- * Dense look: how far a label drawn from `zoom` in hangs below its disc at its tallest, flow px:
- * the name and "needs you" under a halo, at the lowest zoom it shows. Its gap and scale only
- * shrink as the view zooms in.
- */
-const denseLabelBelowPx = (zoom: number): number =>
-  denseLabelGapPx(haloWidthPx(zoom)) + 2 * LABEL_FONT_PX * LABEL_LINE_HEIGHT * labelScale(zoom)
-/**
- * A root's label shows at every zoom and grows as the view zooms out (`labelScale`), so this is
- * its height at MIN_DENSE_FIT_ZOOM: the tallest it gets at any fit that meets the floor.
- */
-export const DENSE_ROOT_LABEL_BELOW_PX = denseLabelBelowPx(MIN_DENSE_FIT_ZOOM)
-/** A hub's label shows only from DENSE_ALL_LABELS_ZOOM, at natural size. */
-export const DENSE_HUB_LABEL_BELOW_PX = denseLabelBelowPx(DENSE_ALL_LABELS_ZOOM)
 /** Collide force iterations per tick. */
 export const COLLIDE_ITERATIONS = 4
 /** Footprint force passes per tick. */
@@ -110,6 +93,8 @@ export interface IslandLayout {
 export interface LayoutOptions {
   previous?: ReadonlyMap<string, Point>
   dense?: boolean
+  /** The line a named node that needs you draws under its name; NEEDS_YOU_TAG by default. */
+  tag?: string
 }
 
 interface SimNode extends SimulationNodeDatum {
@@ -189,26 +174,58 @@ const footprintForce = (nodes: readonly SimNode[]): (() => void) => {
   }
 }
 
+/** A dense root's or hub's label room for `agent`; null for a node the dense look never names. */
+const denseRoomOf = (agent: GraphAgent, childCount: number, tag: string): DenseLabelRoom | null =>
+  isRootOrHub(agent.depth, childCount)
+    ? denseLabelRoom(agentLabel(agent), agent.depth, agent.state === 'needs_you' ? tag : null)
+    : null
+
 /** The room a node's label takes below and beside its disc, in the look's rules. */
 const labelRoom = (
-  depth: number,
+  agent: GraphAgent,
   radius: number,
   dense: boolean,
   childCount: number,
+  tag: string,
 ): Pick<SimNode, 'below' | 'halfWidth'> => {
   if (!dense) return { below: LABEL_BELOW_PX, halfWidth: radius + LABEL_SIDE_PX }
-  if (!isRootOrHub(depth, childCount)) return { below: 0, halfWidth: radius }
-  return {
-    below: depth === 0 ? DENSE_ROOT_LABEL_BELOW_PX : DENSE_HUB_LABEL_BELOW_PX,
-    halfWidth: Math.max(radius, denseLabelMaxPx(depth) / 2),
-  }
+  const room = denseRoomOf(agent, childCount, tag)
+  if (room === null) return { below: 0, halfWidth: radius }
+  return { below: room.below, halfWidth: Math.max(radius, room.width / 2) }
 }
+
+/**
+ * Only what moves nodes or changes an island's room: membership, depths, edges, the look and, in
+ * the dense look, each root's and hub's label room (its name, and whether it needs you). A
+ * leaf's name or state, a cost, or any other state never re-lays out.
+ */
+export const layoutKey = (
+  islands: readonly Island[],
+  dense: boolean,
+  tag: string = NEEDS_YOU_TAG,
+): string =>
+  JSON.stringify([
+    dense,
+    islands.map((i) => {
+      const counts = childCounts(i)
+      return [
+        i.sessionId,
+        i.agents.map((a) => [
+          a.id,
+          a.depth,
+          dense ? denseRoomOf(a, counts.get(a.id) as number, tag) : null,
+        ]),
+        i.edges.map((e) => [e.parent, e.child]),
+      ]
+    }),
+  ])
 
 /** Settle one island; survivors in `previous` are pinned at their old point. */
 const settle = (
   island: Island,
   dense: boolean,
   previous: ReadonlyMap<string, Point> | undefined,
+  tag: string,
 ): { nodes: SimNode[]; positions: Map<string, Point>; survivors: number } => {
   const counts = childCounts(island)
   const nodes: SimNode[] = island.agents.map((agent, i) => {
@@ -219,7 +236,7 @@ const settle = (
       id: agent.id,
       key,
       radius,
-      ...labelRoom(agent.depth, radius, dense, counts.get(agent.id) as number),
+      ...labelRoom(agent, radius, dense, counts.get(agent.id) as number, tag),
       x: spiral * Math.cos(i * GOLDEN_ANGLE),
       y: spiral * Math.sin(i * GOLDEN_ANGLE),
     }
@@ -309,10 +326,10 @@ export const layoutWeb = (
   islands: readonly Island[],
   options: LayoutOptions = {},
 ): IslandLayout[] => {
-  const { previous, dense = false } = options
+  const { previous, dense = false, tag = NEEDS_YOU_TAG } = options
   const gap = dense ? DENSE_ISLAND_GAP_PX : ISLAND_GAP_PX
   const entries = islands.map((island) => {
-    const { nodes, positions, survivors } = settle(island, dense, previous)
+    const { nodes, positions, survivors } = settle(island, dense, previous, tag)
     const layout: IslandLayout = {
       sessionId: island.sessionId,
       positions,

@@ -250,7 +250,7 @@ describe('CloudNode, dense look', () => {
   })
 
   it.each([0.2, 1 / 3, 1, 2])(
-    'ellipsises a long root title at DENSE_ROOT_LABEL_MAX_PX flow px wide, scale included, at zoom %f',
+    'ellipsises a long root title within DENSE_ROOT_LABEL_MAX_PX flow px, scale included, at zoom %f',
     (zoom) => {
       const title = 'A synthetic session title long enough to run far past its island'
       setZoom(zoom)
@@ -258,10 +258,24 @@ describe('CloudNode, dense look', () => {
       const el = label() as HTMLElement
       const name = [...el.children].find((c) => c.textContent === title) as HTMLElement
       const scale = Number(/scale\(([\d.e+-]+)\)/.exec(el.style.transform)?.[1])
-      expect(Number.parseFloat(name.style.maxWidth) * scale).toBeCloseTo(DENSE_ROOT_LABEL_MAX_PX, 6)
+      // Its room is the 288 cap at the floor's 8/3 scale: 108px unscaled, and never past the cap.
+      const max = Number.parseFloat(name.style.maxWidth)
+      expect(max).toBeCloseTo(Math.min(108, DENSE_ROOT_LABEL_MAX_PX / scale), 6)
       expect(name).toHaveClass('truncate')
     },
   )
+
+  it('caps a blocked root\'s "blocked" line with its title, sized for "blocked"', () => {
+    // "ab" is shorter than "blocked" (90px bound): 240 flow px at 8/3 scale, 90 unscaled at 1.
+    setZoom(1)
+    renderNode(node({ title: 'ab', status: 'blocked' }), true)
+    const lines = [...(label() as HTMLElement).children] as HTMLElement[]
+    expect(lines.map((l) => l.textContent)).toEqual(['ab', 'blocked'])
+    for (const line of lines) {
+      expect(line).toHaveClass('truncate')
+      expect(Number.parseFloat(line.style.maxWidth)).toBeCloseTo(90, 6)
+    }
+  })
 
   it.each([0.2, 1 / 3, 1, 2])(
     "hangs a blocked session's label LABEL_GAP_PX clear of its halo at zoom %f",

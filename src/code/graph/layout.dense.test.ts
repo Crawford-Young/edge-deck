@@ -13,10 +13,12 @@ import {
   DENSE_ISLAND_GAP_PX,
   ISLAND_GAP_PX,
   LINK_DISTANCE_PX,
+  layoutKey,
   layoutWeb,
 } from './layout'
 import type { IslandLayout, Point } from './layout'
 import {
+  BLOCKED_TAG,
   DENSE_ALL_LABELS_ZOOM,
   DENSE_MIN_NODE_PX,
   HUB_CHILD_COUNT,
@@ -24,9 +26,12 @@ import {
   LABEL_LINE_HEIGHT,
   MIN_DENSE_FIT_ZOOM,
   MIN_LABEL_SCREEN_PX,
+  NEEDS_YOU_TAG,
+  agentLabel,
   denseLabel,
   denseLabelGapPx,
-  denseLabelMaxPx,
+  denseLabelLineMaxPx,
+  denseLabelRoom,
   haloReachPx,
   haloWidthPx,
   labelScale,
@@ -111,6 +116,95 @@ describe.each([
   })
 })
 
+// Small dense webs of short names (the fixture's role is "worker"): a root that isn't waiting
+// reserves its name, not the root cap or the "needs you" line, so these stay above the floor.
+describe.each([
+  ['three islands of 9 at branch 3', islands(3, 9, 3)],
+  ['four islands of 7 at branch 3', islands(4, 7, 3)],
+  ['five islands of 6 at branch 2', islands(5, 6, 2)],
+  ['eight islands of 4 at branch 3', islands(8, 4, 3)],
+])('a small dense web of %s, fitted on the Edge agent pane', (_name, web) => {
+  it('fits at or above MIN_DENSE_FIT_ZOOM', () => {
+    expect(fitZoom(layoutWeb(web, { dense: true }))).toBeGreaterThanOrEqual(MIN_DENSE_FIT_ZOOM)
+  })
+})
+
+describe('a lone dense root reserves the room its own label needs', () => {
+  const lone = (role: string, state: GraphAgent['state']): Island[] => [
+    {
+      sessionId: 's-1',
+      startedAtMs: null,
+      sessionCostUsd: null,
+      agents: [{ ...agent(1, 0, null), role, state }],
+      edges: [],
+    },
+  ]
+  const size = (web: Island[], tag?: string): [number, number] => {
+    const [out] = layoutWeb(web, { dense: true, ...(tag === undefined ? {} : { tag }) })
+    if (!out) throw new Error('no layout')
+    return [out.bounds.width, out.bounds.height]
+  }
+
+  // Worked by hand, flow px. The 84px disc; at zoom 1/3 a root label draws at 8/3 scale, so
+  // "worker" (78.75px bound) is 210 wide and one 27px line is 72 tall under a 4px gap. Waiting,
+  // "needs you" (117px bound, 312 scaled) is capped at 288, the halo pushes the gap to 16 and a
+  // second line adds 72: 84 + 160.
+  it.each([
+    ['worker', 'working', undefined, 210, 160],
+    ['worker', 'idle', undefined, 210, 160],
+    ['worker', 'needs_you', undefined, 288, 244],
+    ['ab', 'working', undefined, 84, 160],
+    ['ab', 'needs_you', BLOCKED_TAG, 240, 244],
+  ] as const)('%s, %s, tag %s: %f by %f', (role, state, tag, width, height) => {
+    const [w, h] = size(lone(role, state), tag)
+    expect(w).toBeCloseTo(width, 6)
+    expect(h).toBeCloseTo(height, 6)
+  })
+})
+
+describe('layoutKey', () => {
+  const base = tree('s-1', 9, 3)
+  const edit = (id: number, over: Partial<GraphAgent>): Island[] => [
+    { ...base, agents: base.agents.map((a) => (a.id === id ? { ...a, ...over } : a)) },
+  ]
+  const key = (web: Island[], dense = true): string => layoutKey(web, dense)
+
+  it("changes in the dense look when a root's or hub's name or waiting changes", () => {
+    // Agent 1 is the root, agent 2 a hub (children 5, 6, 7).
+    for (const id of [1, 2]) {
+      expect(key(edit(id, { role: 'renamed' }))).not.toBe(key([base]))
+      expect(key(edit(id, { state: 'needs_you' }))).not.toBe(key([base]))
+    }
+  })
+
+  it("ignores a leaf's name or state, any cost, and a named node's other state changes", () => {
+    // Agent 9 is a leaf.
+    expect(key(edit(9, { role: 'renamed', state: 'needs_you' }))).toBe(key([base]))
+    expect(key(edit(1, { state: 'done', costUsd: 3 }))).toBe(key([base]))
+    expect(key(edit(2, { state: 'idle', contextPct: 50 }))).toBe(key([base]))
+  })
+
+  it('sizes a waiting node by the tag its web draws', () => {
+    // A waiting hub named "abcdefgh" (96px bound): wider than "blocked" (90), not "needs you".
+    const hub = (role: string): Island[] => edit(2, { role, state: 'needs_you' })
+    expect(key(hub('abcdefgh'))).toBe(key(hub('abcdefg')))
+    expect(layoutKey(hub('abcdefgh'), true, BLOCKED_TAG)).not.toBe(
+      layoutKey(hub('abcdefg'), true, BLOCKED_TAG),
+    )
+  })
+
+  it('ignores names and states in the normal look, where labels take fixed room', () => {
+    expect(key(edit(1, { role: 'renamed', state: 'needs_you' }), false)).toBe(key([base], false))
+  })
+
+  it('changes with membership, depth, edges or the look', () => {
+    expect(key([tree('s-1', 10, 3)])).not.toBe(key([base]))
+    expect(key(edit(9, { depth: 4 }))).not.toBe(key([base]))
+    expect(key([{ ...base, edges: base.edges.slice(1) }])).not.toBe(key([base]))
+    expect(key([base], false)).not.toBe(key([base]))
+  })
+})
+
 describe('dense island gap', () => {
   const web = islands(3, 6, 3)
 
@@ -165,13 +259,17 @@ interface Box {
  * (its halo pushes the label down and "needs you" adds a line), with a name long enough to be
  * ellipsised at `denseLabelMaxPx`.
  */
-const labelBox = (p: Point, depth: number, hub: boolean, zoom: number): Box | null => {
-  const shown = denseLabel(depth, hub, 'needs_you', zoom)
+const labelBox = (p: Point, a: GraphAgent, hub: boolean, zoom: number): Box | null => {
+  const { depth } = a
+  const shown = denseLabel(depth, hub, a.state, zoom)
   if (shown === 'none') return null
+  const waiting = a.state === 'needs_you'
   const scale = depth === 0 ? labelScale(zoom) : 1
   const lines = shown === 'name-and-tag' ? 2 : 1
-  const top = p.y + nodeSizePx(depth, true) / 2 + denseLabelGapPx(haloWidthPx(zoom))
-  const half = denseLabelMaxPx(depth) / 2
+  const gap = denseLabelGapPx(waiting ? haloWidthPx(zoom) : undefined)
+  const top = p.y + nodeSizePx(depth, true) / 2 + gap
+  const room = denseLabelRoom(agentLabel(a), depth, waiting ? NEEDS_YOU_TAG : null)
+  const half = (denseLabelLineMaxPx(room.width, depth, scale) * scale) / 2
   return {
     left: p.x - half,
     right: p.x + half,
@@ -190,7 +288,7 @@ const drawn = (island: Island, out: IslandLayout): Box[] => {
     const r = nodeSizePx(a.depth, true) / 2
     const disc = { left: p.x - r, right: p.x + r, top: p.y - r, bottom: p.y + r }
     const hub = (children.get(a.id) ?? 0) >= HUB_CHILD_COUNT
-    const labels = LABEL_ZOOMS.flatMap((z) => labelBox(p, a.depth, hub, z) ?? [])
+    const labels = LABEL_ZOOMS.flatMap((z) => labelBox(p, a, hub, z) ?? [])
     return [disc, ...labels]
   })
 }
@@ -198,12 +296,31 @@ const drawn = (island: Island, out: IslandLayout): Box[] => {
 /** A root with `children` leaves: a small island whose root label is wider than its discs. */
 const fan = (sessionId: string, children: number): Island => tree(sessionId, children + 1, children)
 
+const LONG_NAME = 'a_synthetic_name_far_longer_than_any_label_may_draw_on_screen'
+
+/** Islands whose roots and hubs (agents 1 and 2) carry the given names and states. */
+const mixed = (): Island[] => {
+  const named = (island: Island, over: Record<number, Partial<GraphAgent>>): Island => ({
+    ...island,
+    agents: island.agents.map((a) => ({ ...a, ...over[a.id] })),
+  })
+  return [
+    named(tree('s-1', 9, 3), {
+      1: { role: LONG_NAME, state: 'needs_you' },
+      2: { role: 'ab', state: 'needs_you' },
+    }),
+    named(tree('s-2', 7, 3), { 1: { role: 'ab' }, 2: { role: LONG_NAME, state: 'needs_you' } }),
+    named(tree('s-3', 7, 3), { 1: { role: 'ab', state: 'needs_you' }, 2: { role: LONG_NAME } }),
+  ]
+}
+
 describe.each([
   ['a bushy island of 120', [tree('s-1', 120, 8)]],
   ['six islands of 20 at branch 3', islands(6, 20, 3)],
   ['a root and one child', [fan('s-1', 1)]],
   ['a root with three children (a hub)', [fan('s-1', 3)]],
   ['three small islands side by side', [fan('s-1', 3), fan('s-2', 1), fan('s-3', 4)]],
+  ['waiting roots and hubs, long names and short', mixed()],
 ])('dense label footprint in the island bounds of %s', (_name, web) => {
   const out = layoutWeb(web, { dense: true })
 

@@ -26,6 +26,7 @@ import { CloudNode, type CloudFlowNode } from './CloudNode'
 import { asIsland, cloudLayoutKey } from './cloudLayout'
 import { layoutWeb, type IslandLayout, type Point } from './layout'
 import {
+  BLOCKED_TAG,
   childCounts,
   isDense,
   isRootOrHub,
@@ -142,7 +143,7 @@ const lay = (islands: readonly CloudIsland[], current: readonly WebNode[]): WebS
   const previous = new Map<string, Point>(
     current.filter((n) => n.type === 'cloud').map((n) => [n.id, n.position]),
   )
-  const layout = layoutWeb(islands.map(asIsland), { previous, dense })
+  const layout = layoutWeb(islands.map(asIsland), { previous, dense, tag: BLOCKED_TAG })
   const nodes = buildNodes(islands, dense, current, layout)
   return {
     islands,
