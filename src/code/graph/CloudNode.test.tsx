@@ -258,23 +258,30 @@ describe('CloudNode, dense look', () => {
       const el = label() as HTMLElement
       const name = [...el.children].find((c) => c.textContent === title) as HTMLElement
       const scale = Number(/scale\(([\d.e+-]+)\)/.exec(el.style.transform)?.[1])
-      // Its room is the 288 cap at the floor's 8/3 scale: 108px unscaled, and never past the cap.
-      const max = Number.parseFloat(name.style.maxWidth)
-      expect(max).toBeCloseTo(Math.min(108, DENSE_ROOT_LABEL_MAX_PX / scale), 6)
+      // Its room is the cap: from the floor in it fills the room, below it never passes the cap.
+      expect(Number.parseFloat(name.style.maxWidth) * scale).toBeCloseTo(DENSE_ROOT_LABEL_MAX_PX, 6)
       expect(name).toHaveClass('truncate')
     },
   )
 
   it('caps a blocked root\'s "blocked" line with its title, sized for "blocked"', () => {
-    // "ab" is shorter than "blocked" (90px bound): 240 flow px at 8/3 scale, 90 unscaled at 1.
+    // "ab" is shorter than "blocked" (90px bound): a 240 flow px room, all of it at zoom 1.
     setZoom(1)
     renderNode(node({ title: 'ab', status: 'blocked' }), true)
     const lines = [...(label() as HTMLElement).children] as HTMLElement[]
     expect(lines.map((l) => l.textContent)).toEqual(['ab', 'blocked'])
     for (const line of lines) {
       expect(line).toHaveClass('truncate')
-      expect(Number.parseFloat(line.style.maxWidth)).toBeCloseTo(90, 6)
+      expect(Number.parseFloat(line.style.maxWidth)).toBeCloseTo(240, 6)
     }
+  })
+
+  it('sizes a root\'s title for the "blocked" line it always reserves, blocked or not', () => {
+    setZoom(1)
+    renderNode(node({ title: 'ab', status: 'working' }), true)
+    const [line] = [...(label() as HTMLElement).children] as HTMLElement[]
+    expect(line).toHaveTextContent('ab')
+    expect(Number.parseFloat((line as HTMLElement).style.maxWidth)).toBeCloseTo(240, 6)
   })
 
   it.each([0.2, 1 / 3, 1, 2])(

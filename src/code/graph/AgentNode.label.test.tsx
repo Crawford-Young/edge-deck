@@ -104,9 +104,11 @@ describe('AgentNode dense label minimum size', () => {
       setZoom(zoom)
       const el = label(renderDense(LONG).container)
       const name = [...el.children].find((c) => c.textContent === LONG) as HTMLElement
-      // Its room is the 288 cap at the floor's 8/3 scale: 108px unscaled, and never past the cap.
-      const max = Number.parseFloat(name.style.maxWidth)
-      expect(max).toBeCloseTo(Math.min(108, DENSE_ROOT_LABEL_MAX_PX / appliedScale(el)), 6)
+      // Its room is the cap: from the floor in it fills the room, below it never passes the cap.
+      expect(Number.parseFloat(name.style.maxWidth) * appliedScale(el)).toBeCloseTo(
+        DENSE_ROOT_LABEL_MAX_PX,
+        6,
+      )
       expect(name).toHaveClass('truncate')
     },
   )
@@ -124,11 +126,11 @@ describe('AgentNode dense label minimum size', () => {
   )
 
   it.each([
-    // [zoom, flow px the lines may take]: a needs-you root named "ab" reserves "needs you"
-    // (117px bound) at 8/3 scale, capped at 288; below the floor the cap still holds.
+    // [zoom, flow px the lines may take]: a needs-you root named "labelrole" (103.5px bound)
+    // reserves "needs you" (117px bound) at 8/3 scale, capped at 288, at every zoom.
     [0.2, 288],
     [1 / 3, 288],
-    [1, 108],
+    [1, 288],
   ])('caps the "needs you" line with the name at zoom %f (%f flow px)', (zoom, flow) => {
     setZoom(zoom)
     const el = label(renderDense('labelrole', 'needs_you').container)
@@ -140,15 +142,18 @@ describe('AgentNode dense label minimum size', () => {
     }
   })
 
-  it('draws a short root name no wider than its own room, not the cap', () => {
-    setZoom(1 / 3)
-    // "ab" bounds at 1.5em, 27px unscaled: 72 flow px at 8/3 scale.
-    const { container } = renderDense('ab')
-    const line = [...container.querySelectorAll<HTMLElement>('.truncate')].find(
-      (n) => n.textContent === 'ab',
-    ) as HTMLElement
-    expect(Number.parseFloat(line.style.maxWidth)).toBeCloseTo(27, 6)
-  })
+  it.each(['working', 'needs_you'] as const)(
+    'sizes a short hub name to the "needs you" line it always reserves, not the cap (%s)',
+    (state) => {
+      setZoom(1)
+      // "ab" bounds at 27px, "needs you" at 117: the room is 117, under the hub cap of 160.
+      const { container } = renderDense('ab', state, 2, HUB_CHILD_COUNT)
+      const line = [...container.querySelectorAll<HTMLElement>('.truncate')].find(
+        (n) => n.textContent === 'ab',
+      ) as HTMLElement
+      expect(Number.parseFloat(line.style.maxWidth)).toBeCloseTo(117, 6)
+    },
+  )
 
   it.each([0.2, 1 / 3, 1, 2])(
     'hangs a needs-you label LABEL_GAP_PX clear of the halo at zoom %f',

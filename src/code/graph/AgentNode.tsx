@@ -51,7 +51,7 @@ export function AgentNode({ data }: NodeProps<AgentFlowNode>) {
   const size = nodeSizePx(agent.depth, dense)
   const name = agentLabel(agent)
   // Both lines stay inside the room layout.ts keeps for this label (`denseLabelRoom`).
-  const room = denseLabelRoom(name, agent.depth, agent.state === 'needs_you' ? NEEDS_YOU_TAG : null)
+  const room = denseLabelRoom(name, agent.depth, NEEDS_YOU_TAG)
   const lineMax = denseLabelLineMaxPx(room.width, agent.depth, scale)
   const ring = {
     name,

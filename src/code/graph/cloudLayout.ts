@@ -42,7 +42,7 @@ export const asIsland = (island: CloudIsland): Island => {
 
 /**
  * Only what moves nodes or changes an island's room: the local web's `layoutKey` (membership,
- * depths, edges, the look and, dense, each root's and hub's title and whether it is blocked).
+ * depths, edges, the look and, dense, each root's and hub's label room from its title).
  */
 export const cloudLayoutKey = (islands: readonly CloudIsland[], dense: boolean): string =>
   layoutKey(islands.map(asIsland), dense, BLOCKED_TAG)

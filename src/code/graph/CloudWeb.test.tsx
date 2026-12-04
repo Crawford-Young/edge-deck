@@ -253,20 +253,20 @@ describe('CloudWeb node tap', () => {
 describe('CloudWeb dense label room', () => {
   const dense = (): CloudIsland => island('a', DENSE_NODE_COUNT + 1)
 
-  it('lays out with the "blocked" line as the tag a waiting node reserves', () => {
+  it('lays out with the "blocked" line as the tag every root and hub reserves', () => {
     render(<CloudWeb islands={[dense()]} />)
     expect(vi.mocked(layoutWeb).mock.calls[0]?.[1]?.tag).toBe(BLOCKED_TAG)
   })
 
-  it('lays out again when a dense root is retitled or blocked, not when a leaf is', () => {
+  it('lays out again when a dense root is retitled, never when it or a leaf is blocked', () => {
     const a = dense()
     const { rerender } = render(<CloudWeb islands={[a]} />)
     rerender(<CloudWeb islands={[withNode(a, 3, { status: 'blocked', title: 'x' })]} />)
-    expect(layoutWeb).toHaveBeenCalledTimes(1)
     rerender(<CloudWeb islands={[withNode(a, 1, { status: 'blocked' })]} />)
-    expect(layoutWeb).toHaveBeenCalledTimes(2)
+    expect(layoutWeb).toHaveBeenCalledTimes(1)
+    // "renamed" (96.75px bound) is wider than "title-a-1" (94.5), both wider than "blocked".
     rerender(<CloudWeb islands={[withNode(a, 1, { status: 'blocked', title: 'renamed' })]} />)
-    expect(layoutWeb).toHaveBeenCalledTimes(3)
+    expect(layoutWeb).toHaveBeenCalledTimes(2)
   })
 })
 

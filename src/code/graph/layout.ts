@@ -93,7 +93,7 @@ export interface IslandLayout {
 export interface LayoutOptions {
   previous?: ReadonlyMap<string, Point>
   dense?: boolean
-  /** The line a named node that needs you draws under its name; NEEDS_YOU_TAG by default. */
+  /** The line a named node draws under its name when it waits; NEEDS_YOU_TAG by default. */
   tag?: string
 }
 
@@ -176,9 +176,7 @@ const footprintForce = (nodes: readonly SimNode[]): (() => void) => {
 
 /** A dense root's or hub's label room for `agent`; null for a node the dense look never names. */
 const denseRoomOf = (agent: GraphAgent, childCount: number, tag: string): DenseLabelRoom | null =>
-  isRootOrHub(agent.depth, childCount)
-    ? denseLabelRoom(agentLabel(agent), agent.depth, agent.state === 'needs_you' ? tag : null)
-    : null
+  isRootOrHub(agent.depth, childCount) ? denseLabelRoom(agentLabel(agent), agent.depth, tag) : null
 
 /** The room a node's label takes below and beside its disc, in the look's rules. */
 const labelRoom = (
@@ -196,8 +194,8 @@ const labelRoom = (
 
 /**
  * Only what moves nodes or changes an island's room: membership, depths, edges, the look and, in
- * the dense look, each root's and hub's label room (its name, and whether it needs you). A
- * leaf's name or state, a cost, or any other state never re-lays out.
+ * the dense look, each root's and hub's label room (from its name; the tag is always kept). No
+ * state, cost or leaf's name re-lays out.
  */
 export const layoutKey = (
   islands: readonly Island[],

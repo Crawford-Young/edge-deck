@@ -62,11 +62,7 @@ export function CloudNode({ data }: NodeProps<CloudFlowNode>) {
   )
   const size = nodeSizePx(node.depth, dense)
   // Both lines stay inside the room layout.ts keeps for this label (`denseLabelRoom`).
-  const room = denseLabelRoom(
-    node.title,
-    node.depth,
-    node.status === 'blocked' ? BLOCKED_TAG : null,
-  )
+  const room = denseLabelRoom(node.title, node.depth, BLOCKED_TAG)
   const lineMax = denseLabelLineMaxPx(room.width, node.depth, scale)
   const { words, variant } = STATUS[node.status]
   const ring = {
