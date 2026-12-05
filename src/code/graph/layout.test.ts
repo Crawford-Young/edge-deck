@@ -2,13 +2,16 @@ import { describe, expect, it } from 'vitest'
 import type { GraphAgent, Island } from '../types'
 import {
   DENSE_ISLAND_GAP_PX,
+  COLLIDE_GAP_PX,
   ISLAND_GAP_PX,
+  LABEL_BELOW_PX,
   LINK_DISTANCE_PX,
+  NORMAL_HALO_ZOOM,
   SETTLE_TICKS,
   layoutWeb,
 } from './layout'
 import type { IslandLayout, Point } from './layout'
-import { DENSE_NODE_COUNT, nodeKey, nodeSizePx } from './rules'
+import { DENSE_NODE_COUNT, haloReachPx, nodeKey, nodeSizePx } from './rules'
 
 const agent = (id: number, depth: number, parent: number | null): GraphAgent => ({
   id,
@@ -303,5 +306,33 @@ describe('layoutWeb: new nodes land near their survivors', () => {
       first.y + first.height <= second.y + 1e-6 ||
       second.y + second.height <= first.y + 1e-6
     expect(disjoint).toBe(true)
+  })
+})
+
+describe('the needs-you halo in the normal look (#62)', () => {
+  const reach = haloReachPx(NORMAL_HALO_ZOOM)
+
+  it('is reserved down to NORMAL_HALO_ZOOM, 1/6', () => {
+    expect(NORMAL_HALO_ZOOM).toBeCloseTo(1 / 6, 12)
+    expect(reach).toBeCloseTo(24, 9)
+  })
+
+  it('keeps the collide gap at or past the halo reach', () => {
+    expect(COLLIDE_GAP_PX).toBeGreaterThan(reach)
+  })
+
+  it("counts the label hanging clear of that reach, beyond the ring's flat 8px gap", () => {
+    expect(LABEL_BELOW_PX).toBeCloseTo(103 + (reach - haloReachPx(1)), 9)
+  })
+
+  it('leaves every pair of discs at least the halo reach apart', () => {
+    const [out] = layoutWeb([star('s-1', 12)], { dense: false }) as [IslandLayout]
+    const discs = [...out.positions.entries()].map(([key, p]) => ({
+      p,
+      r: nodeSizePx(key === nodeKey('s-1', 1) ? 0 : 1, false) / 2,
+    }))
+    for (const [i, a] of discs.entries())
+      for (const b of discs.slice(i + 1))
+        expect(Math.hypot(a.p.x - b.p.x, a.p.y - b.p.y) - a.r - b.r).toBeGreaterThanOrEqual(reach)
   })
 })

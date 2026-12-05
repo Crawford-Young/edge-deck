@@ -85,7 +85,8 @@ const HALO_REACH_WIDTHS = 2
 export const haloReachPx = (zoom: number): number => HALO_REACH_WIDTHS * haloWidthPx(zoom)
 
 /**
- * Dense look: the space between a disc and the label under it, flow px. A node drawing the halo
+ * The space between a disc and the label under it, flow px (dense look; the normal look's ring
+ * `rowGap`; 8px at zoom 1, the ring's own gap). A node drawing the halo
  * (`haloWidth` set) hangs its label LABEL_GAP_PX past the halo's reach, so the outline never runs
  * under its own name.
  */

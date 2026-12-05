@@ -73,7 +73,13 @@ export function AgentNode({ data }: NodeProps<AgentFlowNode>) {
       {dense ? (
         <AgentNodeRing {...ring} size="dense" style={{ width: size, height: size }} />
       ) : (
-        <AgentNodeRing {...ring} size={agent.depth === 0 ? 'root' : 'default'} />
+        <AgentNodeRing
+          {...ring}
+          size={agent.depth === 0 ? 'root' : 'default'}
+          // The label hangs clear of the halo's reach (the ring's own gap is a flat 8px);
+          // layout.ts counts it in LABEL_BELOW_PX.
+          style={haloWidth === undefined ? undefined : { rowGap: denseLabelGapPx(haloWidth) }}
+        />
       )}
       {shown !== 'none' && (
         <span
