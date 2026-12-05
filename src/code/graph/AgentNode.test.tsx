@@ -10,6 +10,8 @@ import {
   HALO_SCREEN_PX,
   HUB_CHILD_COUNT,
   MIN_DENSE_FIT_ZOOM,
+  denseLabelGapPx,
+  haloWidthPx,
   nodeSizePx,
 } from './rules'
 
@@ -252,8 +254,12 @@ describe('AgentNode, normal look at any zoom', () => {
     'renders the same markup at zoom %f as at zoom 1, but for the halo width',
     (zoom) => {
       const node = agent({ depth: 2, state: 'needs_you' })
-      // Only the needs-you halo's flow width follows the zoom (so its screen width does not).
-      const markup = (html: string) => html.replace(/--agent-node-halo:\s*[\d.e+-]+px;?/, '')
+      // Only the needs-you halo's flow width, and the label gap that clears its reach, follow the
+      // zoom (so the halo's screen width does not).
+      const markup = (html: string) =>
+        html
+          .replace(/--agent-node-halo:\s*[\d.e+-]+px;?/, '')
+          .replace(/row-gap:\s*[\d.e+-]+px;?/, '')
       setZoom(1)
       const atOne = renderNode(node).container.innerHTML
       cleanup()
@@ -263,6 +269,21 @@ describe('AgentNode, normal look at any zoom', () => {
       expect(atZoom).toMatch(/--agent-node-halo/)
     },
   )
+
+  it.each([0.1, 1, 2])('hangs a waiting label clear of the halo at zoom %f', (zoom) => {
+    setZoom(zoom)
+    const { container } = renderNode(agent({ depth: 2, state: 'needs_you' }))
+    const gap = parseFloat(
+      container.querySelector<HTMLElement>('[style*="row-gap"]')?.style.rowGap ?? '',
+    )
+    expect(gap).toBeCloseTo(denseLabelGapPx(haloWidthPx(zoom)), 5)
+  })
+
+  it('leaves the ring gap alone for a node that does not wait', () => {
+    setZoom(0.1)
+    const { container } = renderNode(agent({ depth: 2, state: 'working' }))
+    expect(container.querySelector('[style*="row-gap"]')).toBeNull()
+  })
 
   it('draws no extra label beside the ring', () => {
     setZoom(FITTED)

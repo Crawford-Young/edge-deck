@@ -256,7 +256,7 @@ describe('dense island gap', () => {
 describe('the normal look is untouched by the dense tuning', () => {
   it('keeps its own gap, collide gap, link length and charge', () => {
     expect(ISLAND_GAP_PX).toBe(160)
-    expect(COLLIDE_GAP_PX).toBe(24)
+    expect(COLLIDE_GAP_PX).toBe(26)
     expect(LINK_DISTANCE_PX).toBe(60 + 48 + 48)
     expect(CHARGE_STRENGTH).toBe(-400)
     expect(DENSE_COLLIDE_GAP_PX).toBeGreaterThan(0)

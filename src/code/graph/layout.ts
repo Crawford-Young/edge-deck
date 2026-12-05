@@ -29,14 +29,23 @@ export const ISLAND_GAP_PX = 160
  */
 export const DENSE_ISLAND_GAP_PX = 112
 /**
+ * Normal look: the lowest zoom the layout keeps a needs-you halo clear of its own label and of
+ * neighbouring discs (#62). The halo reaches `haloReachPx(zoom)` past its disc, further the
+ * further out the view (40px at MIN_ZOOM). A normal web has at most `DENSE_NODE_COUNT` agents, so
+ * its fit lands well above this; reserving the reach at MIN_ZOOM would spread every web for a view
+ * it never takes. Below it the halo's reach outgrows the room, as the dense look does below
+ * MIN_DENSE_FIT_ZOOM.
+ */
+export const NORMAL_HALO_ZOOM = 1 / 6
+/**
  * Normal look: how far a node's label block (role, charge, state, cost) hangs below its disc,
  * flow px. Measured live: the ring button is about 230 x 223 around a 120 px root disc.
  */
-export const LABEL_BELOW_PX = 103
+export const LABEL_BELOW_PX = 103 + (haloReachPx(NORMAL_HALO_ZOOM) - haloReachPx(1))
 /** Normal look: how far a node's label block reaches past each side of its disc, flow px. */
 export const LABEL_SIDE_PX = 55
 /** Extra clearance around each node's disc in the collide force, px. */
-export const COLLIDE_GAP_PX = 24
+export const COLLIDE_GAP_PX = haloReachPx(NORMAL_HALO_ZOOM) + HALO_SCREEN_PX
 /**
  * Dense look: extra clearance around each disc in the collide force, px. The layout runs once,
  * not per zoom, and the needs-you halo reaches `haloReachPx(zoom)` past its disc, further the
