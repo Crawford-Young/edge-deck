@@ -283,6 +283,14 @@ describe('AgentNode, normal look at any zoom', () => {
     expect(RING_GAP_PX + extra).toBeCloseTo(haloReachPx(zoom) + LABEL_GAP_PX, 5)
   })
 
+  it('applies the label offset as a margin under the ring disc, on a ring with the 8px gap', () => {
+    setZoom(0.1)
+    const { container } = renderNode(agent({ depth: 2, state: 'needs_you' }))
+    const ring = container.querySelector<HTMLElement>('[style*="--halo-label-extra"]')
+    expect(ring).toHaveClass('[&>:first-child]:mb-(--halo-label-extra)', 'gap-2')
+    expect(RING_GAP_PX).toBe(8)
+  })
+
   it('leaves the ring gap alone for a node that does not wait', () => {
     setZoom(0.1)
     const { container } = renderNode(agent({ depth: 2, state: 'working' }))

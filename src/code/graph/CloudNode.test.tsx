@@ -126,6 +126,12 @@ describe('CloudNode, normal look', () => {
     expect(RING_GAP_PX + extra).toBeCloseTo(haloReachPx(zoom) + LABEL_GAP_PX, 5)
   })
 
+  it('applies the label offset as a margin under the ring disc, on a ring with the 8px gap', () => {
+    setZoom(0.1)
+    renderNode(node({ status: 'blocked', url: PAGE }))
+    expect(ring()).toHaveClass('[&>:first-child]:mb-(--halo-label-extra)', 'gap-2')
+  })
+
   it('leaves the ring gap alone for a session that is not blocked', () => {
     renderNode(node({ status: 'working', url: PAGE }))
     expect(ring().style.getPropertyValue('--halo-label-extra')).toBe('')
