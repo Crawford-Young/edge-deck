@@ -1,6 +1,7 @@
 import { forceCollide, forceLink, forceManyBody, forceSimulation } from 'd3-force'
 import type { SimulationLinkDatum, SimulationNodeDatum } from 'd3-force'
 import type { GraphAgent, Island } from '../types'
+import { detCos, detSin } from './trig'
 import {
   DEFAULT_NODE_PX,
   HALO_SCREEN_PX,
@@ -235,8 +236,8 @@ const settle = (
       key,
       radius,
       ...labelRoom(agent, radius, dense, counts.get(agent.id) as number, tag),
-      x: spiral * Math.cos(i * GOLDEN_ANGLE),
-      y: spiral * Math.sin(i * GOLDEN_ANGLE),
+      x: spiral * detCos(i * GOLDEN_ANGLE),
+      y: spiral * detSin(i * GOLDEN_ANGLE),
     }
     const old = previous?.get(key)
     if (old) {
@@ -265,8 +266,8 @@ const settle = (
       const parent = parentOf.get(node.id)
       const anchor = parent?.fx === undefined ? centroid : parent
       const angle = seeded * GOLDEN_ANGLE
-      node.x = anchor.x + SEED_OFFSET_PX * Math.cos(angle)
-      node.y = anchor.y + SEED_OFFSET_PX * Math.sin(angle)
+      node.x = anchor.x + SEED_OFFSET_PX * detCos(angle)
+      node.y = anchor.y + SEED_OFFSET_PX * detSin(angle)
       seeded += 1
     }
   }
