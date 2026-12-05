@@ -10,6 +10,9 @@ import {
   HALO_SCREEN_PX,
   HUB_CHILD_COUNT,
   MIN_DENSE_FIT_ZOOM,
+  LABEL_GAP_PX,
+  RING_GAP_PX,
+  haloReachPx,
   nodeSizePx,
 } from './rules'
 
@@ -252,8 +255,12 @@ describe('AgentNode, normal look at any zoom', () => {
     'renders the same markup at zoom %f as at zoom 1, but for the halo width',
     (zoom) => {
       const node = agent({ depth: 2, state: 'needs_you' })
-      // Only the needs-you halo's flow width follows the zoom (so its screen width does not).
-      const markup = (html: string) => html.replace(/--agent-node-halo:\s*[\d.e+-]+px;?/, '')
+      // Only the needs-you halo's flow width, and the label offset that clears its reach, follow the
+      // zoom (so the halo's screen width does not).
+      const markup = (html: string) =>
+        html
+          .replace(/--agent-node-halo:\s*[\d.e+-]+px;?/, '')
+          .replace(/--halo-label-extra:\s*[\d.e+-]+px;?/, '')
       setZoom(1)
       const atOne = renderNode(node).container.innerHTML
       cleanup()
@@ -263,6 +270,32 @@ describe('AgentNode, normal look at any zoom', () => {
       expect(atZoom).toMatch(/--agent-node-halo/)
     },
   )
+
+  it.each([0.1, 1, 2])('hangs a waiting label clear of the halo at zoom %f', (zoom) => {
+    setZoom(zoom)
+    const { container } = renderNode(agent({ depth: 2, state: 'needs_you' }))
+    const extra = parseFloat(
+      container
+        .querySelector<HTMLElement>('[style*="--halo-label-extra"]')
+        ?.style.getPropertyValue('--halo-label-extra') ?? '',
+    )
+    // The ring's own 8px gap plus the extra clears the halo's reach by LABEL_GAP_PX.
+    expect(RING_GAP_PX + extra).toBeCloseTo(haloReachPx(zoom) + LABEL_GAP_PX, 5)
+  })
+
+  it('applies the label offset as a margin under the ring disc, on a ring with the 8px gap', () => {
+    setZoom(0.1)
+    const { container } = renderNode(agent({ depth: 2, state: 'needs_you' }))
+    const ring = container.querySelector<HTMLElement>('[style*="--halo-label-extra"]')
+    expect(ring).toHaveClass('[&>:first-child]:mb-(--halo-label-extra)', 'gap-2')
+    expect(RING_GAP_PX).toBe(8)
+  })
+
+  it('leaves the ring gap alone for a node that does not wait', () => {
+    setZoom(0.1)
+    const { container } = renderNode(agent({ depth: 2, state: 'working' }))
+    expect(container.querySelector('[style*="--halo-label-extra"]')).toBeNull()
+  })
 
   it('draws no extra label beside the ring', () => {
     setZoom(FITTED)
