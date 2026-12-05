@@ -14,8 +14,8 @@ import {
   LABEL_GAP_PX,
   LABEL_LINE_HEIGHT,
   MIN_LABEL_SCREEN_PX,
-  denseLabelGapPx,
-  haloWidthPx,
+  RING_GAP_PX,
+  haloReachPx,
   nodeSizePx,
 } from './rules'
 
@@ -122,12 +122,13 @@ describe('CloudNode, normal look', () => {
   it.each([0.1, 1])('hangs a blocked label clear of the halo at zoom %f', (zoom) => {
     setZoom(zoom)
     renderNode(node({ status: 'blocked', url: PAGE }))
-    expect(ring().style.rowGap).toBe(`${denseLabelGapPx(haloWidthPx(zoom))}px`)
+    const extra = parseFloat(ring().style.getPropertyValue('--halo-label-extra'))
+    expect(RING_GAP_PX + extra).toBeCloseTo(haloReachPx(zoom) + LABEL_GAP_PX, 5)
   })
 
   it('leaves the ring gap alone for a session that is not blocked', () => {
     renderNode(node({ status: 'working', url: PAGE }))
-    expect(ring().style.rowGap).toBe('')
+    expect(ring().style.getPropertyValue('--halo-label-extra')).toBe('')
   })
 
   it.each([false, true])('with a page to open stays a button (dense %s)', (dense) => {

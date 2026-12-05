@@ -31,10 +31,11 @@ export const DENSE_ISLAND_GAP_PX = 112
 /**
  * Normal look: the lowest zoom the layout keeps a needs-you halo clear of its own label and of
  * neighbouring discs (#62). The halo reaches `haloReachPx(zoom)` past its disc, further the
- * further out the view (40px at MIN_ZOOM). A normal web has at most `DENSE_NODE_COUNT` agents, so
- * its fit lands well above this; reserving the reach at MIN_ZOOM would spread every web for a view
- * it never takes. Below it the halo's reach outgrows the room, as the dense look does below
- * MIN_DENSE_FIT_ZOOM.
+ * further out the view (40px at MIN_ZOOM). 1/6 is where the old 24px gap ran out and the fit of a
+ * normal web usually lands above it; many sessions in the one-row packing do not (24 single-agent
+ * sessions fit at 0.11, 12 pairs at 0.14, where the reach is 29px against the 26px gap, under one
+ * screen px of overlap). Reserving the reach at MIN_ZOOM would spread every web for a view few
+ * take. Below this zoom the halo's reach can outgrow the room.
  */
 export const NORMAL_HALO_ZOOM = 1 / 6
 /**
