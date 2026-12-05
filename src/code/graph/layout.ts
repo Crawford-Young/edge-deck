@@ -56,6 +56,11 @@ export const CHARGE_STRENGTH = -400
 export const DENSE_LINK_DISTANCE_PX = 32
 /** Dense look: many-body repulsion strength; weak so a big web stays compact. */
 export const DENSE_CHARGE_STRENGTH = -20
+/**
+ * d3's default alpha decay, `1 - Math.pow(0.001, 1 / 300)`, as a literal: `Math.pow` is
+ * engine-approximated, so the settle must not depend on it.
+ */
+const ALPHA_DECAY = 0.02276277904418933
 /** Collide force iterations per tick. */
 export const COLLIDE_ITERATIONS = 4
 /** Footprint force passes per tick. */
@@ -279,6 +284,7 @@ const settle = (
       .map((e) => ({ source: e.parent, target: e.child }))
     const simulation = forceSimulation<SimNode>(nodes)
     simulation
+      .alphaDecay(ALPHA_DECAY)
       .randomSource(seededRandom())
       .force(
         'link',
