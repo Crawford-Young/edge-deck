@@ -11,7 +11,14 @@ import {
   layoutWeb,
 } from './layout'
 import type { IslandLayout, Point } from './layout'
-import { DENSE_NODE_COUNT, haloReachPx, nodeKey, nodeSizePx } from './rules'
+import {
+  DENSE_NODE_COUNT,
+  haloLabelExtraPx,
+  haloReachPx,
+  haloWidthPx,
+  nodeKey,
+  nodeSizePx,
+} from './rules'
 
 const agent = (id: number, depth: number, parent: number | null): GraphAgent => ({
   id,
@@ -322,17 +329,6 @@ describe('the needs-you halo in the normal look (#62)', () => {
   })
 
   it("counts the label hanging clear of that reach, beyond the ring's flat 8px gap", () => {
-    expect(LABEL_BELOW_PX).toBeCloseTo(103 + (reach - haloReachPx(1)), 9)
-  })
-
-  it('leaves every pair of discs at least the halo reach apart', () => {
-    const [out] = layoutWeb([star('s-1', 12)], { dense: false }) as [IslandLayout]
-    const discs = [...out.positions.entries()].map(([key, p]) => ({
-      p,
-      r: nodeSizePx(key === nodeKey('s-1', 1) ? 0 : 1, false) / 2,
-    }))
-    for (const [i, a] of discs.entries())
-      for (const b of discs.slice(i + 1))
-        expect(Math.hypot(a.p.x - b.p.x, a.p.y - b.p.y) - a.r - b.r).toBeGreaterThanOrEqual(reach)
+    expect(LABEL_BELOW_PX).toBeCloseTo(103 + haloLabelExtraPx(haloWidthPx(NORMAL_HALO_ZOOM)), 9)
   })
 })

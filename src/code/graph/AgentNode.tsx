@@ -1,3 +1,4 @@
+import type { CSSProperties } from 'react'
 import { AgentNodeRing, type AgentNodeState } from '@crawfordyoung/ui'
 import { Handle, Position, useViewportStore, type Node, type NodeProps } from '@xyflow/react'
 import type { AgentState, GraphAgent } from '../types'
@@ -8,6 +9,7 @@ import {
   agentLabel,
   denseLabel,
   denseLabelGapPx,
+  haloLabelExtraPx,
   denseLabelLineMaxPx,
   denseLabelRoom,
   haloWidthPx,
@@ -76,9 +78,14 @@ export function AgentNode({ data }: NodeProps<AgentFlowNode>) {
         <AgentNodeRing
           {...ring}
           size={agent.depth === 0 ? 'root' : 'default'}
-          // The label hangs clear of the halo's reach (the ring's own gap is a flat 8px);
-          // layout.ts counts it in LABEL_BELOW_PX.
-          style={haloWidth === undefined ? undefined : { rowGap: denseLabelGapPx(haloWidth) }}
+          // The name hangs clear of the halo's reach (the ring's own gap is a flat 8px);
+          // layout.ts counts it, once, in LABEL_BELOW_PX.
+          className="[&>:first-child]:mb-(--halo-label-extra)"
+          style={
+            haloWidth === undefined
+              ? undefined
+              : ({ '--halo-label-extra': `${haloLabelExtraPx(haloWidth)}px` } as CSSProperties)
+          }
         />
       )}
       {shown !== 'none' && (

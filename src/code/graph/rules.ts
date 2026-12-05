@@ -85,13 +85,23 @@ const HALO_REACH_WIDTHS = 2
 export const haloReachPx = (zoom: number): number => HALO_REACH_WIDTHS * haloWidthPx(zoom)
 
 /**
- * The space between a disc and the label under it, flow px (dense look; the normal look's ring
- * `rowGap`; 8px at zoom 1, the ring's own gap). A node drawing the halo
+ * Dense look: the space between a disc and the label under it, flow px. A node drawing the halo
  * (`haloWidth` set) hangs its label LABEL_GAP_PX past the halo's reach, so the outline never runs
  * under its own name.
  */
 export const denseLabelGapPx = (haloWidth: number | undefined): number =>
   LABEL_GAP_PX + HALO_REACH_WIDTHS * (haloWidth ?? 0)
+
+/** The library ring's own gap between its disc and its name (`gap-2`), flow px. */
+export const RING_GAP_PX = 8
+
+/**
+ * Normal look: how much further a halo-drawing node's label hangs below the ring's own gap, flow
+ * px, so it clears the halo's reach by LABEL_GAP_PX; 0 at zoom 1, where the two agree. Applied
+ * once, between the disc and the name (not the name and the detail line under it).
+ */
+export const haloLabelExtraPx = (haloWidth: number): number =>
+  denseLabelGapPx(haloWidth) - RING_GAP_PX
 
 /**
  * Dense look: the widest a root's label draws, flow px, at any zoom; a longer name is
