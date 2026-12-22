@@ -57,8 +57,9 @@ pub enum Message {
     Ignored,
 }
 
-/// Chat, follows, subs, gifts, resubs, raids into the channel, cheers, and the
-/// moderation that takes chat lines down, all on the signed-in user's own channel.
+/// Chat, the moderation that takes its lines down, follows, subs, gifts, resubs,
+/// raids into the channel, and cheers, all on the signed-in user's own channel.
+/// Moderation comes right after chat, so few lines can arrive before it.
 pub fn subscriptions(user_id: &str) -> Vec<Subscription> {
     let own = json!({ "broadcaster_user_id": user_id });
     let reader = json!({ "broadcaster_user_id": user_id, "user_id": user_id });
@@ -69,6 +70,9 @@ pub fn subscriptions(user_id: &str) -> Vec<Subscription> {
     };
     vec![
         sub("channel.chat.message", "1", reader.clone()),
+        sub("channel.chat.message_delete", "1", reader.clone()),
+        sub("channel.chat.clear_user_messages", "1", reader.clone()),
+        sub("channel.chat.clear", "1", reader),
         sub(
             "channel.follow",
             "2",
@@ -83,9 +87,6 @@ pub fn subscriptions(user_id: &str) -> Vec<Subscription> {
             json!({ "to_broadcaster_user_id": user_id }),
         ),
         sub("channel.cheer", "1", own),
-        sub("channel.chat.message_delete", "1", reader.clone()),
-        sub("channel.chat.clear_user_messages", "1", reader.clone()),
-        sub("channel.chat.clear", "1", reader),
     ]
 }
 
@@ -282,6 +283,9 @@ mod tests {
         let reader = json!({"broadcaster_user_id":"1001","user_id":"1001"});
         let expected = [
             ("channel.chat.message", "1", reader.clone()),
+            ("channel.chat.message_delete", "1", reader.clone()),
+            ("channel.chat.clear_user_messages", "1", reader.clone()),
+            ("channel.chat.clear", "1", reader.clone()),
             (
                 "channel.follow",
                 "2",
@@ -296,9 +300,6 @@ mod tests {
                 json!({"to_broadcaster_user_id":"1001"}),
             ),
             ("channel.cheer", "1", own),
-            ("channel.chat.message_delete", "1", reader.clone()),
-            ("channel.chat.clear_user_messages", "1", reader.clone()),
-            ("channel.chat.clear", "1", reader.clone()),
         ];
         assert_eq!(subs.len(), expected.len());
         for (sub, (kind, version, condition)) in subs.iter().zip(expected) {
