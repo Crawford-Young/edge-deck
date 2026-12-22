@@ -20,9 +20,10 @@ const ROW = 'flex min-h-24 w-full items-center gap-4 rounded-lg border border-bo
 
 // A row with nothing to open stays flat on the panel; a tappable one stands out from it and
 // answers hover and press. The focus ring is inset: a row spans the panel's scroller, which
-// would clip one outside it.
+// would clip one outside it. Forced colours drop the ring (a box shadow) and paint the
+// transparent outline instead.
 const TAPPABLE =
-  'bg-background transition-colors hover:bg-surface-raised active:border-accent active:bg-accent-subtle focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring'
+  'bg-background transition-colors hover:bg-surface-raised active:border-accent active:bg-accent-subtle outline-transparent focus-visible:outline-2 focus-visible:outline-transparent focus-visible:-outline-offset-2 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring'
 
 const TERMINAL_FAILED = 'Could not bring that terminal forward'
 const PAGE_FAILED = 'Could not open that page'

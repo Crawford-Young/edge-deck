@@ -12,6 +12,9 @@ describe('Panel', () => {
     const body = screen.getByRole('group', { name: 'Things' })
     expect(body).toHaveAttribute('tabindex', '0')
     expect(body).toHaveClass('overflow-y-auto', 'focus-visible:ring-2', 'focus-visible:ring-ring')
+    // Forced-colors mode drops the ring (a box shadow) and paints a transparent outline.
+    expect(body).toHaveClass('focus-visible:outline-2', 'focus-visible:outline-transparent')
+    expect(body.className).not.toMatch(/outline-(none|hidden)\b/)
     expect(within(body).getByText('body text')).toBeInTheDocument()
   })
 

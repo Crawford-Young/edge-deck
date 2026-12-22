@@ -24,7 +24,7 @@ const KIND_LABELS: Record<TwitchEventKind, string> = {
 
 /** The focus ring is inset because the panel body clips at the same edge. */
 const SCROLLER =
-  'relative touch-pan-y overflow-y-auto rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring'
+  'relative touch-pan-y overflow-y-auto rounded-lg focus-visible:outline-2 focus-visible:outline-transparent focus-visible:-outline-offset-2 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring'
 
 /** The row's label is one cut-off line in the library, so its text turns wrapping back on. */
 const WRAP = 'whitespace-normal break-words'

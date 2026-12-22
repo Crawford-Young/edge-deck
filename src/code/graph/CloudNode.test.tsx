@@ -328,3 +328,13 @@ describe('CloudNode, dense look', () => {
     expect(label()?.style.transform).toBe('scale(1)')
   })
 })
+
+describe('CloudNode, dense, in forced-colors mode', () => {
+  it('keeps its disc and halo, as a local agent does', () => {
+    renderNode(node({ status: 'blocked' }), true)
+    expect(ring()).toHaveClass(
+      'forced-colors:[&>[data-slot=dot]]:bg-[color:CanvasText]',
+      'forced-colors:data-[state=needs-you]:[&>[data-slot=dot]]:outline-solid',
+    )
+  })
+})

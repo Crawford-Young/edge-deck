@@ -5,6 +5,7 @@ import type { CloudNode as CloudSession, CloudStatus } from '../types'
 import { cloudState } from './cloudLayout'
 import {
   BLOCKED_TAG,
+  DENSE_FORCED_COLORS,
   LABEL_FONT_PX,
   LABEL_LINE_HEIGHT,
   denseLabel,
@@ -94,7 +95,12 @@ export function CloudNode({ data }: NodeProps<CloudFlowNode>) {
         style={HANDLE_STYLE}
       />
       {dense ? (
-        <AgentNodeRing {...ring} size="dense" style={{ width: size, height: size }} />
+        <AgentNodeRing
+          {...ring}
+          size="dense"
+          className={DENSE_FORCED_COLORS}
+          style={{ width: size, height: size }}
+        />
       ) : (
         <AgentNodeRing
           {...ring}
