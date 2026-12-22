@@ -292,7 +292,7 @@ function Web({ islands }: { islands: readonly Island[] }) {
       // Stable between layouts, so React Flow's prop sync never swaps out a queued auto-fit.
       fitViewOptions={state.fit}
       proOptions={{ hideAttribution: true }}
-      className="[--xy-background-color:transparent] [--xy-edge-stroke:theme(colors.muted.foreground/50%)]"
+      className="[--xy-background-color:transparent] [--xy-edge-stroke:rgb(var(--muted-foreground)/0.5)]"
     >
       <Panel position="top-right">
         <Button type="button" variant="outline" size="touch" onClick={autoFit.refit}>

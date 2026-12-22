@@ -6,10 +6,12 @@ interface PanelProps {
   children: ReactNode
   /** False for a body that fills the panel and never scrolls, such as a canvas. */
   scroll?: boolean
+  /** Pinned under the body, so it stays in view however far the body scrolls. */
+  footer?: ReactNode
 }
 
 /** A labelled panel frame: title row on top, body that scrolls inside itself. */
-export function Panel({ title, count, children, scroll = true }: PanelProps) {
+export function Panel({ title, count, children, scroll = true, footer }: PanelProps) {
   const titleId = useId()
   return (
     <section
@@ -31,6 +33,7 @@ export function Panel({ title, count, children, scroll = true }: PanelProps) {
       >
         {children}
       </div>
+      {footer}
     </section>
   )
 }

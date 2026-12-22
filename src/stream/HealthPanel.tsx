@@ -39,10 +39,11 @@ function Tiles({
       <StatTile
         className={TILE}
         label="Bitrate"
-        // The unit is smaller so five digits still fit the tile.
+        // The unit and its space are smaller, so even six digits fit the tile on one line.
         {...live(
           <>
-            {count.format(Math.round(health.bitrateKbps))} <span className="text-xl">kb/s</span>
+            {count.format(Math.round(health.bitrateKbps))}
+            <span className="text-xl"> kb/s</span>
           </>,
         )}
       />

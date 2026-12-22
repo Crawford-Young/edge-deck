@@ -117,6 +117,13 @@ describe('CloudWeb surface', () => {
     expect(flowProps().edges).toHaveLength(1)
   })
 
+  it('strokes edges in half-strength muted foreground, read from the library token', () => {
+    render(<CloudWeb islands={[island('a', 3)]} />)
+    expect(flowProps().className?.split(' ')).toContain(
+      '[--xy-edge-stroke:rgb(var(--muted-foreground)/0.5)]',
+    )
+  })
+
   it('keeps edges decorative and the flow non-editable, panning and zooming', () => {
     render(<CloudWeb islands={[island('a', 3)]} />)
     const p = flowProps()

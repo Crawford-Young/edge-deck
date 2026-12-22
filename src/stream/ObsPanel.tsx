@@ -17,6 +17,14 @@ import { useCommand } from './useCommand'
 /** How long a first tap on End stream stays armed for the second. */
 export const END_CONFIRM_MS = 4000
 
+const BADGE = 'h-9 px-4 text-xl'
+
+// Solid Emerald is Start stream's, so neither scene look takes the library's Emerald hover:
+// a tap leaves the pointer on the scene, and a refused one would read as the active one.
+const ACTIVE_SCENE =
+  'border-accent bg-accent-subtle text-accent-subtle-foreground hover:bg-accent-subtle hover:text-accent-subtle-foreground'
+const OTHER_SCENE = 'hover:bg-surface-raised hover:text-foreground'
+
 const NOT_CONNECTED: Record<Exclude<ObsConnection, 'connected'>, [string, string]> = {
   off: ["OBS isn't running", 'It connects on its own once OBS opens with its WebSocket server on.'],
   'auth-failed': [
@@ -29,7 +37,7 @@ const NOT_CONNECTED: Record<Exclude<ObsConnection, 'connected'>, [string, string
 function Group({ title, children }: { title: string; children: ReactNode }) {
   const id = useId()
   return (
-    <div className="flex flex-col gap-3">
+    <div className="flex flex-col gap-2">
       <h3 id={id} className="text-xl text-muted-foreground">
         {title}
       </h3>
@@ -99,25 +107,20 @@ function EndStreamButton({ onEnd }: { onEnd: () => void }) {
   )
 }
 
-/**
- * The controls of a connected OBS. Mounted only while connected, so a refused
- * command's alert goes with the connection instead of outliving it.
- */
-function Controls({ obs }: { obs: ObsState }) {
-  // Results arrive as `obs-state`; only a refusal needs saying here.
-  const { error, run } = useCommand()
+/** The controls of a connected OBS; `run` sends a command. */
+function Controls({ obs, run }: { obs: ObsState; run: (command: Promise<void>) => void }) {
   const mute = (input: string, muted: boolean) => run(obsSetMute(input, muted))
   return (
     // The padding keeps the buttons' 4px focus rings inside the scroller, which clips.
-    <div className="flex flex-col gap-6 p-1">
+    <div className="flex flex-col gap-5 p-1">
       <Group title="Scenes">
         {obs.scenes.length === 0 && <Empty>OBS has no scenes yet</Empty>}
         {obs.scenes.map((scene) => (
           <Button
             key={scene}
             size="touch"
-            variant={scene === obs.programScene ? 'default' : 'outline'}
-            className="min-w-40 text-xl"
+            variant="outline"
+            className={`min-w-40 text-xl ${scene === obs.programScene ? ACTIVE_SCENE : OTHER_SCENE}`}
             aria-pressed={scene === obs.programScene}
             onClick={() => run(obsSetScene(scene))}
           >
@@ -147,8 +150,26 @@ function Controls({ obs }: { obs: ObsState }) {
           {obs.recording ? 'Stop recording' : 'Start recording'}
         </Button>
       </Group>
-      {error !== null && <CommandAlert>{error}</CommandAlert>}
     </div>
+  )
+}
+
+/**
+ * The panel of a connected OBS. Mounted only while connected, so a refused command's
+ * alert goes with the connection instead of outliving it. The alert is pinned under the
+ * scrolling controls, so it is in view however many rows the scenes take.
+ */
+function ConnectedPanel({ obs, status }: { obs: ObsState; status: ReactNode }) {
+  // Results arrive as `obs-state`; only a refusal needs saying here.
+  const { error, run } = useCommand()
+  return (
+    <Panel
+      title="OBS"
+      count={status}
+      footer={error !== null && <CommandAlert>{error}</CommandAlert>}
+    >
+      <Controls obs={obs} run={run} />
+    </Panel>
   )
 }
 
@@ -156,17 +177,23 @@ function Controls({ obs }: { obs: ObsState }) {
 export function ObsPanel({ obs }: { obs: ObsState }) {
   const status = (obs.streaming || obs.recording) && (
     <span className="flex gap-2 normal-case">
-      {obs.streaming && <Badge variant="destructive">Live</Badge>}
-      {obs.recording && <Badge variant="secondary">Recording</Badge>}
+      {obs.streaming && (
+        <Badge variant="destructive" className={BADGE}>
+          Live
+        </Badge>
+      )}
+      {obs.recording && (
+        <Badge variant="secondary" className={BADGE}>
+          Recording
+        </Badge>
+      )}
     </span>
   )
+  if (obs.connection === 'connected') return <ConnectedPanel obs={obs} status={status} />
+  const [title, recovery] = NOT_CONNECTED[obs.connection]
   return (
     <Panel title="OBS" count={status}>
-      {obs.connection === 'connected' ? (
-        <Controls obs={obs} />
-      ) : (
-        <Notice title={NOT_CONNECTED[obs.connection][0]}>{NOT_CONNECTED[obs.connection][1]}</Notice>
-      )}
+      <Notice title={title}>{recovery}</Notice>
     </Panel>
   )
 }

@@ -118,6 +118,13 @@ describe('AgentWeb surface', () => {
     )
   })
 
+  it('strokes edges in half-strength muted foreground, read from the library token', () => {
+    render(<AgentWeb islands={[island('a', 3)]} />)
+    expect(flowProps().className?.split(' ')).toContain(
+      '[--xy-edge-stroke:rgb(var(--muted-foreground)/0.5)]',
+    )
+  })
+
   it('keeps edges non-focusable and non-selectable', () => {
     render(<AgentWeb islands={[island('a', 3)]} />)
     for (const e of flowProps().edges ?? []) {

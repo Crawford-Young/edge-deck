@@ -46,6 +46,19 @@ describe('Panel', () => {
     ).toBeInTheDocument()
   })
 
+  it('pins a footer under the scrolling body, outside the scroller', () => {
+    render(
+      <Panel title="Things" footer={<p>pinned text</p>}>
+        <p>body text</p>
+      </Panel>,
+    )
+    const footer = screen.getByText('pinned text')
+    const body = screen.getByRole('group', { name: 'Things' })
+    expect(screen.getByRole('region', { name: 'Things' })).toContainElement(footer)
+    expect(body).not.toContainElement(footer)
+    expect(body.compareDocumentPosition(footer) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  })
+
   it('renders without a count', () => {
     render(
       <Panel title="Things">

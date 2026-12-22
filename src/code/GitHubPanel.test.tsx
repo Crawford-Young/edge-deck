@@ -240,6 +240,13 @@ describe('GitHubPanel type', () => {
     }
   })
 
+  it('sets titles quieter than a "Needs you" label (26px semibold)', () => {
+    const region = show({ status: 'ok', prs: [pr(1, 'Synthetic pull request')] })
+    const title = within(region).getByText('Synthetic pull request')
+    expect(title).toHaveClass('text-[22px]')
+    expect(title.className).not.toMatch(/font-(medium|semibold|bold)/)
+  })
+
   it('sets the PR and issue count in mono tabular figures', () => {
     const region = show({ status: 'ok', prs: [pr(1, 'Synthetic pull request')], issues: [] })
     expect(within(region).getByText('1 PR · 0 issues')).toHaveClass('font-mono', 'tabular-nums')

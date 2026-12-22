@@ -3,6 +3,9 @@ import type { TwitchChatMessage } from '../api'
 import { readableNameColor } from './nameColor'
 import { Notice } from './Notice'
 
+// The library sits short content at the bottom, like a chat; an empty state reads from the top.
+const EMPTY_AT_TOP = '[&>[data-slot=live-feed-content]]:mt-0'
+
 /**
  * Live chat, oldest at the top and newest at the bottom, in the library's `LiveFeed`: it
  * follows new messages until scrolled up, then offers "Back to live". It fills its slot
@@ -15,7 +18,7 @@ export function ChatList({ chat }: { chat: TwitchChatMessage[] }) {
       size="touch"
       aria-label="Chat messages"
       className="flex-1"
-      viewportProps={{ className: 'touch-pan-y' }}
+      viewportProps={{ className: `touch-pan-y ${chat.length === 0 ? EMPTY_AT_TOP : ''}` }}
     >
       {chat.length === 0 ? (
         <Notice title="No chat yet" />

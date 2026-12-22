@@ -253,6 +253,27 @@ describe('NeedsYouPanel', () => {
   })
 })
 
+describe('NeedsYouPanel affordance', () => {
+  const waits = [wait('Tappable', 20), wait('Inert', 10, 'approve', null)]
+  const rowOf = (label: string) => screen.getByText(label).closest('li') as HTMLElement
+
+  it('marks only a tappable row with a chevron, hidden from its name', () => {
+    render(<NeedsYouPanel waits={waits} />)
+    const chevron = rowOf('Tappable').querySelector('svg')
+    expect(chevron).toHaveAttribute('aria-hidden', 'true')
+    expect(rowOf('Inert').querySelector('svg')).toBeNull()
+  })
+
+  it('answers hover and press on a tappable row only', () => {
+    render(<NeedsYouPanel waits={waits} />)
+    expect(screen.getByRole('button', { name: /Tappable/ })).toHaveClass(
+      'hover:bg-surface-raised',
+      'active:bg-accent-subtle',
+    )
+    expect(rowOf('Inert').innerHTML).not.toMatch(/\b(hover|active):/)
+  })
+})
+
 describe('NeedsYouPanel type', () => {
   it('sets the count in the mono face with tabular figures', () => {
     render(<NeedsYouPanel waits={[wait('Planner', 10), wait('Builder', 20)]} />)

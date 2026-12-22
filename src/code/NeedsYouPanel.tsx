@@ -1,4 +1,5 @@
 import { Badge } from '@crawfordyoung/ui'
+import { ChevronRight } from 'lucide-react'
 import { useState } from 'react'
 import { focusTerminal, openUrl } from '../api'
 import { age } from './format'
@@ -15,16 +16,20 @@ function longestFirst(a: Wait, b: Wait): number {
   return (a.sinceMs ?? LAST) - (b.sinceMs ?? LAST)
 }
 
-// The focus ring is inset: a row spans the panel's scroller, which would clip one outside it.
-const ROW =
-  'flex min-h-24 w-full flex-col justify-center gap-2 rounded-lg border border-border bg-background p-4 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring'
+const ROW = 'flex min-h-24 w-full items-center gap-4 rounded-lg border border-border p-4 text-left'
+
+// A row with nothing to open stays flat on the panel; a tappable one stands out from it and
+// answers hover and press. The focus ring is inset: a row spans the panel's scroller, which
+// would clip one outside it.
+const TAPPABLE =
+  'bg-background transition-colors hover:bg-surface-raised active:border-accent active:bg-accent-subtle focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring'
 
 const TERMINAL_FAILED = 'Could not bring that terminal forward'
 const PAGE_FAILED = 'Could not open that page'
 
 function Row({ wait, now }: { wait: Wait; now: number }) {
   return (
-    <>
+    <div className="flex min-w-0 flex-1 flex-col gap-2">
       <div className="flex items-baseline justify-between gap-3">
         <span className="flex items-baseline gap-3">
           <span className="text-[26px] font-semibold">{wait.label}</span>
@@ -39,7 +44,7 @@ function Row({ wait, now }: { wait: Wait; now: number }) {
         </span>
       </div>
       <span className="text-[22px] text-muted-foreground">{wait.waitingFor ?? UNKNOWN}</span>
-    </>
+    </div>
   )
 }
 
@@ -82,7 +87,7 @@ export function NeedsYouPanel({ waits, loading = false }: NeedsYouPanelProps) {
                 ) : (
                   <button
                     type="button"
-                    className={ROW}
+                    className={`${ROW} ${TAPPABLE}`}
                     onClick={() => {
                       tap.run().then(
                         () => setFailed(null),
@@ -91,6 +96,7 @@ export function NeedsYouPanel({ waits, loading = false }: NeedsYouPanelProps) {
                     }}
                   >
                     <Row wait={w} now={now} />
+                    <ChevronRight aria-hidden="true" className="size-8 shrink-0" />
                   </button>
                 )}
               </li>

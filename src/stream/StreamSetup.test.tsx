@@ -79,6 +79,20 @@ describe('StreamSetup', () => {
     })
   })
 
+  it('groups OBS and Health as stream controls, apart from Chat and Events as live feeds', async () => {
+    await mount()
+    const controls = screen.getByRole('group', { name: 'Stream controls' })
+    const feeds = screen.getByRole('group', { name: 'Live feeds' })
+    const named = (group: HTMLElement) =>
+      within(group)
+        .getAllByRole('region')
+        .map((r) => within(r).getByRole('heading', { level: 2 }).textContent)
+    expect(named(controls)).toEqual(['OBS', 'Health'])
+    expect(named(feeds)).toEqual(['Chat', 'Events'])
+    // The rule between the groups; its look is checked in a browser, not here.
+    expect(feeds).toHaveClass('border-l')
+  })
+
   it('shows the checking and connecting states before the backend answers', () => {
     vi.mocked(api.obsState).mockReturnValue(new Promise(() => {}))
     vi.mocked(api.twitchState).mockReturnValue(new Promise(() => {}))
