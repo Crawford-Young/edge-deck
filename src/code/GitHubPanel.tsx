@@ -5,7 +5,7 @@ import { Panel } from './Panel'
 import { useGithub } from './useGithub'
 
 const EMPTY: Record<GithubStatus, string> = {
-  loading: 'Loading GitHub…',
+  loading: 'Reading GitHub…',
   'gh-missing': 'GitHub CLI not found. Install gh to see PRs and issues.',
   'signed-out': 'Not signed in to GitHub. Run gh auth login.',
   error: "Couldn't reach GitHub. Retrying.",

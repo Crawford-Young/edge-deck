@@ -10,7 +10,9 @@ import {
   type ObsState,
 } from '../api'
 import { Panel } from '../code/Panel'
+import { CommandAlert } from './CommandAlert'
 import { Notice } from './Notice'
+import { useCommand } from './useCommand'
 
 /** How long a first tap on End stream stays armed for the second. */
 export const END_CONFIRM_MS = 4000
@@ -36,6 +38,11 @@ function Group({ title, children }: { title: string; children: ReactNode }) {
       </div>
     </div>
   )
+}
+
+/** What a group with no controls says instead. */
+function Empty({ children }: { children: string }) {
+  return <p className="text-xl text-muted-foreground">{children}</p>
 }
 
 /** Pressed while the source is live; a muted one carries a warning-toned "Muted". */
@@ -97,16 +104,14 @@ function EndStreamButton({ onEnd }: { onEnd: () => void }) {
  * command's alert goes with the connection instead of outliving it.
  */
 function Controls({ obs }: { obs: ObsState }) {
-  const [error, setError] = useState<string | null>(null)
   // Results arrive as `obs-state`; only a refusal needs saying here.
-  const run = (command: Promise<void>) => {
-    setError(null)
-    command.catch((e: unknown) => setError(String(e)))
-  }
+  const { error, run } = useCommand()
   const mute = (input: string, muted: boolean) => run(obsSetMute(input, muted))
   return (
-    <div className="flex flex-col gap-6">
+    // The padding keeps the buttons' 4px focus rings inside the scroller, which clips.
+    <div className="flex flex-col gap-6 p-1">
       <Group title="Scenes">
+        {obs.scenes.length === 0 && <Empty>OBS has no scenes yet</Empty>}
         {obs.scenes.map((scene) => (
           <Button
             key={scene}
@@ -121,6 +126,7 @@ function Controls({ obs }: { obs: ObsState }) {
         ))}
       </Group>
       <Group title="Audio">
+        {!obs.mic && !obs.desktop && <Empty>OBS has no mic or desktop audio</Empty>}
         {obs.mic && <MuteToggle label="Mic" input={obs.mic} onMute={mute} />}
         {obs.desktop && <MuteToggle label="Desktop" input={obs.desktop} onMute={mute} />}
       </Group>
@@ -141,11 +147,7 @@ function Controls({ obs }: { obs: ObsState }) {
           {obs.recording ? 'Stop recording' : 'Start recording'}
         </Button>
       </Group>
-      {error && (
-        <p role="alert" className="text-xl text-destructive">
-          {error}
-        </p>
-      )}
+      {error !== null && <CommandAlert>{error}</CommandAlert>}
     </div>
   )
 }

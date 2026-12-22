@@ -100,4 +100,8 @@ describe('EventList', () => {
     expect(list.className).toMatch(/\bflex-1\b/)
     expect(list.className).toMatch(/\bmin-h-0\b/)
   })
+
+  it('draws its focus ring inside its box, where the panel body cannot clip it', () => {
+    expect(show([event(1)])).toHaveClass('focus-visible:ring-2', 'focus-visible:ring-inset')
+  })
 })

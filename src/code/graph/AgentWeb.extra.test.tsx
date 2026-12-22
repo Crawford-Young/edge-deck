@@ -29,7 +29,7 @@ const agent = (id: number, over: Partial<GraphAgent> = {}): GraphAgent => ({
   costUsd: null,
   contextPct: null,
   depth: id === 1 ? 0 : 1,
-  focus: null,
+  focus: { pid: id, sessionId: `uuid-${id}`, title: `t${id}`, kind: 'interactive' },
   ...over,
 })
 

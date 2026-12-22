@@ -15,8 +15,9 @@ function longestFirst(a: Wait, b: Wait): number {
   return (a.sinceMs ?? LAST) - (b.sinceMs ?? LAST)
 }
 
+// The focus ring is inset: a row spans the panel's scroller, which would clip one outside it.
 const ROW =
-  'flex min-h-24 w-full flex-col justify-center gap-2 rounded-lg border border-border bg-background p-4 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring'
+  'flex min-h-24 w-full flex-col justify-center gap-2 rounded-lg border border-border bg-background p-4 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring'
 
 const TERMINAL_FAILED = 'Could not bring that terminal forward'
 const PAGE_FAILED = 'Could not open that page'
@@ -98,7 +99,7 @@ export function NeedsYouPanel({ waits, loading = false }: NeedsYouPanelProps) {
         </ul>
       )}
       {failed !== null && (
-        <p role="alert" className="mt-3 text-xl text-destructive">
+        <p role="alert" className="mt-3 text-xl text-destructive-text">
           {failed}
         </p>
       )}

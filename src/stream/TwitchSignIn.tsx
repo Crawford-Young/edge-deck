@@ -1,20 +1,41 @@
 import { Button } from '@crawfordyoung/ui'
 import { twitchSignIn, twitchSignOut, type TwitchAuth } from '../api'
+import { CommandAlert } from './CommandAlert'
 import { Notice } from './Notice'
+import { useCommand } from './useCommand'
+
+/** Leads the message of a sign-out command that was rejected. */
+export const SIGN_OUT_FAILED = "Couldn't sign out"
 
 /** Every sign-in state but signed-in: what the Chat and Events panels show instead of their lists. */
 export type SignedOutAuth = Exclude<TwitchAuth, { status: 'signed-in' }>
 
-function SignInButton({ label }: { label: string }) {
+/** A Twitch command's button; a rejected command says so under it until the next tap. */
+function CommandButton({
+  label,
+  command,
+  failure,
+}: {
+  label: string
+  command: () => Promise<void>
+  failure: string
+}) {
+  const { error, run } = useCommand()
   return (
-    <Button size="touch" className="self-start text-xl" onClick={() => void twitchSignIn()}>
-      {label}
-    </Button>
+    <>
+      <Button size="touch" className="self-start text-xl" onClick={() => run(command())}>
+        {label}
+      </Button>
+      {error !== null && <CommandAlert>{`${failure}: ${error}`}</CommandAlert>}
+    </>
   )
 }
 
-/** Twitch sign-in, one state at a time; the device code shows here while pending. */
-export function TwitchSignIn({ auth }: { auth: SignedOutAuth }) {
+function SignInButton({ label }: { label: string }) {
+  return <CommandButton label={label} command={twitchSignIn} failure="Couldn't start the sign-in" />
+}
+
+function SignInState({ auth }: { auth: SignedOutAuth }) {
   switch (auth.status) {
     case 'checking':
       return <Notice title="Checking Twitch sign-in…" />
@@ -36,7 +57,7 @@ export function TwitchSignIn({ auth }: { auth: SignedOutAuth }) {
       return (
         <div className="flex flex-col gap-3">
           <p className="text-xl text-muted-foreground">Enter this code at</p>
-          <p className="font-mono text-2xl">{auth.verificationUri}</p>
+          <p className="font-mono text-2xl break-all">{auth.verificationUri}</p>
           <p className="font-mono text-6xl font-semibold tracking-widest">{auth.userCode}</p>
           <p className="text-xl text-muted-foreground">
             Approve it on your phone or main monitor; this updates on its own.
@@ -64,10 +85,21 @@ export function TwitchSignIn({ auth }: { auth: SignedOutAuth }) {
         <div className="flex flex-col gap-4">
           <Notice title="Couldn't forget the Twitch sign-in">{auth.message}</Notice>
           <p className="text-xl text-muted-foreground">It won't be used again until you sign in.</p>
-          <Button size="touch" className="self-start text-xl" onClick={() => void twitchSignOut()}>
-            Try again
-          </Button>
+          <CommandButton label="Try again" command={twitchSignOut} failure={SIGN_OUT_FAILED} />
         </div>
       )
   }
+}
+
+/**
+ * Twitch sign-in, one state at a time; the device code shows here while pending. Keyed by
+ * state, so a rejected command's alert goes once the state moves on; the padding keeps a
+ * button's 4px focus ring inside the panel's scroller, which clips.
+ */
+export function TwitchSignIn({ auth }: { auth: SignedOutAuth }) {
+  return (
+    <div key={auth.status} className="p-1">
+      <SignInState auth={auth} />
+    </div>
+  )
 }

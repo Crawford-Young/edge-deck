@@ -27,7 +27,7 @@ export function CodeSetup({ snapshot, error }: CodeSetupProps) {
       <h1 className="sr-only">Code</h1>
       <Header data={snapshot?.header ?? null} loading={loading} />
       {error && (
-        <p role="alert" className="text-xl text-destructive">
+        <p role="alert" className="text-xl text-destructive-text">
           {error}
         </p>
       )}

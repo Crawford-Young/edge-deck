@@ -73,7 +73,7 @@ describe('GitHubPanel', () => {
   })
 
   it.each<[GithubStatus, string]>([
-    ['loading', 'Loading GitHub…'],
+    ['loading', 'Reading GitHub…'],
     ['gh-missing', 'GitHub CLI not found. Install gh to see PRs and issues.'],
     ['signed-out', 'Not signed in to GitHub. Run gh auth login.'],
     ['error', "Couldn't reach GitHub. Retrying."],
@@ -85,7 +85,7 @@ describe('GitHubPanel', () => {
 
   it('shows only the empty state matching the status', () => {
     const region = show({ status: 'signed-out' })
-    expect(within(region).queryByText('Loading GitHub…')).toBeNull()
+    expect(within(region).queryByText('Reading GitHub…')).toBeNull()
     expect(within(region).queryByText('No open PRs or in-progress issues')).toBeNull()
   })
 

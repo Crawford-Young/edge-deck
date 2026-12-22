@@ -65,6 +65,8 @@ export function AgentNode({ data }: NodeProps<AgentFlowNode>) {
       ),
     context: agent.contextPct ?? undefined,
     haloWidth,
+    // An agent with no terminal has nothing to focus: the same look on a plain, unfocusable group.
+    interactive: agent.focus !== null,
   }
   return (
     <div className="relative flex items-start justify-center" style={{ width: size, height: size }}>

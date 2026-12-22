@@ -117,6 +117,36 @@ describe('ObsPanel', () => {
     })
   })
 
+  it('says so when OBS lists no scenes', () => {
+    show(live({ scenes: [], programScene: null }))
+    const group = screen.getByRole('group', { name: 'Scenes' })
+    expect(within(group).getByText('OBS has no scenes yet')).toBeInTheDocument()
+    expect(within(group).queryAllByRole('button')).toEqual([])
+  })
+
+  it('says so when OBS has neither a mic nor desktop audio', () => {
+    show(live({ mic: null, desktop: null }))
+    const group = screen.getByRole('group', { name: 'Audio' })
+    expect(within(group).getByText('OBS has no mic or desktop audio')).toBeInTheDocument()
+    expect(within(group).queryAllByRole('button')).toEqual([])
+  })
+
+  it.each<[string, Partial<ObsState>]>([
+    ['a scene and both sources', {}],
+    ['only a mic', { desktop: null }],
+    ['only desktop audio', { mic: null }],
+  ])('has no empty text with %s', (_, extra) => {
+    const { region } = show(live(extra))
+    expect(within(region).queryByText(/^OBS has no/)).toBeNull()
+  })
+
+  it("leaves room inside the scrolling body for its buttons' 4px focus rings", () => {
+    const { region } = show(live())
+    // Any wrapper between the scroller and the buttons may carry it; happy-dom has no layout.
+    const body = within(region).getByRole('group', { name: 'OBS' })
+    expect(body.firstElementChild).toHaveClass('p-1')
+  })
+
   describe('audio', () => {
     it('shows a live mic and desktop as pressed toggles, without a warning', () => {
       const { region } = show(live())
@@ -244,6 +274,7 @@ describe('ObsPanel', () => {
     show(live())
     await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Scene Alpha' })))
     expect(screen.getByRole('alert')).toHaveTextContent('OBS is not connected')
+    expect(screen.getByRole('alert')).toHaveClass('text-destructive-text')
     await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Scene Gamma' })))
     expect(screen.queryByRole('alert')).toBeNull()
   })

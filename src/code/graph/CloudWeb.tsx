@@ -20,11 +20,11 @@ import {
   MAX_ZOOM,
   MIN_ZOOM,
   TAP_ZOOM_MARGIN,
-  VIEW_ANIMATION_MS,
 } from './AgentWeb'
 import { CloudNode, type CloudFlowNode } from './CloudNode'
 import { asIsland, cloudLayoutKey } from './cloudLayout'
 import { layoutWeb, type IslandLayout, type Point } from './layout'
+import { viewAnimationMs } from './motion'
 import {
   BLOCKED_TAG,
   childCounts,
@@ -190,7 +190,7 @@ function Web({ islands }: { islands: readonly CloudIsland[] }) {
       void fitView({
         nodes: [{ id: node.id }],
         padding: FIT_FRAME_PADDING,
-        duration: VIEW_ANIMATION_MS,
+        duration: viewAnimationMs(),
       })
       return
     }
@@ -203,7 +203,7 @@ function Web({ islands }: { islands: readonly CloudIsland[] }) {
       stop()
       void setCenter(node.position.x, node.position.y, {
         zoom: (MIN_TAP_PX / size) * TAP_ZOOM_MARGIN,
-        duration: VIEW_ANIMATION_MS,
+        duration: viewAnimationMs(),
       })
       return
     }
@@ -252,7 +252,7 @@ function Web({ islands }: { islands: readonly CloudIsland[] }) {
         <Panel position="bottom-left">
           <p
             role="alert"
-            className="rounded-lg border border-border bg-surface px-4 py-2 text-xl text-destructive"
+            className="rounded-lg border border-border bg-surface px-4 py-2 text-xl text-destructive-text"
           >
             Could not open that page
           </p>

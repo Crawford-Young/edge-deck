@@ -130,6 +130,8 @@ describe('NeedsYouPanel', () => {
       render(<NeedsYouPanel waits={[wait('Planner', 10)]} />)
       const button = screen.getByRole('button', { name: /Planner/ })
       expect(button).toHaveClass('focus-visible:ring-2', 'focus-visible:ring-ring')
+      // Rows span the scroller, which would clip a ring drawn outside them.
+      expect(button).toHaveClass('focus-visible:ring-inset')
       expect(button.className).toMatch(/\bfocus-visible:outline-none\b|\boutline-none\b/)
     })
 
@@ -244,7 +246,9 @@ describe('NeedsYouPanel', () => {
       render(<NeedsYouPanel waits={[wait('Planner', 10)]} />)
       fireEvent.click(screen.getByRole('button', { name: /Planner/ }))
       await act(async () => {})
-      expect(screen.getByRole('alert')).toHaveTextContent('Could not bring that terminal forward')
+      const alert = screen.getByRole('alert')
+      expect(alert).toHaveTextContent('Could not bring that terminal forward')
+      expect(alert).toHaveClass('text-destructive-text')
     })
   })
 })

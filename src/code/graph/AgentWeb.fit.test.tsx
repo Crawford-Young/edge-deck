@@ -38,7 +38,8 @@ const island = (sessionId: string, count: number): Island => {
     costUsd: null,
     contextPct: null,
     depth: i === 0 ? 0 : 1,
-    focus: null,
+    // Only an agent with a terminal takes a tap, tap-zoom included.
+    focus: { pid: i + 1, sessionId: `uuid-${i + 1}`, title: `t${i + 1}`, kind: 'interactive' },
   }))
   return {
     sessionId,
