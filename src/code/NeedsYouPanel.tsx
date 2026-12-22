@@ -39,7 +39,7 @@ function Row({ wait, now }: { wait: Wait; now: number }) {
             </Badge>
           )}
         </span>
-        <span className="font-mono text-2xl font-semibold tabular-nums text-warning">
+        <span className="shrink-0 whitespace-nowrap font-mono text-2xl font-semibold tabular-nums text-warning">
           {wait.sinceMs === null ? UNKNOWN : age(now - wait.sinceMs)}
         </span>
       </div>
@@ -69,7 +69,17 @@ export function NeedsYouPanel({ waits, loading = false }: NeedsYouPanelProps) {
   const sorted = [...waits].sort(longestFirst)
 
   return (
-    <Panel title="Needs you" count={<span className="font-mono tabular-nums">{waits.length}</span>}>
+    <Panel
+      title="Needs you"
+      count={<span className="font-mono tabular-nums">{waits.length}</span>}
+      footer={
+        failed !== null && (
+          <p role="alert" className="text-xl text-destructive-text">
+            {failed}
+          </p>
+        )
+      }
+    >
       {sorted.length === 0 ? (
         <p className="text-xl text-muted-foreground">
           {loading ? 'Loading…' : 'Nothing needs you'}
@@ -103,11 +113,6 @@ export function NeedsYouPanel({ waits, loading = false }: NeedsYouPanelProps) {
             )
           })}
         </ul>
-      )}
-      {failed !== null && (
-        <p role="alert" className="mt-3 text-xl text-destructive-text">
-          {failed}
-        </p>
       )}
     </Panel>
   )
