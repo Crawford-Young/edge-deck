@@ -1101,15 +1101,15 @@ mod tests {
             kinds,
             [
                 "channel.chat.message",
+                "channel.chat.message_delete",
+                "channel.chat.clear_user_messages",
+                "channel.chat.clear",
                 "channel.follow",
                 "channel.subscribe",
                 "channel.subscription.gift",
                 "channel.subscription.message",
                 "channel.raid",
-                "channel.cheer",
-                "channel.chat.message_delete",
-                "channel.chat.clear_user_messages",
-                "channel.chat.clear"
+                "channel.cheer"
             ]
         );
     }
@@ -1914,7 +1914,7 @@ mod tests {
     #[test]
     fn subscriptions_twitch_refuses_are_named_in_the_state_and_the_rest_still_run() {
         let rig = Rig::signed_in(fast());
-        // In request order: chat, follow, subscribe, gift, then the rest.
+        // In request order: chat, message delete, user clear, chat clear, then the rest.
         rig.http.set(SUBSCRIPTIONS_URL, 202, "{}");
         rig.http.reply(
             SUBSCRIPTIONS_URL,
@@ -1931,11 +1931,11 @@ mod tests {
             state.refused,
             [
                 Refusal {
-                    subscription: "channel.follow".into(),
+                    subscription: "channel.chat.message_delete".into(),
                     reason: "subscription missing proper authorization".into(),
                 },
                 Refusal {
-                    subscription: "channel.subscription.gift".into(),
+                    subscription: "channel.chat.clear".into(),
                     reason: "HTTP 400".into(),
                 },
             ]
