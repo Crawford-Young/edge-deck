@@ -62,7 +62,11 @@ const health = (stalled: boolean): ObsHealth => ({
   uptimeMs: 60_000,
 })
 
+/** Past the 400 ms in which a second tap counts as a bounce. */
+const settle = () => act(() => vi.advanceTimersByTime(500))
+
 beforeEach(() => {
+  vi.useFakeTimers()
   vi.resetAllMocks()
   vi.mocked(api.obsSetScene).mockResolvedValue(undefined)
   vi.mocked(api.obsSetMute).mockResolvedValue(undefined)
@@ -287,12 +291,12 @@ describe('ObsPanel', () => {
         expect(api[command]).not.toHaveBeenCalled()
         const confirm = screen.getByRole('button', { name: again })
         expect(confirm.className).toMatch(TOUCH)
+        settle()
         fireEvent.click(confirm)
         expect(vi.mocked(api[command]).mock.calls).toEqual([[sent]])
       })
 
       it('disarms once the confirm window has passed', () => {
-        vi.useFakeTimers()
         show(live(extra))
         fireEvent.click(screen.getByRole('button', { name: label }))
         act(() => vi.advanceTimersByTime(CONFIRM_MS - 1))
@@ -330,6 +334,7 @@ describe('ObsPanel', () => {
       expect(api.obsStream).not.toHaveBeenCalled()
       const confirm = screen.getByRole('button', { name: 'Tap again to end' })
       expect(confirm.className).toMatch(TOUCH)
+      settle()
       fireEvent.click(confirm)
       expect(api.obsStream).toHaveBeenCalledWith(false)
       expect(api.obsStream).toHaveBeenCalledTimes(1)
@@ -338,6 +343,7 @@ describe('ObsPanel', () => {
     it('disarms End stream as soon as the confirming tap ends the stream', () => {
       show(live({ streaming: true }))
       fireEvent.click(screen.getByRole('button', { name: 'End stream' }))
+      settle()
       fireEvent.click(screen.getByRole('button', { name: 'Tap again to end' }))
       expect(screen.getByRole('button', { name: 'End stream' })).toBeInTheDocument()
       fireEvent.click(screen.getByRole('button', { name: 'End stream' }))
@@ -348,6 +354,7 @@ describe('ObsPanel', () => {
       vi.mocked(api.obsStream).mockRejectedValueOnce('synthetic refusal')
       show(live({ streaming: true }))
       fireEvent.click(screen.getByRole('button', { name: 'End stream' }))
+      settle()
       await act(async () =>
         fireEvent.click(screen.getByRole('button', { name: 'Tap again to end' })),
       )
@@ -357,7 +364,6 @@ describe('ObsPanel', () => {
     })
 
     it('reverts the armed End stream after the confirm window', () => {
-      vi.useFakeTimers()
       show(live({ streaming: true }))
       fireEvent.click(screen.getByRole('button', { name: 'End stream' }))
       act(() => vi.advanceTimersByTime(CONFIRM_MS - 1))
