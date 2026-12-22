@@ -132,7 +132,15 @@ describe('NeedsYouPanel', () => {
       expect(button).toHaveClass('focus-visible:ring-2', 'focus-visible:ring-ring')
       // Rows span the scroller, which would clip a ring drawn outside them.
       expect(button).toHaveClass('focus-visible:ring-inset')
-      expect(button.className).toMatch(/\bfocus-visible:outline-none\b|\boutline-none\b/)
+      // Forced-colors mode drops the ring (a box shadow) and paints a transparent outline.
+      expect(button).toHaveClass(
+        'focus-visible:outline-2',
+        'focus-visible:outline-transparent',
+        'focus-visible:-outline-offset-2',
+      )
+      expect(button.className).not.toMatch(/outline-(none|hidden)\b/)
+      // transition-colors covers the outline colour: already transparent, so focus fades none in.
+      expect(button).toHaveClass('outline-transparent')
     })
 
     it('calls focusTerminal with the row focus when tapped', () => {

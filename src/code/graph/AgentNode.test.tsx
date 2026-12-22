@@ -327,3 +327,33 @@ describe('AgentNode type', () => {
     expect(screen.getByText('$0.50')).toHaveClass('font-mono', 'tabular-nums')
   })
 })
+
+describe('AgentNode, dense, in forced-colors mode', () => {
+  // Forced colours repaint a background-only disc as Canvas and drop the halo's box shadow.
+  const DOT = 'forced-colors:[&>[data-slot=dot]]'
+
+  it('paints the disc in a system colour, which forced colours keep', () => {
+    renderNode(agent({ depth: 2 }), true)
+    expect(button()).toHaveClass(`${DOT}:bg-[color:CanvasText]`)
+  })
+
+  it.each(['idle', 'done'] as const)('greys the disc of an agent that is %s', (state) => {
+    renderNode(agent({ state, depth: 2 }), true)
+    expect(button()).toHaveAttribute('data-state', state)
+    expect(button()).toHaveClass(
+      `forced-colors:data-[state=${state}]:[&>[data-slot=dot]]:bg-[color:GrayText]`,
+    )
+  })
+
+  it('rings a disc that needs you with an outline, and pushes the focus outline past it', () => {
+    renderNode(agent({ state: 'needs_you', depth: 2 }), true)
+    const halo = 'forced-colors:data-[state=needs-you]:[&>[data-slot=dot]]'
+    expect(button()).toHaveClass(
+      `${halo}:outline-solid`,
+      `${halo}:outline-[length:var(--agent-node-halo,2px)]`,
+      `${halo}:outline-offset-[var(--agent-node-halo,2px)]`,
+      `${halo}:outline-[color:CanvasText]`,
+      'forced-colors:data-[state=needs-you]:focus-visible:outline-offset-[calc(2*var(--agent-node-halo,2px)+2px)]',
+    )
+  })
+})

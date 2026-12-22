@@ -185,6 +185,20 @@ describe('EventList', () => {
     expect(list.className).toMatch(/\bflex-1\b/)
   })
 
+  it.each(['Recent events', 'Recent follows'])(
+    'keeps a transparent outline on %s for forced-colors mode, inside its box',
+    (name) => {
+      show([event(1)])
+      const scroller = screen.getByRole('group', { name })
+      expect(scroller).toHaveClass(
+        'focus-visible:outline-2',
+        'focus-visible:outline-transparent',
+        'focus-visible:-outline-offset-2',
+      )
+      expect(scroller.className).not.toMatch(/outline-(none|hidden)\b/)
+    },
+  )
+
   it('draws its focus ring inside its box, where the panel body cannot clip it', () => {
     expect(show([event(1)])).toHaveClass('focus-visible:ring-2', 'focus-visible:ring-inset')
   })

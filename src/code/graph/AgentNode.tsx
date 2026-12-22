@@ -3,6 +3,7 @@ import { AgentNodeRing, type AgentNodeState } from '@crawfordyoung/ui'
 import { Handle, Position, useViewportStore, type Node, type NodeProps } from '@xyflow/react'
 import type { AgentState, GraphAgent } from '../types'
 import {
+  DENSE_FORCED_COLORS,
   LABEL_FONT_PX,
   LABEL_LINE_HEIGHT,
   NEEDS_YOU_TAG,
@@ -78,7 +79,12 @@ export function AgentNode({ data }: NodeProps<AgentFlowNode>) {
         style={HANDLE_STYLE}
       />
       {dense ? (
-        <AgentNodeRing {...ring} size="dense" style={{ width: size, height: size }} />
+        <AgentNodeRing
+          {...ring}
+          size="dense"
+          className={DENSE_FORCED_COLORS}
+          style={{ width: size, height: size }}
+        />
       ) : (
         <AgentNodeRing
           {...ring}

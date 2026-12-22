@@ -27,7 +27,7 @@ export function Panel({ title, count, children, scroll = true, footer }: PanelPr
         {...(scroll && { tabIndex: 0, role: 'group', 'aria-labelledby': titleId })}
         className={
           scroll
-            ? 'relative min-h-0 flex-1 touch-pan-y overflow-y-auto rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring'
+            ? 'relative min-h-0 flex-1 touch-pan-y overflow-y-auto rounded-lg focus-visible:outline-2 focus-visible:outline-transparent focus-visible:ring-2 focus-visible:ring-ring'
             : 'relative min-h-0 flex-1 overflow-hidden'
         }
       >

@@ -241,3 +241,19 @@ export const webCounts = (islands: readonly Island[]): WebCounts => {
 /** Unique across islands; the length prefix keeps the join unambiguous. */
 export const nodeKey = (sessionId: string, agentId: number): string =>
   `${sessionId.length}:${sessionId}:${agentId}`
+
+/**
+ * Forced-colours mode repaints the library's dense disc (a background only) as Canvas and drops
+ * its needs-you halo (a box shadow), so both are redrawn in system colours, which it keeps.
+ * The halo is an outline on the disc; the focus outline, on the node, moves out past it.
+ */
+export const DENSE_FORCED_COLORS = [
+  'forced-colors:[&>[data-slot=dot]]:bg-[color:CanvasText]',
+  'forced-colors:data-[state=idle]:[&>[data-slot=dot]]:bg-[color:GrayText]',
+  'forced-colors:data-[state=done]:[&>[data-slot=dot]]:bg-[color:GrayText]',
+  'forced-colors:data-[state=needs-you]:[&>[data-slot=dot]]:outline-solid',
+  'forced-colors:data-[state=needs-you]:[&>[data-slot=dot]]:outline-[length:var(--agent-node-halo,2px)]',
+  'forced-colors:data-[state=needs-you]:[&>[data-slot=dot]]:outline-offset-[var(--agent-node-halo,2px)]',
+  'forced-colors:data-[state=needs-you]:[&>[data-slot=dot]]:outline-[color:CanvasText]',
+  'forced-colors:data-[state=needs-you]:focus-visible:outline-offset-[calc(2*var(--agent-node-halo,2px)+2px)]',
+].join(' ')
