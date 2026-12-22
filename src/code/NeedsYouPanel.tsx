@@ -63,7 +63,7 @@ export function NeedsYouPanel({ waits, loading = false }: NeedsYouPanelProps) {
   const sorted = [...waits].sort(longestFirst)
 
   return (
-    <Panel title="Needs you" count={<span>{waits.length}</span>}>
+    <Panel title="Needs you" count={<span className="font-mono tabular-nums">{waits.length}</span>}>
       {sorted.length === 0 ? (
         <p className="text-xl text-muted-foreground">
           {loading ? 'Loading…' : 'Nothing needs you'}

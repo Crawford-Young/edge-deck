@@ -248,3 +248,10 @@ describe('NeedsYouPanel', () => {
     })
   })
 })
+
+describe('NeedsYouPanel type', () => {
+  it('sets the count in the mono face with tabular figures', () => {
+    render(<NeedsYouPanel waits={[wait('Planner', 10), wait('Builder', 20)]} />)
+    expect(screen.getByText('2')).toHaveClass('font-mono', 'tabular-nums')
+  })
+})

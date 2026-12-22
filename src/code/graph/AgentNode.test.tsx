@@ -306,3 +306,10 @@ describe('AgentNode, normal look at any zoom', () => {
     expect(outsideRing).toEqual([])
   })
 })
+
+describe('AgentNode type', () => {
+  it('sets the cost in the mono face with tabular figures', () => {
+    renderNode(agent({ costUsd: 0.5 }))
+    expect(screen.getByText('$0.50')).toHaveClass('font-mono', 'tabular-nums')
+  })
+})

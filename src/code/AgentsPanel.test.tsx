@@ -387,3 +387,22 @@ describe('AgentsPanel local tab', () => {
     expect(within(r).getByText(new RegExp(`${depth} deep`))).toBeInTheDocument()
   })
 })
+
+describe('AgentsPanel type', () => {
+  it('sets the count in mono tabular figures, not uppercased, on both tabs', () => {
+    render(<AgentsPanel islands={[]} liveAgents={7} cloud={cloud({ liveCloud: 3 })} />)
+    expect(within(region()).getByText('3')).toHaveClass('font-mono', 'tabular-nums', 'normal-case')
+    fireEvent.click(tab('Local'))
+    expect(within(region()).getByText('7')).toHaveClass('font-mono', 'tabular-nums', 'normal-case')
+  })
+
+  it('sets the cloud note in mono tabular figures, and leaves the local note alone', () => {
+    render(<AgentsPanel islands={[]} liveAgents={0} cloud={OFF} />)
+    expect(within(region()).getByText('Reading the cloud roster…')).toHaveClass(
+      'font-mono',
+      'tabular-nums',
+    )
+    fireEvent.click(tab('Local'))
+    expect(within(region()).getByText('No agents running')).not.toHaveClass('font-mono')
+  })
+})

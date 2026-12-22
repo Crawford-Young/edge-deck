@@ -43,10 +43,12 @@ function Row({ item, children }: { item: PullRequest | GithubIssue; children?: R
   return (
     <li className="flex min-h-24 flex-col justify-center gap-2 rounded-lg border border-border bg-background p-4">
       <div className="flex items-center justify-between gap-3">
-        <span className="font-mono text-[22px] text-muted-foreground">{`${item.repo}#${item.number}`}</span>
+        <span className="min-w-0 truncate font-mono text-[22px] tabular-nums text-muted-foreground">
+          {`${item.repo}#${item.number}`}
+        </span>
         <div className="flex shrink-0 gap-2">{children}</div>
       </div>
-      <span className="text-[26px] font-semibold">{item.title}</span>
+      <span className="truncate text-[26px] font-semibold">{item.title}</span>
     </li>
   )
 }

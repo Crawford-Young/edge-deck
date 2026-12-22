@@ -28,6 +28,8 @@
   },
   "dependencies": {
     "@crawfordyoung/ui": "^0.51.1",
+    "@fontsource-variable/geist": "^5.3.1",
+    "@fontsource-variable/geist-mono": "^5.3.1",
     "@tauri-apps/api": "^2.12.5",
     "@xyflow/react": "^13.1.0",
     "d3-force": "^3.0.1",

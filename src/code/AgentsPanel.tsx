@@ -92,7 +92,11 @@ export function AgentsPanel({ islands, liveAgents, cloud, loading = false }: Age
   return (
     <Panel
       title="Agents"
-      count={<span>{tab === 'cloud' ? cloud.liveCloud : localCount}</span>}
+      count={
+        <span className="font-mono tabular-nums normal-case">
+          {tab === 'cloud' ? cloud.liveCloud : localCount}
+        </span>
+      }
       scroll={false}
     >
       <Pane name="cloud" shown={tab === 'cloud'}>
@@ -122,7 +126,15 @@ export function AgentsPanel({ islands, liveAgents, cloud, loading = false }: Age
           <ToggleGroupItem value="cloud">Cloud</ToggleGroupItem>
           <ToggleGroupItem value="local">Local</ToggleGroupItem>
         </ToggleGroup>
-        {note !== null && <p className="min-w-0 truncate text-xl text-muted-foreground">{note}</p>}
+        {note !== null && (
+          <p
+            className={`min-w-0 truncate text-xl text-muted-foreground ${
+              tab === 'cloud' ? 'font-mono tabular-nums' : ''
+            }`}
+          >
+            {note}
+          </p>
+        )}
       </div>
     </Panel>
   )

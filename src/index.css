@@ -1,4 +1,6 @@
 @import 'tailwindcss';
+@import '@fontsource-variable/geist';
+@import '@fontsource-variable/geist-mono';
 @config '../tailwind.config.ts';
 @source '../node_modules/@crawfordyoung/ui/src/**/*.{ts,tsx}';
 @source '../node_modules/@crawfordyoung/ui/dist/index.mjs';
@@ -8,6 +10,9 @@
 
 :root {
   color-scheme: dark;
+  /* Geist, bundled from npm, over the library's system-ui defaults. */
+  --font-sans: 'Geist Variable', system-ui, sans-serif;
+  --font-mono: 'Geist Mono Variable', ui-monospace, monospace;
 }
 
 /* The app fills the window; the page itself never scrolls. */
