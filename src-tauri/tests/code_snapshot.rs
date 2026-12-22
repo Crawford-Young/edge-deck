@@ -713,6 +713,33 @@ fn a_background_session_with_no_bg_id_keeps_its_session_id() {
     );
 }
 
+// ---- a listed session ahead of its transcript (#16) ----
+
+#[test]
+fn a_listed_session_is_an_island_before_its_transcript_is_ingested() {
+    let dir = scratch("listed");
+    let db = dir.join("listed.db");
+    let mut store = Store::open(&db).expect("store");
+    store
+        .apply_registry(&[appeared(
+            r#"{"pid":4501,"cwd":"/work/early","kind":"interactive","startedAt":1791000000000,
+                "sessionId":"s-early","name":"early-1","status":"busy"}"#,
+        )])
+        .expect("registry");
+    let conn = Store::open_reader(&db).expect("reader");
+    let snap =
+        serde_json::to_value(agents::snapshot(&conn, NOW_MS).expect("snapshot")).expect("json");
+
+    let island = graph_of(&snap, "s-early");
+    assert_eq!(agents_of(island).len(), 1, "{island}");
+    let root = root_of(island);
+    assert_eq!(root["state"], "working");
+    assert_eq!(root["focus"]["pid"], 4501);
+    assert_eq!(root["focus"]["sessionId"], "s-early");
+    assert_eq!(island["startedAtMs"], 1_791_000_000_000_i64);
+    assert_eq!(snap["header"]["liveAgents"], 1);
+}
+
 // ---- waits: bg ids, null sinceMs, label fallbacks ----
 
 /// Four waits, inserted out of order, each a different kind of row:
@@ -819,8 +846,11 @@ fn a_wait_with_no_bg_id_keeps_its_session_id_to_focus_by() {
     let parked = &wait_since(&snap, 6000)["focus"];
     assert_eq!(parked["sessionId"], "s-eps");
     assert_eq!(parked["kind"], "background");
-    // A session with no transcript has no tab, so nothing is known to focus.
-    assert_eq!(wait_since(&snap, 8000)["focus"], Value::Null);
+    // A listed session has a tab before any transcript (strate#229), so it
+    // focuses by its own session id and pid.
+    let ghost = &wait_since(&snap, 8000)["focus"];
+    assert_eq!(ghost["sessionId"], "s-ghost");
+    assert_eq!(ghost["pid"], 4301);
 }
 
 #[test]
@@ -848,7 +878,8 @@ fn a_wait_with_neither_a_bg_id_nor_a_reason_keeps_no_reason() {
 #[test]
 fn a_wait_is_labelled_by_its_session_id_then_as_unknown() {
     let (snap, _dir) = waits_fixture("labels");
-    // No role, no name and no tab name to go by: the raw session id.
+    // No role and no name to go by (its tab is named by the id too): the
+    // raw session id.
     assert_eq!(wait_since(&snap, 8000)["label"], "s-ghost");
     // No session either.
     let lost = &snap["needsYou"][3];
