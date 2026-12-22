@@ -68,45 +68,60 @@ function FollowRow({ event }: { event: TwitchEvent }) {
 }
 
 /**
- * Stream events as the library's `FeedEventRow`s, newest first, in two lists so that a burst
- * of follows can't push anything else out of view: raids, gifts, subs, resubs and cheers fill
- * the slot (a flex column of bounded height), and follows keep to a bounded list under them,
- * with more room while there is nothing else to show. Each scrolls on its own, focusable so a
- * keyboard can scroll it. `children` follow the first list, scrolling with it.
+ * Stream events as the library's `FeedEventRow`s, newest first, in two lists that scroll
+ * apart: raids, gifts, subs, resubs and cheers fill the slot (a flex column of bounded
+ * height), and follows have a box under them. That box is the same height with no follows as
+ * with fifty, so follows arriving never move or cover another event. In a short panel it gives
+ * way first: the first list keeps room for its empty line and the Sign out row (148px). `notice`
+ * goes before the first list and `children` after it, both scrolling with it, so neither can
+ * squeeze it. Each list is focusable so a keyboard can scroll it.
  */
-export function EventList({ events, children }: { events: TwitchEvent[]; children?: ReactNode }) {
+export function EventList({
+  events,
+  notice,
+  children,
+}: {
+  events: TwitchEvent[]
+  notice?: ReactNode
+  children?: ReactNode
+}) {
   const follows = events.filter((event) => event.kind === 'follow')
   const major = events.filter((event) => event.kind !== 'follow')
   return (
-    <div className="flex min-h-0 flex-1 flex-col gap-4">
+    <div className="flex min-h-0 flex-1 flex-col gap-3">
       <div
         tabIndex={0}
         role="group"
         aria-label="Recent events"
-        className={`min-h-0 flex-1 ${SCROLLER}`}
+        className={`min-h-37 flex-1 ${SCROLLER}`}
       >
-        {major.length === 0 ? (
-          <Notice title={follows.length === 0 ? 'No events yet' : 'No raids, subs or bits yet'} />
-        ) : (
-          <ul className="flex flex-col gap-2">
-            {major.map((event) => (
-              <li key={event.id}>
-                <MajorRow event={event} />
-              </li>
-            ))}
-          </ul>
-        )}
+        <div className="flex flex-col gap-4">
+          {notice}
+          {major.length === 0 ? (
+            <Notice title="No raids, subs or bits yet" />
+          ) : (
+            <ul className="flex flex-col gap-2">
+              {major.map((event) => (
+                <li key={event.id}>
+                  <MajorRow event={event} />
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
         {children}
       </div>
-      {follows.length > 0 && (
-        <div className="flex shrink-0 flex-col border-t border-border pt-4">
-          <div
-            tabIndex={0}
-            role="group"
-            aria-label="Recent follows"
-            // 168px and 360px end mid-row, so a longer list shows that it scrolls.
-            className={`${major.length === 0 ? 'max-h-90' : 'max-h-42'} ${SCROLLER}`}
-          >
+      <div className="flex min-h-0 flex-col border-t border-border pt-3">
+        <div
+          tabIndex={0}
+          role="group"
+          aria-label="Recent follows"
+          // 160px leaves four whole rows above, and ends mid-row to show that it scrolls.
+          className={`h-40 min-h-0 ${SCROLLER}`}
+        >
+          {follows.length === 0 ? (
+            <p className="text-xl text-muted-foreground">No follows yet</p>
+          ) : (
             <ul className="flex flex-col">
               {follows.map((event) => (
                 <li key={event.id}>
@@ -114,9 +129,9 @@ export function EventList({ events, children }: { events: TwitchEvent[]; childre
                 </li>
               ))}
             </ul>
-          </div>
+          )}
         </div>
-      )}
+      </div>
     </div>
   )
 }

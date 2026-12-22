@@ -77,28 +77,55 @@ describe('EventList', () => {
     expect(list).not.toContainElement(followsLane())
   })
 
-  it('bounds the follows, which scroll on their own and never squeeze the list to nothing', () => {
+  it('holds the follows to one fixed height, so none arriving takes room from a raid', () => {
+    const raid = event(100, 'raid')
+    const { rerender } = render(<EventList events={[raid]} />)
+    const boxes = () => {
+      const list = screen.getByRole('group', { name: 'Recent events' })
+      return [list, followsLane(), followsLane().parentElement].map((box) => box?.className)
+    }
+    const before = boxes()
+    expect(followsLane().className).toMatch(/(^|\s)h-\d+/)
+    expect(followsLane().className).not.toMatch(/\bmax-h-/)
+    for (const count of [1, 2, 50]) {
+      rerender(<EventList events={[...Array.from({ length: count }, (_, i) => event(i)), raid]} />)
+      expect(boxes()).toEqual(before)
+    }
+    rerender(<EventList events={[event(1)]} />)
+    expect(boxes()).toEqual(before)
+  })
+
+  it('scrolls the follows on their own, reachable by keyboard', () => {
     show([event(1, 'raid'), event(2)])
-    expect(followsLane().className).toMatch(/\bmax-h-/)
     expect(followsLane()).toHaveClass('relative', 'overflow-y-auto', 'touch-pan-y')
     expect(followsLane()).toHaveAttribute('tabindex', '0')
     expect(followsLane()).toHaveClass('focus-visible:ring-2', 'focus-visible:ring-inset')
   })
 
-  it('has no follows list without a follow', () => {
-    show([event(1, 'raid')])
-    expect(screen.queryByRole('group', { name: 'Recent follows' })).toBeNull()
+  it('gives way in the follows, not the list, when the panel is short', () => {
+    const list = show([event(1)])
+    // Room for the 148px empty line plus Sign out row that ends the list.
+    expect(list).toHaveClass('min-h-37')
+    expect(followsLane()).toHaveClass('min-h-0')
+    expect(followsLane().parentElement).toHaveClass('min-h-0')
+    expect(followsLane().parentElement).not.toHaveClass('shrink-0')
   })
 
-  it('says nothing bigger has come while there are only follows, and gives them more room', () => {
+  it('says which list is still empty', () => {
     const { rerender } = render(<EventList events={[event(1)]} />)
     const list = screen.getByRole('group', { name: 'Recent events' })
     expect(within(list).getByText('No raids, subs or bits yet')).toBeInTheDocument()
-    expect(screen.queryByText('No events yet')).toBeNull()
-    const alone = followsLane().className
-    rerender(<EventList events={[event(1), event(2, 'raid')]} />)
+    expect(screen.queryByText('No follows yet')).toBeNull()
+    rerender(<EventList events={[event(2, 'raid')]} />)
     expect(screen.queryByText('No raids, subs or bits yet')).toBeNull()
-    expect(followsLane().className).not.toBe(alone)
+    expect(within(followsLane()).getByText('No follows yet')).toBeInTheDocument()
+  })
+
+  it('puts the notice before the events, inside the same scroller', () => {
+    render(<EventList events={[event(1, 'raid')]} notice={<p>synthetic notice</p>} />)
+    const list = screen.getByRole('group', { name: 'Recent events' })
+    const notice = within(list).getByText('synthetic notice')
+    expect(follows(notice, row('viewer_1'))).toBe(true)
   })
 
   it("wraps a resub's message instead of cutting it off", () => {
@@ -144,9 +171,10 @@ describe('EventList', () => {
     expect(screen.queryAllByRole('link')).toHaveLength(0)
   })
 
-  it('says so when there are no events yet', () => {
+  it('has no list, only the two empty lines, when there are no events yet', () => {
     const list = show([])
-    expect(within(list).getByText('No events yet')).toBeInTheDocument()
+    expect(within(list).getByText('No raids, subs or bits yet')).toBeInTheDocument()
+    expect(within(followsLane()).getByText('No follows yet')).toBeInTheDocument()
     expect(screen.queryByRole('list')).toBeNull()
   })
 
@@ -155,7 +183,6 @@ describe('EventList', () => {
     expect(list).toHaveAttribute('tabindex', '0')
     expect(list.className).toMatch(/\boverflow-y-auto\b/)
     expect(list.className).toMatch(/\bflex-1\b/)
-    expect(list.className).toMatch(/\bmin-h-0\b/)
   })
 
   it('draws its focus ring inside its box, where the panel body cannot clip it', () => {

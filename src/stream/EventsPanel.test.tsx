@@ -65,7 +65,7 @@ const SCROLL_BOX = '.overflow-hidden, .overflow-y-auto'
 
 const expectHeightChain = (list: HTMLElement, region: HTMLElement) => {
   for (let el = list; el !== region; el = el.parentElement as HTMLElement)
-    expect(el.className).toMatch(/\bmin-h-0\b|\bh-full\b/)
+    expect(el.className).toMatch(/\bmin-h-(0|37)\b|\bh-full\b/)
 }
 
 describe('EventsPanel', () => {
@@ -257,6 +257,28 @@ describe('EventsPanel', () => {
         within(list).getByText(before).compareDocumentPosition(signOut) &
           Node.DOCUMENT_POSITION_FOLLOWING,
       ).toBeTruthy()
+  })
+
+  it('keeps Sign out with the other events, not the follows, when only follows have come', () => {
+    show(state({ events: [{ ...event(1), kind: 'follow' }] }))
+    const signOut = screen.getByRole('button', { name: 'Sign out' })
+    expect(screen.getByRole('group', { name: 'Recent events' })).toContainElement(signOut)
+    const follows = screen.getByRole('group', { name: 'Recent follows' })
+    expect(within(follows).getByText('viewer_1')).toBeInTheDocument()
+    expect(follows).not.toContainElement(signOut)
+  })
+
+  it('scrolls refused feeds with the events, so many of them leave Sign out reachable', () => {
+    const refused = ['channel.subscribe', 'channel.subscription.gift', 'channel.raid'].map(
+      (subscription) => ({ subscription, reason: 'synthetic reason' }),
+    )
+    show(state({ refused, events: [event(1)] }))
+    const list = screen.getByRole('group', { name: 'Recent events' })
+    const signOut = within(list).getByRole('button', { name: 'Sign out' })
+    for (const label of ['Subs', 'Gift subs', 'Raids']) {
+      const line = within(list).getByText(`${label} won't show: synthetic reason`)
+      expect(line.closest(SCROLL_BOX)).toBe(signOut.closest(SCROLL_BOX))
+    }
   })
 
   it('pins a rejected sign-out outside the scroller, so it is never below the fold', async () => {
