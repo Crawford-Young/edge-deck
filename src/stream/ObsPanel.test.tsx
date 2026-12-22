@@ -216,6 +216,18 @@ describe('ObsPanel', () => {
       expect(within(region).queryByText('Muted')).toBeNull()
     })
 
+    // A live toggle is a tint and Start stream is the solid Emerald, so a source just muted must
+    // not turn solid under the pointer the tap left on it.
+    it.each([
+      ['live', false],
+      ['muted', true],
+    ])('never takes the solid Emerald, hovered or not, while %s', (_, muted) => {
+      show(live({ desktop: { name: 'Desktop Placeholder', muted } }))
+      const desktop = screen.getByRole('button', { name: /^Desktop/ })
+      expect(desktop.className).not.toMatch(/(^|\s)(\S+:)?bg-(accent|primary)(\/\d+)?(\s|$)/)
+      expect(desktop).toHaveClass('hover:bg-surface-raised', 'hover:text-foreground')
+    })
+
     it('reads a muted source as a warning: Muted text in the warning tone', () => {
       show(live({ mic: { name: 'Mic Placeholder', muted: true } }))
       const mic = screen.getByRole('button', { name: /^Mic/ })
