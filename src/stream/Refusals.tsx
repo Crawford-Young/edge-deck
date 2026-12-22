@@ -1,10 +1,15 @@
 import type { TwitchRefusal } from '../api'
 
-/** The EventSub type that feeds the Chat panel; every other one feeds Events. */
-export const CHAT_SUBSCRIPTION = 'channel.chat.message'
+/** The EventSub types behind the Chat panel; every other one feeds Events. */
+const CHAT: Record<string, string> = {
+  'channel.chat.message': 'Chat',
+  'channel.chat.message_delete': 'Message deletes',
+  'channel.chat.clear_user_messages': 'User clears',
+  'channel.chat.clear': 'Chat clears',
+}
 
 const FEED: Record<string, string> = {
-  [CHAT_SUBSCRIPTION]: 'Chat',
+  ...CHAT,
   'channel.follow': 'Follows',
   'channel.subscribe': 'Subs',
   'channel.subscription.gift': 'Gift subs',
@@ -12,6 +17,9 @@ const FEED: Record<string, string> = {
   'channel.raid': 'Raids',
   'channel.cheer': 'Bits',
 }
+
+/** Whether a refusal belongs to the Chat panel. */
+export const isChatRefusal = ({ subscription }: TwitchRefusal) => subscription in CHAT
 
 /** Why a feed stays empty: one line per subscription Twitch refused. */
 export function Refusals({ refused }: { refused: TwitchRefusal[] }) {

@@ -199,6 +199,8 @@ export interface TwitchChatMessage {
   /** The chatter's name colour (#RRGGBB); null when they never set one. */
   color: string | null
   text: string
+  /** It names the signed-in user. */
+  mention: boolean
   atMs: number
 }
 

@@ -10,6 +10,7 @@ const line = (n: number, color: string | null = null): TwitchChatMessage => ({
   user: `viewer_${n}`,
   color,
   text: `synthetic line ${n}`,
+  mention: false,
   atMs: n,
 })
 
@@ -25,6 +26,10 @@ const scrollTo = (log: HTMLElement, top: number) => {
   Object.defineProperty(log, 'scrollTop', { configurable: true, writable: true, value: top })
   fireEvent.scroll(log)
 }
+
+/** The log line saying `text`. */
+const lineOf = (log: HTMLElement, text: string) =>
+  within(log).getByText(text).closest('li') as HTMLElement
 
 const follows = (a: HTMLElement, b: HTMLElement) =>
   (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0
@@ -60,6 +65,28 @@ describe('ChatList', () => {
   it('leaves the message text in the default foreground', () => {
     const log = show([line(1, '#1E90FF')])
     expect(within(log).getByText('synthetic line 1').style.color).toBe('')
+  })
+
+  it("sets messages at 26px or more, to read at arm's length", () => {
+    const log = show([line(1)])
+    // Tailwind's text-3xl is 30px; text-2xl is 24px.
+    expect(lineOf(log, 'synthetic line 1').className).toMatch(/\btext-[3-9]xl\b/)
+  })
+
+  it('marks a mention with an icon, a bar and words, not by colour alone', () => {
+    const log = show([{ ...line(1), mention: true }, line(2)])
+    const mention = lineOf(log, 'synthetic line 1')
+    expect(within(mention).getByText('Mentions you:')).toHaveClass('sr-only')
+    expect(mention.querySelector('svg[aria-hidden=true]')).not.toBeNull()
+    expect(mention).toHaveClass('border-l-4', 'border-accent')
+  })
+
+  it('leaves every other message unmarked, its text on the same edge', () => {
+    const log = show([{ ...line(1), mention: true }, line(2)])
+    const plain = lineOf(log, 'synthetic line 2')
+    expect(within(plain).queryByText('Mentions you:')).toBeNull()
+    expect(plain.querySelector('svg')).toBeNull()
+    expect(plain).toHaveClass('border-l-4', 'border-transparent')
   })
 
   it('says so when there is no chat yet, inside the log new messages will join', () => {

@@ -309,7 +309,7 @@ describe('openUrl', () => {
 
 const twitchSample: TwitchState = {
   auth: { status: 'signed-in', login: 'synthetic_streamer' },
-  chat: [{ id: 'c1', user: 'Viewer_One', color: null, text: 'hello', atMs: 5 }],
+  chat: [{ id: 'c1', user: 'Viewer_One', color: null, text: 'hello', mention: false, atMs: 5 }],
   events: [{ id: 'e1', kind: 'raid', user: 'Other_Channel', detail: '12 viewers', atMs: 6 }],
   viewers: 37,
   refused: [],

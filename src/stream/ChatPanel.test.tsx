@@ -10,6 +10,7 @@ const line = (n: number): TwitchChatMessage => ({
   user: `viewer_${n}`,
   color: null,
   text: `synthetic line ${n}`,
+  mention: false,
   atMs: n,
 })
 
@@ -21,6 +22,8 @@ const state = (extra: Partial<TwitchState>): TwitchState => ({
   refused: [],
   ...extra,
 })
+
+const UNAVAILABLE = { status: 'unavailable', message: 'synthetic network down' } as const
 
 const show = (twitch: TwitchState) => {
   render(<ChatPanel twitch={twitch} />)
@@ -63,6 +66,51 @@ describe('ChatPanel', () => {
     )
     expect(within(region).getByText("Chat won't show: synthetic missing scope")).toBeInTheDocument()
     expect(within(region).queryByText(/synthetic other reason/)).toBeNull()
+  })
+
+  it('says which removals Twitch refused, since deleted lines would stay', () => {
+    const region = show(
+      state({
+        refused: [
+          { subscription: 'channel.chat.message_delete', reason: 'synthetic a' },
+          { subscription: 'channel.chat.clear_user_messages', reason: 'synthetic b' },
+          { subscription: 'channel.chat.clear', reason: 'synthetic c' },
+        ],
+      }),
+    )
+    expect(within(region).getByText("Message deletes won't show: synthetic a")).toBeInTheDocument()
+    expect(within(region).getByText("User clears won't show: synthetic b")).toBeInTheDocument()
+    expect(within(region).getByText("Chat clears won't show: synthetic c")).toBeInTheDocument()
+  })
+
+  it('keeps chat under a Reconnecting strip while Twitch is unavailable', () => {
+    const region = show(state({ auth: UNAVAILABLE, chat: [line(1)] }))
+    const strip = within(region).getByRole('status')
+    expect(within(strip).getByText('Reconnecting')).toBeInTheDocument()
+    expect(within(strip).getByText('synthetic network down')).toBeInTheDocument()
+    const log = within(region).getByRole('log', { name: 'Chat messages' })
+    expect(within(log).getByText('synthetic line 1')).toBeInTheDocument()
+    expect(strip.compareDocumentPosition(log) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0)
+    expect(within(region).queryByText('Twitch is unavailable')).toBeNull()
+    expectHeightChain(log, region)
+  })
+
+  it('keeps the same log through an outage, so its scroll position holds', () => {
+    const { rerender } = render(<ChatPanel twitch={state({ chat: [line(1)] })} />)
+    const log = screen.getByRole('log')
+    expect(screen.queryByText('Reconnecting')).toBeNull()
+    rerender(<ChatPanel twitch={state({ auth: UNAVAILABLE, chat: [line(1)] })} />)
+    expect(screen.getByText('Reconnecting')).toBeInTheDocument()
+    expect(screen.getByRole('log')).toBe(log)
+    rerender(<ChatPanel twitch={state({ chat: [line(1)] })} />)
+    expect(screen.queryByText('Reconnecting')).toBeNull()
+    expect(screen.getByRole('log')).toBe(log)
+  })
+
+  it('explains the outage in full when there is no chat to keep', () => {
+    const region = show(state({ auth: UNAVAILABLE }))
+    expect(within(region).getByText('Twitch is unavailable')).toBeInTheDocument()
+    expect(within(region).queryByRole('log')).toBeNull()
   })
 
   it('says nothing about refusals when there are none', () => {
