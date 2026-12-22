@@ -13,12 +13,13 @@ const SIGN_OUT_STATES: ReadonlySet<TwitchAuth['status']> = new Set(['unavailable
 
 /**
  * The top row: `children` on the left, the touch-sized Sign out on the right; a rejected
- * sign-out says so under them until the next tap.
+ * sign-out says so under them until the next tap. The padding keeps the button's 4px focus
+ * ring inside the panel body, which clips.
  */
 function SignOutRow({ children }: { children?: ReactNode }) {
   const { error, run } = useCommand()
   return (
-    <div className="flex shrink-0 flex-col gap-4">
+    <div className="flex shrink-0 flex-col gap-4 p-1">
       <div className="flex items-center justify-between gap-4">
         {children ?? <span />}
         <Button

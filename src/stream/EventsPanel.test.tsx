@@ -138,6 +138,26 @@ describe('EventsPanel', () => {
   it.each([
     { status: 'signed-in', login: 'synthetic_streamer' },
     { status: 'unavailable', message: 'synthetic session dropped' },
+    {
+      status: 'pending',
+      userCode: 'WXYZ-1234',
+      verificationUri: 'https://example.test/activate',
+      expiresAtMs: 1,
+    },
+  ] as const)(
+    "keeps the sign-out's 4px focus ring inside the clipping panel body while $status",
+    (auth) => {
+      const region = show(state({ auth }))
+      const signOut = within(region).getByRole('button', { name: 'Sign out' })
+      const padded = signOut.closest<HTMLElement>('.p-1')
+      expect(padded?.closest(SCROLL_BOX)).toBe(signOut.closest(SCROLL_BOX))
+      expect(region).toContainElement(padded)
+    },
+  )
+
+  it.each([
+    { status: 'signed-in', login: 'synthetic_streamer' },
+    { status: 'unavailable', message: 'synthetic session dropped' },
   ] as const)(
     'shows a rejected sign-out as an alert while $status, and clears it on the next tap',
     async (auth) => {
