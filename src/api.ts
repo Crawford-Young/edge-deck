@@ -217,7 +217,7 @@ export interface TwitchState {
   auth: TwitchAuth
   /** The last 200 chat lines, oldest first. */
   chat: TwitchChatMessage[]
-  /** The last 50 events, newest first. */
+  /** The last 50 follows and the last 50 other events, together newest first. */
   events: TwitchEvent[]
   /** Live viewers; null when offline or not signed in. */
   viewers: number | null

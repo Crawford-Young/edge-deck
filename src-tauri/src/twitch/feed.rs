@@ -1,11 +1,12 @@
 //! How chat lines and events join the published state.
 
-use super::TwitchState;
 use super::eventsub::Item;
+use super::{EventKind, TwitchState};
 
 /// Chat lines kept, oldest first.
 pub const CHAT_LIMIT: usize = 200;
-/// Events kept, newest first.
+/// Follows kept, and as many of every other kind together, newest first: a
+/// burst of follows never drops a raid or a gift.
 pub const EVENTS_LIMIT: usize = 50;
 
 /// Add `item` to `state`; `false` when it is already there (EventSub can
@@ -25,7 +26,15 @@ pub fn add(state: &mut TwitchState, item: Item) -> bool {
                 return false;
             }
             state.events.insert(0, event);
-            state.events.truncate(EVENTS_LIMIT);
+            let (mut follows, mut others) = (0, 0);
+            state.events.retain(|e| {
+                let kept = match e.kind {
+                    EventKind::Follow => &mut follows,
+                    _ => &mut others,
+                };
+                *kept += 1;
+                *kept <= EVENTS_LIMIT
+            });
         }
     }
     true
@@ -33,7 +42,7 @@ pub fn add(state: &mut TwitchState, item: Item) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{Auth, ChatMessage, EventKind, StreamEvent};
+    use super::super::{Auth, ChatMessage, StreamEvent};
     use super::*;
 
     fn chat(id: usize) -> Item {
@@ -47,9 +56,13 @@ mod tests {
     }
 
     fn event(id: usize) -> Item {
+        event_of(EventKind::Follow, id)
+    }
+
+    fn event_of(kind: EventKind, id: usize) -> Item {
         Item::Event(StreamEvent {
             id: format!("e{id}"),
-            kind: EventKind::Follow,
+            kind,
             user: "viewer".into(),
             detail: "followed".into(),
             at_ms: id as i64,
@@ -75,7 +88,7 @@ mod tests {
     }
 
     #[test]
-    fn events_keep_the_last_fifty_newest_first() {
+    fn follows_keep_the_last_fifty_newest_first() {
         let mut state = state();
         for id in 0..55 {
             assert!(add(&mut state, event(id)));
@@ -84,6 +97,49 @@ mod tests {
         assert_eq!(state.events.first().unwrap().id, "e54");
         assert_eq!(state.events.last().unwrap().id, "e5");
         assert!(state.chat.is_empty());
+    }
+
+    #[test]
+    fn a_burst_of_follows_never_drops_another_kind() {
+        let mut state = state();
+        let others = [
+            EventKind::Raid,
+            EventKind::Gift,
+            EventKind::Sub,
+            EventKind::Resub,
+            EventKind::Cheer,
+        ];
+        for (id, kind) in others.into_iter().enumerate() {
+            assert!(add(&mut state, event_of(kind, id)));
+        }
+        for id in 100..200 {
+            assert!(add(&mut state, event(id)));
+        }
+        assert_eq!(state.events.len(), EVENTS_LIMIT + others.len());
+        assert_eq!(state.events.first().unwrap().id, "e199");
+        let kept: Vec<_> = state.events[EVENTS_LIMIT..]
+            .iter()
+            .map(|e| e.kind)
+            .collect();
+        assert_eq!(kept, others.into_iter().rev().collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn the_other_kinds_share_a_limit_and_leave_the_follows_alone() {
+        let mut state = state();
+        assert!(add(&mut state, event(0)));
+        for id in 1..=55 {
+            let kind = if id % 2 == 0 {
+                EventKind::Cheer
+            } else {
+                EventKind::Raid
+            };
+            assert!(add(&mut state, event_of(kind, id)));
+        }
+        assert_eq!(state.events.len(), EVENTS_LIMIT + 1);
+        assert_eq!(state.events.first().unwrap().id, "e55");
+        assert_eq!(state.events[EVENTS_LIMIT - 1].id, "e6");
+        assert_eq!(state.events.last().unwrap().id, "e0");
     }
 
     #[test]
