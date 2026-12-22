@@ -67,6 +67,17 @@ describe('ChatList', () => {
     expect(within(log).getByText('No chat yet')).toBeInTheDocument()
   })
 
+  it('sits the empty notice at the top, and messages at the bottom', () => {
+    // The library bottom-aligns its content slot; the empty state undoes that.
+    const TOP = '[&>[data-slot=live-feed-content]]:mt-0'
+    const { rerender } = render(<ChatList chat={[]} />)
+    expect(screen.getByRole('log')).toHaveClass(TOP, 'touch-pan-y')
+    expect(screen.getByText('No chat yet').closest('[data-slot=live-feed-content]')).not.toBeNull()
+    rerender(<ChatList chat={[line(1)]} />)
+    expect(screen.getByRole('log')).not.toHaveClass(TOP)
+    expect(screen.getByRole('log')).toHaveClass('touch-pan-y')
+  })
+
   it('drops the empty notice once a message arrives', () => {
     const log = show([line(1)])
     expect(within(log).queryByText('No chat yet')).toBeNull()

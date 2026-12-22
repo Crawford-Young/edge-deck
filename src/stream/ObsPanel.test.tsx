@@ -110,6 +110,23 @@ describe('ObsPanel', () => {
       )
     })
 
+    it('tints and borders the program scene, leaving solid Emerald to Start stream', () => {
+      show(live())
+      const solid = /(^|\s)(hover:)?bg-(accent|primary)(\/\d+)?(\s|$)/
+      const active = screen.getByRole('button', { name: 'Scene Beta' })
+      expect(active).toHaveClass(
+        'border',
+        'border-accent',
+        'bg-accent-subtle',
+        'text-accent-subtle-foreground',
+      )
+      // Hover too: a tap leaves the pointer on the scene, which a refusal never makes active.
+      const other = screen.getByRole('button', { name: 'Scene Alpha' })
+      expect(other).not.toHaveClass('bg-accent-subtle')
+      for (const scene of [active, other]) expect(scene.className).not.toMatch(solid)
+      expect(screen.getByRole('button', { name: 'Start stream' }).className).toMatch(solid)
+    })
+
     it('switches scene on a tap', () => {
       show(live())
       fireEvent.click(screen.getByRole('button', { name: 'Scene Gamma' }))
@@ -264,8 +281,8 @@ describe('ObsPanel', () => {
       expect(within(region).queryByText('Live')).toBeNull()
       expect(within(region).queryByText('Recording')).toBeNull()
       rerender(<ObsPanel obs={live({ streaming: true, recording: true })} />)
-      expect(within(region).getByText('Live')).toBeInTheDocument()
-      expect(within(region).getByText('Recording')).toBeInTheDocument()
+      for (const label of ['Live', 'Recording'])
+        expect(within(region).getByText(label)).toHaveClass('h-9', 'px-4', 'text-xl')
     })
   })
 
@@ -277,6 +294,14 @@ describe('ObsPanel', () => {
     expect(screen.getByRole('alert')).toHaveClass('text-destructive-text')
     await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Scene Gamma' })))
     expect(screen.queryByRole('alert')).toBeNull()
+  })
+
+  it('keeps the alert outside the scrolling controls, so it never lands below the fold', async () => {
+    vi.mocked(api.obsSetScene).mockRejectedValueOnce('synthetic refusal')
+    const { region } = show(live())
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Scene Alpha' })))
+    const alert = within(region).getByRole('alert')
+    expect(within(region).getByRole('group', { name: 'OBS' })).not.toContainElement(alert)
   })
 
   it("drops a refused command's alert once OBS disconnects, so a reconnect starts clean", async () => {
