@@ -2,7 +2,11 @@
 //! out. Production is `ureq_http`; tests pass a scripted fake.
 
 use std::fmt;
+use std::sync::Arc;
 use std::time::Duration;
+
+use rustls::crypto::ring;
+use ureq::tls::TlsConfig;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Method {
@@ -169,12 +173,26 @@ pub type Http = Box<dyn Fn(&Request) -> Result<Response, String> + Send>;
 /// The real transport: a blocking `ureq` agent over rustls, every request
 /// bounded by `timeout`.
 pub fn ureq_http(timeout: Duration) -> Http {
-    let agent: ureq::Agent = ureq::Agent::config_builder()
+    let agent = agent(timeout);
+    Box::new(move |request| send(&agent, request).map_err(|e| e.to_string()))
+}
+
+/// An agent that carries its own ring provider: ureq is built without one, and
+/// panics on the first https call when neither it nor the process has any.
+#[expect(
+    deprecated,
+    reason = "rustls 0.23.48 deprecates ring for lacking post-quantum key exchange; aws-lc-rs would add a C and CMake build"
+)]
+fn agent(timeout: Duration) -> ureq::Agent {
+    let tls = TlsConfig::builder()
+        .unversioned_rustls_crypto_provider(Arc::new(ring::default_provider()))
+        .build();
+    ureq::Agent::config_builder()
+        .tls_config(tls)
         .timeout_global(Some(timeout))
         .http_status_as_error(false)
         .build()
-        .into();
-    Box::new(move |request| send(&agent, request).map_err(|e| e.to_string()))
+        .into()
 }
 
 fn send(agent: &ureq::Agent, request: &Request) -> Result<Response, ureq::Error> {
@@ -355,6 +373,37 @@ mod tests {
         let url = format!("http://{}/x", listener.local_addr().unwrap());
         drop(listener);
         assert!(http()(&Request::get(url)).is_err());
+    }
+
+    #[test]
+    fn the_agent_carries_its_own_ring_provider() {
+        // Asserted on the config, not by a handshake: a process-wide default
+        // left by another test (rustls installs one for wss) would hide a
+        // missing provider here, and in the app the first call would panic.
+        let agent = agent(Duration::from_secs(5));
+        let provider = agent
+            .config()
+            .tls_config()
+            .unversioned_rustls_crypto_provider()
+            .as_ref()
+            .expect("no crypto provider on the agent");
+        assert_eq!(format!("{:?}", provider.secure_random), "Ring");
+    }
+
+    #[test]
+    fn https_runs_a_tls_handshake_that_fails_cleanly_against_a_plain_server() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("https://{}/x", listener.local_addr().unwrap());
+        let (tx, rx) = mpsc::channel();
+        thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut first = [0; 1];
+            stream.read_exact(&mut first).unwrap();
+            let _ = tx.send(first[0]);
+        });
+        assert!(http()(&Request::get(url)).is_err());
+        // 0x16 opens a TLS handshake record: the client hello went out.
+        assert_eq!(rx.recv_timeout(Duration::from_secs(5)), Ok(0x16));
     }
 
     #[test]
