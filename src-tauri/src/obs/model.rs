@@ -1,7 +1,10 @@
 //! The reducer: one connection's `ObsState`, updated by each parsed message.
 
 use super::protocol::{Incoming, Stats, StreamStatus};
-use super::{Connection, DROPPED_WARN_PCT, Health, Input, ObsState, STALLED_AFTER_MS};
+use super::{
+    Command, Connection, DROPPED_WARN_PCT, Health, Input, ObsState, Output, Pending,
+    STALLED_AFTER_MS,
+};
 
 /// Kilobits per second from a byte count over `elapsed_ms`; 0 when no time
 /// passed or the count is negative.
@@ -24,6 +27,10 @@ pub fn pct(part: f64, total: f64) -> f64 {
 
 /// Below this the webview's whole-number bitrate reads 0.
 const ZERO_BELOW_KBPS: f64 = 0.5;
+
+/// How long OBS gets to confirm a start, or to begin a stop. It can fail either
+/// with nothing but a dialog of its own, such as for a missing stream key.
+const CONFIRM_TIMEOUT_MS: u64 = 10_000;
 
 /// The health fields that come from `GetStreamStatus`; all 0 when not streaming.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -52,6 +59,10 @@ pub struct Model {
     has_sent: bool,
     /// When the current run of zero bitrate began.
     zero_since_ms: Option<u64>,
+    /// When an unconfirmed stream or record request is given up on; `None` once
+    /// OBS is stopping, which a Stream Delay can make take minutes.
+    stream_due: Option<u64>,
+    record_due: Option<u64>,
     /// OBS is shutting down: its outputs are over for this connection.
     exiting: bool,
 }
@@ -82,6 +93,8 @@ impl Model {
             last: None,
             has_sent: false,
             zero_since_ms: None,
+            stream_due: None,
+            record_due: None,
             exiting: false,
         }
     }
@@ -90,20 +103,97 @@ impl Model {
         &self.state
     }
 
+    /// Note a command about to be sent. False when OBS is already doing it, so
+    /// a bounced tap is not sent twice.
+    pub fn begin(&mut self, command: &Command, now_ms: u64) -> bool {
+        let (output, active) = match command {
+            Command::Stream(active) => (Output::Stream, *active),
+            Command::Record(active) => (Output::Record, *active),
+            Command::SetScene(_) | Command::SetMute { .. } => return true,
+        };
+        let wanted = if active {
+            Pending::Starting
+        } else {
+            Pending::Stopping
+        };
+        let (pending, due) = self.waiting(output);
+        if *pending == Some(wanted) {
+            return false;
+        }
+        *pending = Some(wanted);
+        *due = Some(now_ms + CONFIRM_TIMEOUT_MS);
+        true
+    }
+
+    fn waiting(&mut self, output: Output) -> (&mut Option<Pending>, &mut Option<u64>) {
+        match output {
+            Output::Stream => (&mut self.state.stream_pending, &mut self.stream_due),
+            Output::Record => (&mut self.state.record_pending, &mut self.record_due),
+        }
+    }
+
+    /// Stop waiting on `output`, returning what it was waiting for.
+    fn settle(&mut self, output: Output) -> Option<Pending> {
+        let (pending, due) = self.waiting(output);
+        *due = None;
+        pending.take()
+    }
+
+    /// OBS reported `output` up or down, having been `was`.
+    fn confirm(&mut self, output: Output, was: bool, active: bool) {
+        let (pending, _) = self.waiting(output);
+        match (*pending, active) {
+            // Still on its way down: a resume or a recovery is not an answer.
+            (Some(Pending::Stopping), true) => {}
+            (Some(Pending::Starting), false) => {
+                self.settle(output);
+                let failed = output.failed(Pending::Starting);
+                self.state.refusal = Some(format!("{failed}: OBS stopped it, check OBS"));
+            }
+            (waited, _) => {
+                self.settle(output);
+                if waited.is_some() || was != active {
+                    self.state.refusal = None;
+                }
+            }
+        }
+    }
+
+    /// Give up on requests OBS has not confirmed in time.
+    fn expire(&mut self, now_ms: u64) {
+        for output in [Output::Stream, Output::Record] {
+            let (_, due) = self.waiting(output);
+            if due.is_some_and(|due| now_ms >= due)
+                && let Some(pending) = self.settle(output)
+            {
+                let failed = output.failed(pending);
+                self.state.refusal = Some(format!("{failed}: OBS didn't confirm it, check OBS"));
+            }
+        }
+    }
+
     /// Apply one message received at `now_ms` (any monotonic clock).
     pub fn apply(&mut self, incoming: &Incoming, now_ms: u64) {
+        self.update(incoming, now_ms);
+        self.expire(now_ms);
+    }
+
+    fn update(&mut self, incoming: &Incoming, now_ms: u64) {
         let state = &mut self.state;
         match incoming {
             Incoming::Exiting => {
                 self.exiting = true;
                 state.recording = false;
                 self.stream_stopped();
+                self.settle(Output::Stream);
+                self.settle(Output::Record);
             }
             // A late answer from before the outputs were torn down.
             Incoming::Streaming(_)
             | Incoming::Reconnecting
             | Incoming::StreamStatus(_)
             | Incoming::Recording(_)
+            | Incoming::Pending(..)
                 if self.exiting => {}
             Incoming::SceneList { scenes, program } => {
                 state.scenes.clone_from(scenes);
@@ -119,19 +209,49 @@ impl Model {
                 set_muted(&mut state.desktop, input, *muted);
             }
             Incoming::Streaming(true) => {
-                state.streaming = true;
+                let was = std::mem::replace(&mut state.streaming, true);
                 state.reconnecting = false;
                 self.restart_rate();
                 self.sync_health();
+                self.confirm(Output::Stream, was, true);
             }
             Incoming::Reconnecting => {
                 state.streaming = true;
                 state.reconnecting = true;
             }
-            Incoming::Streaming(false) => self.stream_stopped(),
-            Incoming::Recording(active) => state.recording = *active,
-            Incoming::StreamStatus(status) if status.active => self.stream_sample(status, now_ms),
-            Incoming::StreamStatus(_) => self.stream_stopped(),
+            Incoming::Streaming(false) => {
+                let was = state.streaming;
+                self.stream_stopped();
+                self.confirm(Output::Stream, was, false);
+            }
+            Incoming::Recording(active) => {
+                let was = std::mem::replace(&mut state.recording, *active);
+                self.confirm(Output::Record, was, *active);
+            }
+            Incoming::StreamStatus(status) => {
+                let was = state.streaming;
+                if status.active {
+                    self.stream_sample(status, now_ms);
+                } else {
+                    self.stream_stopped();
+                }
+                // A sample taken while the stream is still connecting settles nothing.
+                if status.active || self.state.stream_pending != Some(Pending::Starting) {
+                    self.confirm(Output::Stream, was, status.active);
+                }
+            }
+            Incoming::Pending(output, pending) => {
+                let (waiting, due) = self.waiting(*output);
+                *waiting = Some(*pending);
+                *due = (*pending == Pending::Starting).then_some(now_ms + CONFIRM_TIMEOUT_MS);
+            }
+            Incoming::Accepted => state.refusal = None,
+            Incoming::Refused { output, message } => {
+                state.refusal = Some(message.clone());
+                if let Some(output) = output {
+                    self.settle(*output);
+                }
+            }
             Incoming::Stats(stats) => self.stats_sample(stats),
             _ => {}
         }
@@ -632,6 +752,183 @@ mod tests {
         model.apply(&live(0.0, 0.0, 0.0, 0.0), 11_000);
         model.apply(&live(0.0, 0.0, 0.0, 0.0), 30_000);
         assert!(!stalled(&model));
+    }
+
+    fn status(active: bool) -> Incoming {
+        Incoming::StreamStatus(StreamStatus {
+            active,
+            ..StreamStatus::default()
+        })
+    }
+
+    fn refused(output: Option<Output>) -> Incoming {
+        Incoming::Refused {
+            output,
+            message: "synthetic refusal".into(),
+        }
+    }
+
+    #[test]
+    fn a_start_is_pending_until_obs_confirms_it() {
+        let mut model = Model::connected(false);
+        assert!(model.begin(&Command::Stream(true), 0));
+        assert_eq!(model.state().stream_pending, Some(Pending::Starting));
+        assert!(!model.begin(&Command::Stream(true), 0), "a bounced tap");
+        // OBS takes the request, then connects: still not active.
+        for msg in [
+            Incoming::Accepted,
+            Incoming::Pending(Output::Stream, Pending::Starting),
+            status(false),
+        ] {
+            model.apply(&msg, 1_000);
+            assert_eq!(model.state().stream_pending, Some(Pending::Starting));
+            assert!(!model.state().streaming);
+        }
+        let mut sampled = model.clone();
+        for (model, confirm) in [
+            (&mut model, Incoming::Streaming(true)),
+            (&mut sampled, status(true)),
+        ] {
+            model.apply(&confirm, 2_000);
+            assert!(model.state().streaming);
+            assert_eq!(model.state().stream_pending, None);
+            assert_eq!(model.state().refusal, None);
+        }
+    }
+
+    #[test]
+    fn a_stop_stays_live_and_pending_until_the_output_is_down() {
+        for confirm in [Incoming::Streaming(false), status(false)] {
+            let mut model = Model::connected(true);
+            assert!(model.begin(&Command::Stream(false), 0));
+            model.apply(&Incoming::Pending(Output::Stream, Pending::Stopping), 0);
+            // A Stream Delay can hold the stop far past any timeout.
+            model.apply(&status(true), CONFIRM_TIMEOUT_MS * 10);
+            assert!(model.state().streaming);
+            assert_eq!(model.state().stream_pending, Some(Pending::Stopping));
+            model.apply(&confirm, CONFIRM_TIMEOUT_MS * 10);
+            assert!(!model.state().streaming);
+            assert_eq!(model.state().stream_pending, None);
+            assert_eq!(model.state().refusal, None);
+        }
+    }
+
+    #[test]
+    fn a_recording_is_pending_until_it_starts_and_until_it_stops() {
+        let mut model = Model::connected(false);
+        for active in [true, false] {
+            assert!(model.begin(&Command::Record(active), 0));
+            assert!(model.state().record_pending.is_some());
+            assert_eq!(model.state().recording, !active);
+            model.apply(&Incoming::Recording(active), 0);
+            assert_eq!(model.state().record_pending, None);
+            assert_eq!(model.state().recording, active);
+        }
+        assert_eq!(model.state().refusal, None);
+    }
+
+    #[test]
+    fn a_refusal_ends_the_wait_and_holds_until_the_next_success() {
+        let mut model = Model::connected(false);
+        model.begin(&Command::Stream(true), 0);
+        model.begin(&Command::Record(true), 0);
+        model.apply(&refused(Some(Output::Stream)), 0);
+        assert_eq!(model.state().stream_pending, None);
+        assert_eq!(model.state().record_pending, Some(Pending::Starting));
+        // Health polls are not the user's success.
+        model.apply(&stats(1.0, 1.0, 0.0, 0.0), 1_000);
+        model.apply(&status(false), 1_000);
+        assert!(model.begin(&Command::SetScene("Scene One".into()), 1_000));
+        assert_eq!(model.state().refusal.as_deref(), Some("synthetic refusal"));
+        model.apply(&Incoming::Accepted, 1_000);
+        assert_eq!(model.state().refusal, None);
+        model.apply(&refused(None), 1_000);
+        assert!(model.state().refusal.is_some());
+    }
+
+    #[test]
+    fn a_start_obs_gives_up_on_says_so() {
+        for (command, stopped, what) in [
+            (
+                Command::Stream(true),
+                Incoming::Streaming(false),
+                "the stream",
+            ),
+            (
+                Command::Record(true),
+                Incoming::Recording(false),
+                "the recording",
+            ),
+        ] {
+            let mut model = Model::connected(false);
+            model.begin(&command, 0);
+            model.apply(&stopped, 1_000);
+            assert_eq!(model.state().stream_pending, None);
+            assert_eq!(model.state().record_pending, None);
+            let want = format!("Couldn't start {what}: OBS stopped it, check OBS");
+            assert_eq!(model.state().refusal, Some(want));
+        }
+    }
+
+    #[test]
+    fn a_request_obs_never_confirms_times_out_and_a_late_confirm_clears_it() {
+        // No stream key: OBS accepts, shows its own dialog and sends no event.
+        for (command, want) in [
+            (Command::Stream(true), "Couldn't start the stream"),
+            (Command::Stream(false), "Couldn't end the stream"),
+            (Command::Record(true), "Couldn't start the recording"),
+            (Command::Record(false), "Couldn't stop the recording"),
+        ] {
+            let mut model = Model::connected(false);
+            model.begin(&command, 500);
+            model.apply(&Incoming::Accepted, 500);
+            model.apply(&Incoming::Ignored, 500 + CONFIRM_TIMEOUT_MS - 1);
+            assert_eq!(model.state().refusal, None);
+            model.apply(&Incoming::Ignored, 500 + CONFIRM_TIMEOUT_MS);
+            let state = model.state();
+            assert_eq!((state.stream_pending, state.record_pending), (None, None));
+            let want = format!("{want}: OBS didn't confirm it, check OBS");
+            assert_eq!(state.refusal, Some(want));
+            model.apply(&Incoming::Streaming(true), 60_000);
+            assert_eq!(model.state().refusal, None);
+        }
+    }
+
+    #[test]
+    fn a_start_that_fails_after_obs_announced_it_still_times_out() {
+        let mut model = Model::connected(false);
+        model.begin(&Command::Stream(true), 0);
+        let announced = Incoming::Pending(Output::Stream, Pending::Starting);
+        model.apply(&announced, 4_000);
+        model.apply(&status(false), 4_000 + CONFIRM_TIMEOUT_MS - 1);
+        assert_eq!(model.state().stream_pending, Some(Pending::Starting));
+        model.apply(&status(false), 4_000 + CONFIRM_TIMEOUT_MS);
+        assert_eq!(model.state().stream_pending, None);
+        let refusal = model.state().refusal.clone();
+        assert!(refusal.is_some());
+        // The connect attempt giving up later keeps the message up.
+        model.apply(&Incoming::Streaming(false), 30_000);
+        assert_eq!(model.state().refusal, refusal);
+    }
+
+    #[test]
+    fn a_stop_confirmed_after_the_timeout_clears_its_message() {
+        let mut model = Model::connected(true);
+        model.begin(&Command::Stream(false), 0);
+        model.apply(&status(true), CONFIRM_TIMEOUT_MS);
+        assert!(model.state().refusal.is_some());
+        model.apply(&Incoming::Streaming(false), 20_000);
+        assert_eq!(model.state().refusal, None);
+    }
+
+    #[test]
+    fn obs_shutting_down_ends_every_wait_without_a_refusal() {
+        let mut model = Model::connected(false);
+        model.begin(&Command::Stream(true), 0);
+        model.begin(&Command::Record(true), 0);
+        model.apply(&Incoming::Exiting, 0);
+        model.apply(&Incoming::Pending(Output::Record, Pending::Stopping), 0);
+        assert_eq!(*model.state(), ObsState::only(Connection::Connected));
     }
 
     #[test]

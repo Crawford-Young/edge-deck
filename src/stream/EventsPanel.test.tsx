@@ -1,7 +1,8 @@
 import { act, fireEvent, render, screen, within } from '@testing-library/react'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { TwitchEvent, TwitchState } from '../api'
 import * as api from '../api'
+import { CONFIRM_MS } from './ConfirmButton'
 import { EventsPanel } from './EventsPanel'
 
 vi.mock('../api', () => ({ twitchSignIn: vi.fn(), twitchSignOut: vi.fn() }))
@@ -25,10 +26,25 @@ const state = (extra: Partial<TwitchState>): TwitchState => ({
   ...extra,
 })
 
+const AGAIN = 'Tap again to sign out'
+
+const signOutTwice = () => {
+  fireEvent.click(screen.getByRole('button', { name: 'Sign out' }))
+  expect(api.twitchSignOut).not.toHaveBeenCalled()
+  const confirm = screen.getByRole('button', { name: AGAIN })
+  expect(confirm.className).toMatch(TOUCH)
+  fireEvent.click(confirm)
+  expect(api.twitchSignOut).toHaveBeenCalledTimes(1)
+}
+
 const show = (twitch: TwitchState) => {
   render(<EventsPanel twitch={twitch} />)
   return screen.getByRole('region', { name: 'Events' })
 }
+
+afterEach(() => {
+  vi.useRealTimers()
+})
 
 beforeEach(() => {
   vi.resetAllMocks()
@@ -101,8 +117,7 @@ describe('EventsPanel', () => {
     expect(within(region).getByText('synthetic_streamer')).toBeInTheDocument()
     const signOut = within(region).getByRole('button', { name: 'Sign out' })
     expect(signOut.className).toMatch(TOUCH)
-    fireEvent.click(signOut)
-    expect(api.twitchSignOut).toHaveBeenCalledTimes(1)
+    signOutTwice()
   })
 
   it('shows the device code instead of the list while pending, and signs out with a touch-sized button', () => {
@@ -120,8 +135,7 @@ describe('EventsPanel', () => {
     expect(within(region).queryByRole('group', { name: 'Recent events' })).toBeNull()
     const signOut = within(region).getByRole('button', { name: 'Sign out' })
     expect(signOut.className).toMatch(TOUCH)
-    fireEvent.click(signOut)
-    expect(api.twitchSignOut).toHaveBeenCalledTimes(1)
+    signOutTwice()
   })
 
   it('still signs out while Twitch is unavailable, with a touch-sized button', () => {
@@ -131,8 +145,7 @@ describe('EventsPanel', () => {
     expect(within(region).getByText('Twitch is unavailable')).toBeInTheDocument()
     const signOut = within(region).getByRole('button', { name: 'Sign out' })
     expect(signOut.className).toMatch(TOUCH)
-    fireEvent.click(signOut)
-    expect(api.twitchSignOut).toHaveBeenCalledTimes(1)
+    signOutTwice()
   })
 
   it.each([
@@ -163,10 +176,12 @@ describe('EventsPanel', () => {
     async (auth) => {
       vi.mocked(api.twitchSignOut).mockRejectedValueOnce('synthetic refusal')
       const region = show(state({ auth }))
-      const tap = () =>
-        act(async () => {
-          fireEvent.click(within(region).getByRole('button', { name: 'Sign out' }))
+      const tap = async () => {
+        fireEvent.click(within(region).getByRole('button', { name: 'Sign out' }))
+        await act(async () => {
+          fireEvent.click(within(region).getByRole('button', { name: AGAIN }))
         })
+      }
       await tap()
       const alert = within(region).getByRole('alert')
       expect(alert).toHaveTextContent("Couldn't sign out: synthetic refusal")
@@ -180,8 +195,9 @@ describe('EventsPanel', () => {
     vi.mocked(api.twitchSignOut).mockRejectedValueOnce('synthetic refusal')
     const unavailable = { status: 'unavailable', message: 'synthetic session dropped' } as const
     const { rerender } = render(<EventsPanel twitch={state({ auth: unavailable })} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Sign out' }))
     await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: 'Sign out' }))
+      fireEvent.click(screen.getByRole('button', { name: AGAIN }))
     })
     expect(screen.getByRole('alert')).toBeInTheDocument()
     const pending = {
@@ -216,6 +232,34 @@ describe('EventsPanel', () => {
       expect(within(region).queryByRole('button', { name: 'Sign out' })).toBeNull()
     },
   )
+
+  it('disarms Sign out once the confirm window has passed', () => {
+    vi.useFakeTimers()
+    show(state({}))
+    fireEvent.click(screen.getByRole('button', { name: 'Sign out' }))
+    act(() => vi.advanceTimersByTime(CONFIRM_MS))
+    fireEvent.click(screen.getByRole('button', { name: 'Sign out' }))
+    expect(api.twitchSignOut).not.toHaveBeenCalled()
+  })
+
+  it('puts the account and Sign out after the events, scrolling with them', () => {
+    show(state({ events: [event(1), event(2)] }))
+    const list = screen.getByRole('group', { name: 'Recent events' })
+    const signOut = within(list).getByRole('button', { name: 'Sign out' })
+    for (const before of ['viewer_2', 'synthetic_streamer'])
+      expect(
+        within(list).getByText(before).compareDocumentPosition(signOut) &
+          Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy()
+  })
+
+  it('pins a rejected sign-out outside the scroller, so it is never below the fold', async () => {
+    vi.mocked(api.twitchSignOut).mockRejectedValueOnce('synthetic refusal')
+    const region = show(state({ events: [event(1)] }))
+    signOutTwice()
+    const alert = await within(region).findByRole('alert')
+    expect(alert.closest(SCROLL_BOX)).toBeNull()
+  })
 
   it('hands scrolling to the list once signed in: the panel body stops scrolling', () => {
     const region = show(state({}))

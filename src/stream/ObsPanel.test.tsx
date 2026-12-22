@@ -3,7 +3,8 @@ import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ObsConnection, ObsHealth, ObsState } from '../api'
 import * as api from '../api'
-import { END_CONFIRM_MS, ObsPanel } from './ObsPanel'
+import { CONFIRM_MS } from './ConfirmButton'
+import { ObsPanel } from './ObsPanel'
 
 vi.mock('../api', () => ({
   obsSetScene: vi.fn(),
@@ -17,6 +18,9 @@ const idle = (connection: ObsConnection): ObsState => ({
   streaming: false,
   reconnecting: false,
   recording: false,
+  streamPending: null,
+  recordPending: null,
+  refusal: null,
   scenes: [],
   programScene: null,
   mic: null,
@@ -265,20 +269,59 @@ describe('ObsPanel', () => {
   })
 
   describe('stream and recording', () => {
-    it('starts the stream and the recording', () => {
+    it('starts the recording with one tap', () => {
       show(live())
-      const start = screen.getByRole('button', { name: 'Start stream' })
-      expect(start.className).toMatch(TOUCH)
-      fireEvent.click(start)
       fireEvent.click(screen.getByRole('button', { name: 'Start recording' }))
-      expect(api.obsStream).toHaveBeenCalledWith(true)
       expect(api.obsRecord).toHaveBeenCalledWith(true)
     })
 
-    it('stops the recording with one tap', () => {
-      show(live({ recording: true }))
-      fireEvent.click(screen.getByRole('button', { name: 'Stop recording' }))
-      expect(api.obsRecord).toHaveBeenCalledWith(false)
+    describe.each([
+      ['Start stream', 'Tap again to go live', {}, 'obsStream', true],
+      ['Stop recording', 'Tap again to stop', { recording: true }, 'obsRecord', false],
+    ] as const)('%s', (label, again, extra, command, sent) => {
+      it('acts only on a second tap, touch-sized both times', () => {
+        show(live(extra))
+        const button = screen.getByRole('button', { name: label })
+        expect(button.className).toMatch(TOUCH)
+        fireEvent.click(button)
+        expect(api[command]).not.toHaveBeenCalled()
+        const confirm = screen.getByRole('button', { name: again })
+        expect(confirm.className).toMatch(TOUCH)
+        fireEvent.click(confirm)
+        expect(vi.mocked(api[command]).mock.calls).toEqual([[sent]])
+      })
+
+      it('disarms once the confirm window has passed', () => {
+        vi.useFakeTimers()
+        show(live(extra))
+        fireEvent.click(screen.getByRole('button', { name: label }))
+        act(() => vi.advanceTimersByTime(CONFIRM_MS - 1))
+        expect(screen.getByRole('button', { name: again })).toBeInTheDocument()
+        act(() => vi.advanceTimersByTime(1))
+        fireEvent.click(screen.getByRole('button', { name: label }))
+        expect(api[command]).not.toHaveBeenCalled()
+      })
+    })
+
+    it('never carries an armed Start stream over to End stream', () => {
+      const { rerender } = show(live())
+      fireEvent.click(screen.getByRole('button', { name: 'Start stream' }))
+      rerender(<ObsPanel obs={live({ streaming: true })} />)
+      expect(screen.getByRole('button', { name: 'End stream' })).toBeInTheDocument()
+    })
+
+    it.each<[string, Partial<ObsState>]>([
+      ['Starting stream…', { streamPending: 'starting' }],
+      ['Ending stream…', { streaming: true, streamPending: 'stopping' }],
+      ['Starting recording…', { recordPending: 'starting' }],
+      ['Stopping recording…', { recording: true, recordPending: 'stopping' }],
+    ])('reads "%s" and takes no tap until OBS confirms', (label, extra) => {
+      show(live(extra))
+      const group = screen.getByRole('group', { name: 'Output' })
+      expect(within(group).getAllByRole('button')).toHaveLength(2)
+      const button = within(group).getByRole('button', { name: label })
+      expect(button).toBeDisabled()
+      expect(button.className).toMatch(TOUCH)
     })
 
     it('ends the stream only on a second tap', () => {
@@ -317,7 +360,7 @@ describe('ObsPanel', () => {
       vi.useFakeTimers()
       show(live({ streaming: true }))
       fireEvent.click(screen.getByRole('button', { name: 'End stream' }))
-      act(() => vi.advanceTimersByTime(END_CONFIRM_MS - 1))
+      act(() => vi.advanceTimersByTime(CONFIRM_MS - 1))
       expect(screen.getByRole('button', { name: 'Tap again to end' })).toBeInTheDocument()
       act(() => vi.advanceTimersByTime(1))
       fireEvent.click(screen.getByRole('button', { name: 'End stream' }))
@@ -325,8 +368,8 @@ describe('ObsPanel', () => {
     })
 
     it('gives a few seconds to confirm', () => {
-      expect(END_CONFIRM_MS).toBeGreaterThanOrEqual(2000)
-      expect(END_CONFIRM_MS).toBeLessThanOrEqual(6000)
+      expect(CONFIRM_MS).toBeGreaterThanOrEqual(2000)
+      expect(CONFIRM_MS).toBeLessThanOrEqual(6000)
     })
 
     it('forgets an armed End stream once the stream ends elsewhere', () => {
@@ -378,6 +421,15 @@ describe('ObsPanel', () => {
       for (const name of ['Scene Alpha', 'End stream', 'Start recording'])
         expect(within(region).getByRole('button', { name })).toBeInTheDocument()
     })
+  })
+
+  it("shows OBS's own refusal as an alert outside the scroller until the state drops it", () => {
+    const { region, rerender } = show(live({ refusal: "Couldn't start the stream: synthetic" }))
+    const alert = within(region).getByRole('alert')
+    expect(alert).toHaveTextContent("Couldn't start the stream: synthetic")
+    expect(within(region).getByRole('group', { name: 'OBS' })).not.toContainElement(alert)
+    rerender(<ObsPanel obs={live()} />)
+    expect(screen.queryByRole('alert')).toBeNull()
   })
 
   it("shows a refused command's message as an alert and clears it on the next tap", async () => {

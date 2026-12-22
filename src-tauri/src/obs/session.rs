@@ -21,7 +21,7 @@ pub enum Update {
     /// The TCP socket is open; the handshake is in progress.
     Connecting,
     /// Identified; the connected state after the latest message.
-    State(ObsState),
+    State(Box<ObsState>),
 }
 
 /// Why the session returned.
@@ -73,16 +73,20 @@ pub fn run(
         }
         let now = Instant::now();
         let mut out = Vec::new();
-        if model.is_none() {
-            if now >= deadline {
-                return Outcome::Ended;
-            }
-        } else {
+        if let Some(model) = model.as_mut() {
             if now >= next_sample {
                 out.extend(protocol::health_requests());
                 next_sample = now + timing.stats_interval;
             }
-            out.extend(commands.try_iter().map(|c| protocol::command_request(&c)));
+            let now_ms = now.duration_since(began).as_millis() as u64;
+            for command in commands.try_iter() {
+                if model.begin(&command, now_ms) {
+                    out.push(protocol::command_request(&command));
+                    report(Update::State(Box::new(model.state().clone())));
+                }
+            }
+        } else if now >= deadline {
+            return Outcome::Ended;
         }
         if !send_all(&mut ws, out) {
             return Outcome::Ended;
@@ -98,7 +102,7 @@ pub fn run(
                     )],
                     (Incoming::Identified, _) => {
                         let fresh = Model::connected(was_live);
-                        report(Update::State(fresh.state().clone()));
+                        report(Update::State(Box::new(fresh.state().clone())));
                         model = Some(fresh);
                         next_sample = Instant::now() + timing.stats_interval;
                         protocol::follow_ups(&incoming)
@@ -107,7 +111,7 @@ pub fn run(
                     (_, None) => Vec::new(),
                     (_, Some(model)) => {
                         model.apply(&incoming, now_ms);
-                        report(Update::State(model.state().clone()));
+                        report(Update::State(Box::new(model.state().clone())));
                         protocol::follow_ups(&incoming)
                     }
                 }
