@@ -48,7 +48,7 @@ function SignOutRow({
  * Follows, subs, raids and bits once signed in, with the account and its sign-out after them;
  * the sign-in state until then, with the same sign-out while a sign-in may be saved
  * (unavailable, or a code pending). Signed in, the panel body holds still and `EventList`
- * fills the slot under the refusals, owning its own scroller. A rejected sign-out is pinned
+ * fills it, owning the scrolling; the refusals scroll with its events. A rejected sign-out is pinned
  * under the body, in view wherever that is scrolled to.
  */
 function Events({ twitch }: { twitch: TwitchState }) {
@@ -62,17 +62,21 @@ function Events({ twitch }: { twitch: TwitchState }) {
       footer={error !== null && <CommandAlert>{`${SIGN_OUT_FAILED}: ${error}`}</CommandAlert>}
     >
       {auth.status === 'signed-in' ? (
-        <div className="flex h-full flex-col gap-4">
-          <Refusals refused={twitch.refused.filter((r) => r.subscription !== CHAT_SUBSCRIPTION)} />
-          <div className="flex min-h-0 flex-1 flex-col">
-            <EventList events={twitch.events}>
-              <SignOutRow failed={error !== null} onSignOut={signOut}>
-                <p className="min-w-0 truncate text-xl text-muted-foreground">
-                  Signed in as <span className="font-semibold text-foreground">{auth.login}</span>
-                </p>
-              </SignOutRow>
-            </EventList>
-          </div>
+        <div className="flex h-full flex-col">
+          <EventList
+            events={twitch.events}
+            notice={
+              <Refusals
+                refused={twitch.refused.filter((r) => r.subscription !== CHAT_SUBSCRIPTION)}
+              />
+            }
+          >
+            <SignOutRow failed={error !== null} onSignOut={signOut}>
+              <p className="min-w-0 truncate text-xl text-muted-foreground">
+                Signed in as <span className="font-semibold text-foreground">{auth.login}</span>
+              </p>
+            </SignOutRow>
+          </EventList>
         </div>
       ) : (
         <div className="flex flex-col gap-4">
