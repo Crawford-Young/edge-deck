@@ -80,7 +80,7 @@ export const haloWidthPx = (zoom: number): number => HALO_SCREEN_PX / zoom
 
 /**
  * The library draws a round node's halo one `haloWidth` off the disc and one wide (ui 0.51); a
- * dense dot's has no offset, so this bounds it too.
+ * dense dot's is nearer (no offset; one halo width in forced colors), so this bounds it too.
  */
 const HALO_REACH_WIDTHS = 2
 
