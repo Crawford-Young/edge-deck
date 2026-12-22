@@ -34,6 +34,12 @@ const NOT_CONNECTED: Record<Exclude<ObsConnection, 'connected'>, [string, string
   connecting: ['Connecting to OBS…', 'Scenes, audio and output controls appear once it answers.'],
 }
 
+/** The link dropped while OBS was streaming: the stream itself may be fine. */
+const LOST_LIVE: [string, string] = [
+  'Lost OBS, was live',
+  'The stream may still be running. This reconnects on its own once OBS answers.',
+]
+
 function Group({ title, children }: { title: string; children: ReactNode }) {
   const id = useId()
   return (
@@ -159,13 +165,13 @@ function Controls({ obs, run }: { obs: ObsState; run: (command: Promise<void>) =
  * alert goes with the connection instead of outliving it. The alert is pinned under the
  * scrolling controls, so it is in view however many rows the scenes take.
  */
-function ConnectedPanel({ obs, status }: { obs: ObsState; status: ReactNode }) {
+function ConnectedPanel({ obs }: { obs: ObsState }) {
   // Results arrive as `obs-state`; only a refusal needs saying here.
   const { error, run } = useCommand()
   return (
     <Panel
       title="OBS"
-      count={status}
+      count={<Status obs={obs} />}
       footer={error !== null && <CommandAlert>{error}</CommandAlert>}
     >
       <Controls obs={obs} run={run} />
@@ -173,11 +179,22 @@ function ConnectedPanel({ obs, status }: { obs: ObsState; status: ReactNode }) {
   )
 }
 
-/** Scenes, mic and desktop mute, stream and recording, over obs-websocket. */
-export function ObsPanel({ obs }: { obs: ObsState }) {
-  const status = (obs.streaming || obs.recording) && (
+/** The connected panel's header badges. "Live" shows only while nothing is wrong with the stream. */
+function Status({ obs }: { obs: ObsState }) {
+  const stalled = obs.health?.stalled ?? false
+  return (
     <span className="flex gap-2 normal-case">
-      {obs.streaming && (
+      {obs.reconnecting && (
+        <Badge variant="warning" className={BADGE}>
+          Reconnecting
+        </Badge>
+      )}
+      {stalled && (
+        <Badge variant="destructive" className={BADGE}>
+          Not sending
+        </Badge>
+      )}
+      {obs.streaming && !obs.reconnecting && !stalled && (
         <Badge variant="destructive" className={BADGE}>
           Live
         </Badge>
@@ -189,10 +206,16 @@ export function ObsPanel({ obs }: { obs: ObsState }) {
       )}
     </span>
   )
-  if (obs.connection === 'connected') return <ConnectedPanel obs={obs} status={status} />
-  const [title, recovery] = NOT_CONNECTED[obs.connection]
+}
+
+/** Scenes, mic and desktop mute, stream and recording, over obs-websocket. */
+export function ObsPanel({ obs }: { obs: ObsState }) {
+  if (obs.connection === 'connected') return <ConnectedPanel obs={obs} />
+  const [title, recovery] =
+    // A refused password still needs its own fix, live or not.
+    obs.streaming && obs.connection !== 'auth-failed' ? LOST_LIVE : NOT_CONNECTED[obs.connection]
   return (
-    <Panel title="OBS" count={status}>
+    <Panel title="OBS">
       <Notice title={title}>{recovery}</Notice>
     </Panel>
   )

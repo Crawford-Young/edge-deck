@@ -48,13 +48,21 @@ export interface ObsHealth {
   /** The backend's threshold: dropped frames above it read as a warning. */
   droppedWarnPct: number
   bitrateKbps: number
+  /** Live, with the bitrate at 0 for several seconds. */
+  stalled: boolean
   uptimeMs: number
 }
 
-/** Everything but `connection` is empty unless connected. */
+/** Everything but `connection` and `streaming` is empty unless connected. */
 export interface ObsState {
   connection: ObsConnection
+  /**
+   * The stream is live, reconnecting included. Unless connected this is what OBS last
+   * reported: true means the link to OBS dropped mid-stream, not that the stream ended.
+   */
   streaming: boolean
+  /** OBS lost the streaming server and is trying to get it back. */
+  reconnecting: boolean
   recording: boolean
   /** Scene names in OBS's list order, top first. */
   scenes: string[]

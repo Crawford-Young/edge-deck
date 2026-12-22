@@ -15,6 +15,11 @@ pub const AUTH_FAILED_CLOSE: u16 = 4009;
 /// The only RPC version obs-websocket v5 speaks.
 pub const RPC_VERSION: u64 = 1;
 
+/// `ObsOutputState`: the output lost its server and is reconnecting. It comes
+/// with `outputActive: false`, though the output is still up and
+/// `GetStreamStatus` answers `outputActive: true` for it.
+const OUTPUT_RECONNECTING: &str = "OBS_WEBSOCKET_OUTPUT_RECONNECTING";
+
 /// Prefix of every request id the watcher sends.
 const ID_PREFIX: &str = "edge-deck:";
 /// Request id prefix of `GetInputMute`; the input name follows, since the
@@ -31,7 +36,9 @@ pub struct Challenge {
 /// The `GetStreamStatus` fields health is built from.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct StreamStatus {
+    /// True while reconnecting too.
     pub active: bool,
+    pub reconnecting: bool,
     pub bytes: f64,
     pub duration_ms: f64,
     pub skipped_frames: f64,
@@ -68,8 +75,10 @@ pub enum Incoming {
     },
     /// A `GetInputMute` response or an `InputMuteStateChanged` event.
     Muted { input: String, muted: bool },
-    /// `StreamStateChanged`.
+    /// `StreamStateChanged`, but for the reconnecting state.
     Streaming(bool),
+    /// `StreamStateChanged` with `OBS_WEBSOCKET_OUTPUT_RECONNECTING`.
+    Reconnecting,
     /// A `GetRecordStatus` response or a `RecordStateChanged` event.
     Recording(bool),
     /// A `GetStreamStatus` response.
@@ -124,6 +133,9 @@ fn parse_event(kind: &str, data: &Value) -> Incoming {
             (Some(input), Some(muted)) => Incoming::Muted { input, muted },
             _ => Incoming::Ignored,
         },
+        "StreamStateChanged" if data["outputState"] == OUTPUT_RECONNECTING => {
+            Incoming::Reconnecting
+        }
         "StreamStateChanged" => flag(&data["outputActive"], Incoming::Streaming),
         "RecordStateChanged" => flag(&data["outputActive"], Incoming::Recording),
         "CurrentSceneCollectionChanged" => Incoming::CollectionChanged,
@@ -158,6 +170,7 @@ fn parse_response(kind: &str, id: &str, data: &Value) -> Incoming {
             .map_or(Incoming::Ignored, |active| {
                 Incoming::StreamStatus(StreamStatus {
                     active,
+                    reconnecting: data["outputReconnecting"] == true,
                     bytes: number(&data["outputBytes"]),
                     duration_ms: number(&data["outputDuration"]),
                     skipped_frames: number(&data["outputSkippedFrames"]),
@@ -374,6 +387,48 @@ mod tests {
     }
 
     #[test]
+    fn a_reconnecting_stream_is_not_a_stopped_one() {
+        // obs-websocket sends `outputActive: false` with the reconnecting state,
+        // though the output is still up and `GetStreamStatus` calls it active.
+        let stream = |state: &str, active: bool| {
+            event(
+                "StreamStateChanged",
+                json!({"outputActive":active,"outputState":state}),
+            )
+        };
+        assert_eq!(
+            stream("OBS_WEBSOCKET_OUTPUT_RECONNECTING", false),
+            Incoming::Reconnecting
+        );
+        assert_eq!(
+            stream("OBS_WEBSOCKET_OUTPUT_RECONNECTED", true),
+            Incoming::Streaming(true)
+        );
+        assert_eq!(
+            stream("OBS_WEBSOCKET_OUTPUT_STOPPED", false),
+            Incoming::Streaming(false)
+        );
+    }
+
+    #[test]
+    fn stream_status_carries_the_reconnecting_flag() {
+        for reconnecting in [true, false] {
+            assert_eq!(
+                response(
+                    "GetStreamStatus",
+                    "x",
+                    json!({"outputActive":true,"outputReconnecting":reconnecting})
+                ),
+                Incoming::StreamStatus(StreamStatus {
+                    active: true,
+                    reconnecting,
+                    ..StreamStatus::default()
+                })
+            );
+        }
+    }
+
+    #[test]
     fn program_scene_and_mute_events() {
         assert_eq!(
             event(
@@ -506,6 +561,7 @@ mod tests {
             response("GetStreamStatus", "x", data),
             Incoming::StreamStatus(StreamStatus {
                 active: true,
+                reconnecting: false,
                 bytes: 4_500_000.0,
                 duration_ms: 60_000.0,
                 skipped_frames: 3.0,
@@ -737,6 +793,7 @@ mod tests {
             Incoming::Hello(None),
             Incoming::ProgramScene("Scene One".into()),
             Incoming::Streaming(true),
+            Incoming::Reconnecting,
             Incoming::Recording(true),
             Incoming::Muted {
                 input: "Mic Placeholder".into(),

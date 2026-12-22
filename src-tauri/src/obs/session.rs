@@ -43,11 +43,14 @@ fn send_all(ws: &mut Socket, texts: Vec<String>) -> bool {
         .all(|text| ws.send(Message::text(text)).is_ok())
 }
 
+/// `was_live` is whether OBS was streaming when last heard from: the new
+/// connection starts from it instead of "not streaming".
 pub fn run(
     settings: &Settings,
     timing: &Timing,
     stop: &dyn Fn() -> bool,
     commands: &Receiver<Command>,
+    was_live: bool,
     report: &mut dyn FnMut(Update),
 ) -> Outcome {
     let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, settings.port));
@@ -94,7 +97,7 @@ pub fn run(
                         challenge.as_ref(),
                     )],
                     (Incoming::Identified, _) => {
-                        let fresh = Model::connected();
+                        let fresh = Model::connected(was_live);
                         report(Update::State(fresh.state().clone()));
                         model = Some(fresh);
                         next_sample = Instant::now() + timing.stats_interval;

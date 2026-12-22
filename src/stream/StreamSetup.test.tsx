@@ -20,6 +20,7 @@ vi.mock('../api', () => ({
 const obs: ObsState = {
   connection: 'connected',
   streaming: true,
+  reconnecting: false,
   recording: false,
   scenes: ['Scene Alpha', 'Scene Beta'],
   programScene: 'Scene Alpha',
@@ -32,6 +33,7 @@ const obs: ObsState = {
     droppedPct: 0,
     droppedWarnPct: 1,
     bitrateKbps: 6000,
+    stalled: false,
     uptimeMs: 60_000,
   },
 }
@@ -119,7 +121,16 @@ describe('StreamSetup', () => {
 
   it('follows OBS and Twitch events without a restart', async () => {
     await mount()
-    act(() => obsEvent({ ...obs, connection: 'off', health: null, scenes: [], programScene: null }))
+    act(() =>
+      obsEvent({
+        ...obs,
+        connection: 'off',
+        streaming: false,
+        health: null,
+        scenes: [],
+        programScene: null,
+      }),
+    )
     expect(screen.getByText("OBS isn't running")).toBeInTheDocument()
     act(() => twitchEvent({ ...twitch, auth: { status: 'signed-out' } }))
     expect(screen.getAllByRole('button', { name: 'Sign in to Twitch' })).toHaveLength(2)

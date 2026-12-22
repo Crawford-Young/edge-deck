@@ -45,6 +45,7 @@ const live = (): CodeSnapshot => ({
 const obsOff: ObsState = {
   connection: 'off',
   streaming: false,
+  reconnecting: false,
   recording: false,
   scenes: [],
   programScene: null,
@@ -137,6 +138,15 @@ describe('App', () => {
     expect(screen.queryByRole('region', { name: 'Needs you' })).toBeNull()
     act(() => cb(ev(false)))
     expect(screen.getByRole('region', { name: 'Needs you' })).toBeInTheDocument()
+  })
+
+  it('keeps Stream up and says OBS was live when the link drops mid-stream', async () => {
+    await mount()
+    act(() => cb(ev(true)))
+    act(() => cb({ ...obsOff, streaming: true }))
+    expect(screen.getByRole('radio', { name: 'Stream' })).toBeChecked()
+    expect(screen.getByText('Lost OBS, was live')).toBeInTheDocument()
+    expect(screen.queryByText("OBS isn't running")).toBeNull()
   })
 
   it('fills the header, needs-you panel and agents count from the code snapshot', async () => {

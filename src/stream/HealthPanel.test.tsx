@@ -11,6 +11,7 @@ const health = (extra: Partial<ObsHealth> = {}): ObsHealth => ({
   droppedPct: 0.2,
   droppedWarnPct: 1,
   bitrateKbps: 6000,
+  stalled: false,
   uptimeMs: 3_723_000,
   ...extra,
 })
@@ -18,6 +19,7 @@ const health = (extra: Partial<ObsHealth> = {}): ObsHealth => ({
 const obs = (extra: Partial<ObsState> = {}): ObsState => ({
   connection: 'connected',
   streaming: true,
+  reconnecting: false,
   recording: false,
   scenes: [],
   programScene: null,
@@ -38,9 +40,10 @@ const stat = (region: HTMLElement, label: string) => {
   return term.closest('dl') as HTMLElement
 }
 
-const warningTokens = badgeVariants({ variant: 'warning' })
-  .split(' ')
-  .filter((t) => t.includes('warning') && !t.startsWith('hover:'))
+const tokens = (variant: 'warning' | 'destructive') =>
+  badgeVariants({ variant })
+    .split(' ')
+    .filter((t) => t.includes(variant) && !t.startsWith('hover:'))
 
 describe('HealthPanel', () => {
   it('is the Health region with its heading', () => {
@@ -99,7 +102,23 @@ describe('HealthPanel', () => {
     const region = show(obs({ health: health({ droppedPct: 2.5, droppedWarnPct: 2 }) }))
     const dropped = stat(region, 'Dropped frames')
     const note = within(dropped).getByText('Over 2%')
-    for (const t of warningTokens) expect(note.className).toContain(t)
+    for (const t of tokens('warning')) expect(note.className).toContain(t)
+  })
+
+  it('marks a stalled bitrate in words and the destructive tone', () => {
+    const region = show(obs({ health: health({ bitrateKbps: 0, stalled: true }) }))
+    const bitrate = stat(region, 'Bitrate')
+    expect(bitrate).toHaveTextContent('0 kb/s')
+    expect(bitrate).toHaveClass('border-destructive')
+    const note = within(bitrate).getByText('Not sending')
+    for (const t of tokens('destructive')) expect(note.className).toContain(t)
+  })
+
+  it('leaves a bitrate of 0 plain until the backend calls it stalled', () => {
+    const region = show(obs({ health: health({ bitrateKbps: 0 }) }))
+    const bitrate = stat(region, 'Bitrate')
+    expect(bitrate).not.toHaveClass('border-destructive')
+    expect(within(bitrate).queryByText('Not sending')).toBeNull()
   })
 
   it('does not warn at or under the threshold, whatever the threshold is', () => {

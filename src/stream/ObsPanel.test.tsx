@@ -1,7 +1,7 @@
 import { badgeVariants } from '@crawfordyoung/ui'
 import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { ObsConnection, ObsState } from '../api'
+import type { ObsConnection, ObsHealth, ObsState } from '../api'
 import * as api from '../api'
 import { END_CONFIRM_MS, ObsPanel } from './ObsPanel'
 
@@ -15,6 +15,7 @@ vi.mock('../api', () => ({
 const idle = (connection: ObsConnection): ObsState => ({
   connection,
   streaming: false,
+  reconnecting: false,
   recording: false,
   scenes: [],
   programScene: null,
@@ -41,9 +42,21 @@ const show = (obs: ObsState) => {
 const TOUCH = /\b(min-)?h-24\b/
 
 // The library's Badge carries tone only in its variant classes.
-const warningTokens = badgeVariants({ variant: 'warning' })
-  .split(' ')
-  .filter((t) => t.includes('warning') && !t.startsWith('hover:'))
+const tokens = (variant: 'warning' | 'destructive') =>
+  badgeVariants({ variant })
+    .split(' ')
+    .filter((t) => t.includes(variant) && !t.startsWith('hover:'))
+
+const health = (stalled: boolean): ObsHealth => ({
+  cpuPct: 3,
+  renderMs: 1,
+  renderSkippedPct: 0,
+  droppedPct: 0,
+  droppedWarnPct: 1,
+  bitrateKbps: stalled ? 0 : 6000,
+  stalled,
+  uptimeMs: 60_000,
+})
 
 beforeEach(() => {
   vi.resetAllMocks()
@@ -79,6 +92,25 @@ describe('ObsPanel', () => {
     off.unmount()
     show(idle('auth-failed'))
     expect(screen.getByText(/WebSocket Server Settings/)).toBeInTheDocument()
+  })
+
+  it.each<ObsConnection>(['off', 'connecting'])(
+    'says OBS was live, and that it reconnects, when the link drops mid-stream (%s)',
+    (connection) => {
+      const { region } = show({ ...idle(connection), streaming: true })
+      expect(within(region).getByText('Lost OBS, was live')).toBeInTheDocument()
+      expect(within(region).getByText(/reconnects on its own/i)).toBeInTheDocument()
+      expect(within(region).queryByText(/isn't running|Connecting to OBS/)).toBeNull()
+      // "Live" would claim more than is known.
+      expect(within(region).queryByText('Live')).toBeNull()
+      expect(within(region).queryAllByRole('button')).toEqual([])
+    },
+  )
+
+  it('still names a refused password as the fix after a mid-stream drop', () => {
+    const { region } = show({ ...idle('auth-failed'), streaming: true })
+    expect(within(region).getByText('OBS refused the password')).toBeInTheDocument()
+    expect(within(region).queryByText('Live')).toBeNull()
   })
 
   describe('scenes', () => {
@@ -182,7 +214,7 @@ describe('ObsPanel', () => {
       expect(mic).toHaveAttribute('aria-pressed', 'false')
       expect(mic).toHaveAccessibleName('Mic Muted')
       const muted = within(mic).getByText('Muted')
-      for (const t of warningTokens) expect(muted.className).toContain(t)
+      for (const t of tokens('warning')) expect(muted.className).toContain(t)
       expect(screen.getByRole('button', { name: /^Desktop/ })).not.toHaveTextContent('Muted')
     })
 
@@ -283,6 +315,39 @@ describe('ObsPanel', () => {
       rerender(<ObsPanel obs={live({ streaming: true, recording: true })} />)
       for (const label of ['Live', 'Recording'])
         expect(within(region).getByText(label)).toHaveClass('h-9', 'px-4', 'text-xl')
+    })
+  })
+
+  describe('a failing stream', () => {
+    const header = (region: HTMLElement) =>
+      within(region).getByRole('heading', { name: 'OBS' }).parentElement as HTMLElement
+
+    it('replaces Live with a destructive "Not sending" once stalled', () => {
+      const { region, rerender } = show(live({ streaming: true, health: health(false) }))
+      expect(within(header(region)).getByText('Live')).toBeInTheDocument()
+      expect(within(region).queryByText('Not sending')).toBeNull()
+      rerender(<ObsPanel obs={live({ streaming: true, health: health(true) })} />)
+      const badge = within(header(region)).getByText('Not sending')
+      for (const t of tokens('destructive')) expect(badge.className).toContain(t)
+      expect(badge).toHaveClass('h-9', 'px-4', 'text-xl')
+      expect(within(region).queryByText('Live')).toBeNull()
+    })
+
+    it('replaces Live with a warning-toned "Reconnecting" while OBS reconnects', () => {
+      const { region } = show(live({ streaming: true, reconnecting: true, health: health(false) }))
+      const badge = within(header(region)).getByText('Reconnecting')
+      for (const t of tokens('warning')) expect(badge.className).toContain(t)
+      expect(badge).toHaveClass('h-9', 'px-4', 'text-xl')
+      expect(within(region).queryByText('Live')).toBeNull()
+      expect(within(region).queryByText('Not sending')).toBeNull()
+    })
+
+    it('shows both when a reconnect drags on, and keeps every control', () => {
+      const { region } = show(live({ streaming: true, reconnecting: true, health: health(true) }))
+      expect(within(header(region)).getByText('Reconnecting')).toBeInTheDocument()
+      expect(within(header(region)).getByText('Not sending')).toBeInTheDocument()
+      for (const name of ['Scene Alpha', 'End stream', 'Start recording'])
+        expect(within(region).getByRole('button', { name })).toBeInTheDocument()
     })
   })
 
