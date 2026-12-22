@@ -109,7 +109,7 @@ describe('CloudNode, normal look', () => {
       expect(screen.queryByRole('button')).toBeNull()
       expect(ring()).not.toHaveAttribute('tabindex')
       expect(ring().tagName).not.toBe('BUTTON')
-      // A group takes no name from its content; its text (sr-only included) is what is read.
+      // The group's name is the title alone; the rest is read as its text (sr-only included).
       const group = screen.getByRole('group')
       expect(group).toBe(ring())
       expect(group).toHaveTextContent(/Repo director/)
@@ -118,6 +118,14 @@ describe('CloudNode, normal look', () => {
       expect(group).toHaveTextContent(/review ready/)
     },
   )
+
+  it.each([
+    ['normal', false],
+    ['dense', true],
+  ])('with no page to open is a group named by its session title in the %s look', (_, dense) => {
+    renderNode(node({ title: 'Sample session', status: 'blocked', model: 'model-x' }), dense)
+    expect(screen.getByRole('group', { name: 'Sample session' })).toBe(ring())
+  })
 
   it.each([0.1, 1])('hangs a blocked label clear of the halo at zoom %f', (zoom) => {
     setZoom(zoom)

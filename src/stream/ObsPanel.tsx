@@ -19,11 +19,11 @@ import { useCommand } from './useCommand'
 
 const BADGE = 'h-9 px-4 text-xl'
 
-// Solid Emerald is Start stream's, so neither scene look takes the library's Emerald hover:
-// a tap leaves the pointer on the scene, and a refused one would read as the active one.
+// Solid Emerald is Start stream's, so no scene or audio toggle takes the library's Emerald hover:
+// a tap leaves the pointer on the control, and a refused scene or a muted source would read as on.
+const QUIET_HOVER = 'hover:bg-surface-raised hover:text-foreground'
 const ACTIVE_SCENE =
   'border-accent bg-accent-subtle text-accent-subtle-foreground hover:bg-accent-subtle hover:text-accent-subtle-foreground'
-const OTHER_SCENE = 'hover:bg-surface-raised hover:text-foreground'
 
 // Hover too: a tap leaves the pointer on the tile.
 const MUTED_LIVE =
@@ -82,7 +82,7 @@ function MuteToggle({
     <Toggle
       size="touch"
       variant="outline"
-      className={`min-w-40 text-xl ${alarm ? MUTED_LIVE : ''}`}
+      className={`min-w-40 text-xl ${alarm ? MUTED_LIVE : QUIET_HOVER}`}
       pressed={!input.muted}
       onPressedChange={(live) => onMute(input.name, !live)}
     >
@@ -181,7 +181,7 @@ function Controls({ obs, run }: { obs: ObsState; run: Run }) {
             key={scene}
             size="touch"
             variant="outline"
-            className={`min-w-40 text-xl ${scene === obs.programScene ? ACTIVE_SCENE : OTHER_SCENE}`}
+            className={`min-w-40 text-xl ${scene === obs.programScene ? ACTIVE_SCENE : QUIET_HOVER}`}
             aria-pressed={scene === obs.programScene}
             onClick={() => run(obsSetScene(scene))}
           >

@@ -27,7 +27,7 @@
     "*.{json,md,css,yml,yaml,html}": "prettier --write"
   },
   "dependencies": {
-    "@crawfordyoung/ui": "^0.51.1",
+    "@crawfordyoung/ui": "^0.57.0",
     "@fontsource-variable/geist": "^5.3.1",
     "@fontsource-variable/geist-mono": "^5.3.1",
     "@tauri-apps/api": "^2.12.5",

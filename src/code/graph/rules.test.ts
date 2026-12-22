@@ -140,7 +140,7 @@ describe('haloWidthPx', () => {
   )
 
   it.each([0.1, 1 / 3, 1, 2.4])(
-    'reaches twice its width past the disc at zoom %f: its ring and the gap inside it (ui 0.51)',
+    'reaches twice its width past the disc at zoom %f: its ring and the gap inside it (ui 0.57)',
     (zoom) => {
       expect(haloReachPx(zoom)).toBeCloseTo(2 * haloWidthPx(zoom), 9)
     },
