@@ -23,7 +23,7 @@ const BADGE = 'h-9 px-4 text-xl'
 // a tap leaves the pointer on the control, and a refused scene or a muted source would read as on.
 const QUIET_HOVER = 'hover:bg-surface-raised hover:text-foreground'
 const ACTIVE_SCENE =
-  'border-accent bg-accent-subtle text-accent-subtle-foreground hover:bg-accent-subtle hover:text-accent-subtle-foreground'
+  'border-accent bg-accent-subtle text-accent-subtle-foreground hover:bg-accent-subtle hover:text-accent-subtle-foreground forced-colors:border-[color:Highlight]'
 
 // Hover too: a tap leaves the pointer on the tile.
 const MUTED_LIVE =

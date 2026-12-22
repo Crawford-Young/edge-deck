@@ -157,6 +157,7 @@ describe('ObsPanel', () => {
       expect(active).toHaveClass(
         'border',
         'border-accent',
+        'forced-colors:border-[color:Highlight]',
         'bg-accent-subtle',
         'text-accent-subtle-foreground',
       )
