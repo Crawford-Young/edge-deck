@@ -23,6 +23,9 @@ pub use watcher::{Timing, Watcher};
 /// Stream dropped frames above this percentage read as a warning.
 pub const DROPPED_WARN_PCT: f64 = 1.0;
 
+/// A live stream that has sent nothing for this long is `stalled`.
+pub const STALLED_AFTER_MS: u64 = 3000;
+
 /// How far the watcher has got with OBS.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
 #[serde(rename_all = "kebab-case")]
@@ -60,17 +63,24 @@ pub struct Health {
     pub dropped_warn_pct: f64,
     /// Over the last sample interval; 0 when not streaming or on the first sample.
     pub bitrate_kbps: f64,
+    /// Live, with the bitrate at 0 for `STALLED_AFTER_MS` or longer.
+    pub stalled: bool,
     /// How long the stream has been live; 0 when not streaming.
     pub uptime_ms: u64,
 }
 
 /// What the webview sees: the `obs_state` command result and `obs-state` event
-/// payload. Everything but `connection` is empty unless connected.
+/// payload. Everything but `connection` and `streaming` is empty unless connected.
 #[derive(Debug, Clone, PartialEq, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ObsState {
     pub connection: Connection,
+    /// OBS's stream output is live, reconnecting included. When the link to OBS
+    /// drops this keeps its last value until OBS itself answers again, so a live
+    /// stream is never reported as ended on a guess.
     pub streaming: bool,
+    /// OBS lost the streaming server and is trying to get it back.
+    pub reconnecting: bool,
     pub recording: bool,
     /// Scene names in the current collection, in OBS's list order (top first).
     pub scenes: Vec<String>,
@@ -113,7 +123,7 @@ mod tests {
     fn starts_off_with_nothing_known() {
         assert_eq!(
             to_json(&ObsState::default()),
-            json!({"connection":"off","streaming":false,"recording":false,"scenes":[],
+            json!({"connection":"off","streaming":false,"reconnecting":false,"recording":false,"scenes":[],
                 "programScene":null,"mic":null,"desktop":null,"health":null})
         );
     }
@@ -139,6 +149,7 @@ mod tests {
         let state = ObsState {
             connection: Connection::Connected,
             streaming: true,
+            reconnecting: true,
             recording: true,
             scenes: vec!["Synthetic A".into(), "Synthetic B".into()],
             program_scene: Some("Synthetic B".into()),
@@ -154,16 +165,17 @@ mod tests {
                 dropped_pct: 2.0,
                 dropped_warn_pct: DROPPED_WARN_PCT,
                 bitrate_kbps: 6000.0,
+                stalled: true,
                 uptime_ms: 90_000,
             }),
         };
         assert_eq!(
             to_json(&state),
-            json!({"connection":"connected","streaming":true,"recording":true,
+            json!({"connection":"connected","streaming":true,"reconnecting":true,"recording":true,
                 "scenes":["Synthetic A","Synthetic B"],"programScene":"Synthetic B",
                 "mic":{"name":"Mic Placeholder","muted":true},"desktop":null,
                 "health":{"cpuPct":4.5,"renderMs":1.25,"renderSkippedPct":0.5,"droppedPct":2.0,
-                    "droppedWarnPct":1.0,"bitrateKbps":6000.0,"uptimeMs":90000}})
+                    "droppedWarnPct":1.0,"bitrateKbps":6000.0,"stalled":true,"uptimeMs":90000}})
         );
     }
 }

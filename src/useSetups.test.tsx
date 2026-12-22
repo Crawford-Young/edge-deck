@@ -14,6 +14,7 @@ let unlisten: ReturnType<typeof vi.fn>
 const obsOff: ObsState = {
   connection: 'off',
   streaming: false,
+  reconnecting: false,
   recording: false,
   scenes: [],
   programScene: null,
@@ -95,6 +96,26 @@ describe('useSetups', () => {
     expect(result.current.selected).toBe('stream')
     expect(localStorage.getItem(KEY)).toBe('code')
     act(() => cb(ev(false)))
+    expect(result.current.selected).toBe('code')
+  })
+
+  it('stays on stream while the link to a live OBS drops and comes back', async () => {
+    const { result } = await mount()
+    act(() => cb(ev(true)))
+    for (const connection of ['off', 'connecting', 'auth-failed', 'connected'] as const) {
+      act(() => cb({ ...obsOff, connection, streaming: true }))
+      expect(result.current.selected, connection).toBe('stream')
+    }
+    act(() => cb(ev(false)))
+    expect(result.current.selected).toBe('code')
+  })
+
+  it('a tap away from a lost stream holds when OBS comes back live', async () => {
+    const { result } = await mount()
+    act(() => cb(ev(true)))
+    act(() => cb({ ...obsOff, streaming: true }))
+    act(() => result.current.select('code'))
+    act(() => cb(ev(true)))
     expect(result.current.selected).toBe('code')
   })
 

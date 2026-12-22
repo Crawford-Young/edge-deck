@@ -1,7 +1,7 @@
 //! The reducer: one connection's `ObsState`, updated by each parsed message.
 
 use super::protocol::{Incoming, Stats, StreamStatus};
-use super::{Connection, DROPPED_WARN_PCT, Health, Input, ObsState};
+use super::{Connection, DROPPED_WARN_PCT, Health, Input, ObsState, STALLED_AFTER_MS};
 
 /// Kilobits per second from a byte count over `elapsed_ms`; 0 when no time
 /// passed or the count is negative.
@@ -22,11 +22,15 @@ pub fn pct(part: f64, total: f64) -> f64 {
     }
 }
 
+/// Below this the webview's whole-number bitrate reads 0.
+const ZERO_BELOW_KBPS: f64 = 0.5;
+
 /// The health fields that come from `GetStreamStatus`; all 0 when not streaming.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 struct StreamHealth {
     dropped_pct: f64,
     bitrate_kbps: f64,
+    stalled: bool,
     uptime_ms: u64,
 }
 
@@ -43,6 +47,8 @@ pub struct Model {
     state: ObsState,
     stream: StreamHealth,
     last: Option<Sample>,
+    /// When the current run of zero bitrate began.
+    zero_since_ms: Option<u64>,
 }
 
 /// The input named `name`, keeping a known mute state when the name is unchanged.
@@ -60,12 +66,16 @@ fn set_muted(slot: &mut Option<Input>, input: &str, muted: bool) {
 }
 
 impl Model {
-    /// Identified, nothing read yet.
-    pub fn connected() -> Self {
+    /// Identified, nothing read yet. `streaming` is what OBS last reported.
+    pub fn connected(streaming: bool) -> Self {
         Self {
-            state: ObsState::only(Connection::Connected),
+            state: ObsState {
+                streaming,
+                ..ObsState::only(Connection::Connected)
+            },
             stream: StreamHealth::default(),
             last: None,
+            zero_since_ms: None,
         }
     }
 
@@ -90,7 +100,14 @@ impl Model {
                 set_muted(&mut state.mic, input, *muted);
                 set_muted(&mut state.desktop, input, *muted);
             }
-            Incoming::Streaming(true) => state.streaming = true,
+            Incoming::Streaming(true) => {
+                state.streaming = true;
+                state.reconnecting = false;
+            }
+            Incoming::Reconnecting => {
+                state.streaming = true;
+                state.reconnecting = true;
+            }
             Incoming::Streaming(false) => self.stream_stopped(),
             Incoming::Recording(active) => state.recording = *active,
             Incoming::StreamStatus(status) if status.active => self.stream_sample(status, now_ms),
@@ -102,22 +119,33 @@ impl Model {
 
     fn stream_stopped(&mut self) {
         self.state.streaming = false;
+        self.state.reconnecting = false;
         self.stream = StreamHealth::default();
         self.last = None;
+        self.zero_since_ms = None;
         self.sync_health();
     }
 
     fn stream_sample(&mut self, status: &StreamStatus, now_ms: u64) {
         let bitrate_kbps = match self.last {
             Some(last) if status.bytes >= last.bytes => {
-                bitrate_kbps(status.bytes - last.bytes, now_ms.saturating_sub(last.at_ms))
+                let rate =
+                    bitrate_kbps(status.bytes - last.bytes, now_ms.saturating_sub(last.at_ms));
+                self.zero_since_ms =
+                    (rate < ZERO_BELOW_KBPS).then(|| self.zero_since_ms.unwrap_or(last.at_ms));
+                rate
             }
+            // No rate to judge yet, so a run of zeros neither starts nor ends.
             _ => 0.0,
         };
         self.state.streaming = true;
+        self.state.reconnecting = status.reconnecting;
         self.stream = StreamHealth {
             dropped_pct: pct(status.skipped_frames, status.total_frames),
             bitrate_kbps,
+            stalled: self
+                .zero_since_ms
+                .is_some_and(|since| now_ms.saturating_sub(since) >= STALLED_AFTER_MS),
             uptime_ms: status.duration_ms as u64,
         };
         self.last = Some(Sample {
@@ -143,6 +171,7 @@ impl Model {
         if let Some(health) = self.state.health.as_mut() {
             health.dropped_pct = self.stream.dropped_pct;
             health.bitrate_kbps = self.stream.bitrate_kbps;
+            health.stalled = self.stream.stalled;
             health.uptime_ms = self.stream.uptime_ms;
         }
     }
@@ -151,7 +180,7 @@ impl Model {
 #[cfg(test)]
 mod tests {
     use super::super::protocol::{Stats, StreamStatus};
-    use super::super::{DROPPED_WARN_PCT, Health, Input};
+    use super::super::{DROPPED_WARN_PCT, Health, Input, STALLED_AFTER_MS};
     use super::*;
 
     fn input(name: &str, muted: bool) -> Option<Input> {
@@ -170,6 +199,7 @@ mod tests {
     fn live(bytes: f64, duration_ms: f64, skipped_frames: f64, total_frames: f64) -> Incoming {
         Incoming::StreamStatus(StreamStatus {
             active: true,
+            reconnecting: false,
             bytes,
             duration_ms,
             skipped_frames,
@@ -206,14 +236,14 @@ mod tests {
     #[test]
     fn starts_connected_with_nothing_read() {
         assert_eq!(
-            *Model::connected().state(),
+            *Model::connected(false).state(),
             ObsState::only(Connection::Connected)
         );
     }
 
     #[test]
     fn scene_list_and_program_scene() {
-        let mut model = Model::connected();
+        let mut model = Model::connected(false);
         model.apply(
             &Incoming::SceneList {
                 scenes: vec!["Scene One".into(), "Scene Two".into()],
@@ -239,7 +269,7 @@ mod tests {
 
     #[test]
     fn special_inputs_then_their_mute_state() {
-        let mut model = Model::connected();
+        let mut model = Model::connected(false);
         apply_all(
             &mut model,
             &[Incoming::SpecialInputs {
@@ -292,7 +322,7 @@ mod tests {
 
     #[test]
     fn stream_and_record_flags() {
-        let mut model = Model::connected();
+        let mut model = Model::connected(false);
         model.apply(&Incoming::Streaming(true), 0);
         model.apply(&Incoming::Recording(true), 0);
         assert!(model.state().streaming);
@@ -307,7 +337,7 @@ mod tests {
 
     #[test]
     fn health_appears_with_the_first_stats_sample() {
-        let mut model = Model::connected();
+        let mut model = Model::connected(false);
         model.apply(&live(1_000.0, 1_000.0, 2.0, 100.0), 0);
         assert_eq!(model.state().health, None);
         model.apply(&stats(12.5, 2.25, 6.0, 1200.0), 0);
@@ -320,6 +350,7 @@ mod tests {
                 dropped_pct: 2.0,
                 dropped_warn_pct: DROPPED_WARN_PCT,
                 bitrate_kbps: 0.0,
+                stalled: false,
                 uptime_ms: 1000,
             })
         );
@@ -327,7 +358,7 @@ mod tests {
 
     #[test]
     fn stream_samples_give_bitrate_over_the_receive_interval() {
-        let mut model = Model::connected();
+        let mut model = Model::connected(false);
         model.apply(&stats(1.0, 1.0, 0.0, 0.0), 0);
         model.apply(&live(1_000_000.0, 60_000.0, 0.0, 3600.0), 5_000);
         let health = model.state().health.unwrap();
@@ -359,7 +390,7 @@ mod tests {
 
     #[test]
     fn stopping_the_stream_zeroes_its_health_and_restarts_the_rate() {
-        let mut model = Model::connected();
+        let mut model = Model::connected(false);
         model.apply(&stats(1.0, 1.0, 0.0, 0.0), 0);
         model.apply(&live(0.0, 0.0, 0.0, 0.0), 0);
         model.apply(&live(125_000.0, 1_000.0, 5.0, 60.0), 1_000);
@@ -378,6 +409,7 @@ mod tests {
         model.apply(
             &Incoming::StreamStatus(StreamStatus {
                 active: false,
+                reconnecting: false,
                 bytes: 999.0,
                 duration_ms: 999.0,
                 skipped_frames: 9.0,
@@ -398,8 +430,108 @@ mod tests {
     }
 
     #[test]
+    fn a_reconnect_to_a_live_obs_starts_out_live() {
+        let mut model = Model::connected(true);
+        assert_eq!(model.state().connection, Connection::Connected);
+        assert!(model.state().streaming);
+        // OBS's own answer decides from here on.
+        model.apply(&Incoming::StreamStatus(StreamStatus::default()), 0);
+        assert!(!model.state().streaming);
+    }
+
+    #[test]
+    fn a_reconnecting_stream_stays_live_until_it_recovers_or_stops() {
+        let reconnecting = |model: &Model| (model.state().streaming, model.state().reconnecting);
+        let status = |reconnecting| {
+            Incoming::StreamStatus(StreamStatus {
+                active: true,
+                reconnecting,
+                ..StreamStatus::default()
+            })
+        };
+        let mut model = Model::connected(false);
+        model.apply(&Incoming::Streaming(true), 0);
+        assert_eq!(reconnecting(&model), (true, false));
+
+        model.apply(&Incoming::Reconnecting, 0);
+        assert_eq!(reconnecting(&model), (true, true));
+        model.apply(&Incoming::Streaming(true), 0);
+        assert_eq!(reconnecting(&model), (true, false), "the recovered event");
+
+        model.apply(&status(true), 0);
+        assert_eq!(reconnecting(&model), (true, true));
+        model.apply(&status(false), 0);
+        assert_eq!(reconnecting(&model), (true, false), "a recovered sample");
+
+        model.apply(&Incoming::Reconnecting, 0);
+        model.apply(&Incoming::Streaming(false), 0);
+        assert_eq!(reconnecting(&model), (false, false));
+    }
+
+    /// Live from t=0 with stats read, then one sample per `(at_ms, bytes)`.
+    fn sampled(samples: &[(u64, f64)]) -> Model {
+        let mut model = Model::connected(false);
+        model.apply(&stats(1.0, 1.0, 0.0, 0.0), 0);
+        for (at_ms, bytes) in samples {
+            model.apply(&live(*bytes, *at_ms as f64, 0.0, 60.0), *at_ms);
+        }
+        model
+    }
+
+    fn stalled(model: &Model) -> bool {
+        model.state().health.unwrap().stalled
+    }
+
+    #[test]
+    fn a_live_stream_that_sends_nothing_for_several_seconds_is_stalled() {
+        let sent = 125_000.0;
+        let last = 1_000 + STALLED_AFTER_MS;
+        let mut model = sampled(&[(0, 0.0), (1_000, sent), (2_000, sent), (last - 1, sent)]);
+        assert!(!stalled(&model), "not yet: {:?}", model.state().health);
+        model.apply(&live(sent, 0.0, 0.0, 60.0), last);
+        assert!(stalled(&model));
+        // It holds through a stats sample and for as long as nothing is sent.
+        model.apply(&stats(2.0, 1.0, 0.0, 0.0), last + 500);
+        assert!(stalled(&model));
+        model.apply(&live(sent, 0.0, 0.0, 60.0), last + 60_000);
+        assert!(stalled(&model));
+
+        model.apply(&live(sent * 2.0, 0.0, 0.0, 60.0), last + 61_000);
+        assert!(!stalled(&model), "sending again");
+        model.apply(&live(sent * 2.0, 0.0, 0.0, 60.0), last + 62_000);
+        assert!(!stalled(&model), "the wait starts over");
+    }
+
+    #[test]
+    fn a_trickle_the_display_rounds_to_0_counts_as_nothing_sent() {
+        // 50 bytes a second is 0.4 kb/s, shown as 0; 125 is 1 kb/s.
+        let at = |step: f64| -> Vec<(u64, f64)> {
+            (0..=4).map(|n| (n * 1_000, n as f64 * step)).collect()
+        };
+        assert!(stalled(&sampled(&at(50.0))));
+        assert!(!stalled(&sampled(&at(125.0))));
+    }
+
+    #[test]
+    fn a_byte_count_reset_by_a_failed_reconnect_does_not_clear_the_stall() {
+        let model = sampled(&[(0, 900.0), (1_000, 900.0), (3_000, 900.0), (4_000, 0.0)]);
+        assert!(stalled(&model));
+    }
+
+    #[test]
+    fn a_stopped_stream_is_not_stalled_and_the_next_one_starts_fresh() {
+        let mut model = sampled(&[(0, 0.0), (10_000, 0.0)]);
+        assert!(stalled(&model));
+        model.apply(&Incoming::Streaming(false), 10_500);
+        assert!(!stalled(&model));
+        model.apply(&live(0.0, 0.0, 0.0, 0.0), 11_000);
+        model.apply(&live(0.0, 0.0, 0.0, 0.0), 12_000);
+        assert!(!stalled(&model));
+    }
+
+    #[test]
     fn handshake_and_re_read_triggers_change_nothing() {
-        let mut model = Model::connected();
+        let mut model = Model::connected(false);
         let before = model.clone();
         apply_all(
             &mut model,

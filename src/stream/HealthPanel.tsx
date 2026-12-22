@@ -37,7 +37,7 @@ function Tiles({
         value={figure(viewers === null ? UNKNOWN : count.format(viewers))}
       />
       <StatTile
-        className={TILE}
+        className={`${TILE} ${streaming && health.stalled ? 'border-destructive' : ''}`}
         label="Bitrate"
         // The unit and its space are smaller, so even six digits fit the tile on one line.
         {...live(
@@ -46,6 +46,13 @@ function Tiles({
             <span className="text-xl"> kb/s</span>
           </>,
         )}
+        hint={
+          streaming && health.stalled ? (
+            <Badge asChild variant="destructive" className="text-base">
+              <span>Not sending</span>
+            </Badge>
+          ) : undefined
+        }
       />
       <StatTile
         className={`${TILE} ${streaming && dropping ? 'border-warning' : ''}`}

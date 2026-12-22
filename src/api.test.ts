@@ -36,6 +36,7 @@ beforeEach(() => {
 const obsIdle = (connection: ObsState['connection']): ObsState => ({
   connection,
   streaming: false,
+  reconnecting: false,
   recording: false,
   scenes: [],
   programScene: null,
@@ -47,6 +48,7 @@ const obsIdle = (connection: ObsState['connection']): ObsState => ({
 const obsLive: ObsState = {
   connection: 'connected',
   streaming: true,
+  reconnecting: false,
   recording: false,
   scenes: ['Scene One', 'Scene Two'],
   programScene: 'Scene Two',
@@ -59,6 +61,7 @@ const obsLive: ObsState = {
     droppedPct: 0.2,
     droppedWarnPct: 1,
     bitrateKbps: 6000,
+    stalled: false,
     uptimeMs: 90_000,
   },
 }

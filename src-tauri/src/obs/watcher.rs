@@ -76,6 +76,19 @@ impl Shared {
         lock(&self.state).connection
     }
 
+    fn was_live(&self) -> bool {
+        lock(&self.state).streaming
+    }
+
+    /// Not connected: nothing known but whether OBS was live when last heard
+    /// from, since a dropped link says nothing about the stream itself.
+    fn disconnected(&self, connection: Connection) -> ObsState {
+        ObsState {
+            streaming: self.was_live(),
+            ..ObsState::only(connection)
+        }
+    }
+
     /// Store `next` and hand it to `sink`, only if it changed.
     fn publish(&self, next: ObsState, sink: &dyn Fn(ObsState)) {
         {
@@ -105,12 +118,13 @@ fn work(
                 timing,
                 &|| shared.is_stopped(),
                 commands,
+                shared.was_live(),
                 &mut |update| match update {
                     // A retry after a rejected password stays "auth-failed"
                     // until it resolves, instead of flickering.
                     Update::Connecting if shared.connection() == Connection::AuthFailed => {}
                     Update::Connecting => {
-                        shared.publish(ObsState::only(Connection::Connecting), sink)
+                        shared.publish(shared.disconnected(Connection::Connecting), sink)
                     }
                     Update::State(state) => {
                         failures = 0;
@@ -119,12 +133,12 @@ fn work(
                 },
             ),
         };
-        // Everything but the connection is reset when a session ends.
-        match outcome {
+        let connection = match outcome {
             Outcome::Stopped => return,
-            Outcome::AuthFailed => shared.publish(ObsState::only(Connection::AuthFailed), sink),
-            Outcome::Ended => shared.publish(ObsState::default(), sink),
-        }
+            Outcome::AuthFailed => Connection::AuthFailed,
+            Outcome::Ended => Connection::Off,
+        };
+        shared.publish(shared.disconnected(connection), sink);
         shared.sleep(backoff(timing, failures));
         failures = failures.saturating_add(1);
     }
@@ -244,6 +258,14 @@ mod tests {
         }
     }
 
+    /// `connection` after the link dropped mid-stream.
+    fn was_live(connection: Connection) -> ObsState {
+        ObsState {
+            streaming: true,
+            ..only(connection)
+        }
+    }
+
     type Config = Arc<Mutex<Option<Settings>>>;
 
     fn start(initial: Option<Settings>, timing: Timing) -> (Watcher, Receiver<ObsState>, Config) {
@@ -286,11 +308,20 @@ mod tests {
 
     /// Hello without auth through Identified; returns the full-read requests.
     fn handshake(c: &mut Client, rx: &Receiver<ObsState>) -> Vec<Value> {
-        assert_eq!(next(rx), only(Connection::Connecting));
+        handshake_from(c, rx, only)
+    }
+
+    /// `handshake`, with each connection published as `expected` says.
+    fn handshake_from(
+        c: &mut Client,
+        rx: &Receiver<ObsState>,
+        expected: fn(Connection) -> ObsState,
+    ) -> Vec<Value> {
+        assert_eq!(next(rx), expected(Connection::Connecting));
         fake::hello(c, None);
         fake::recv(c);
         fake::identified(c);
-        assert_eq!(next(rx), only(Connection::Connected));
+        assert_eq!(next(rx), expected(Connection::Connected));
         let read = fake::recv_n(c, READ.len());
         assert_eq!(fake::kinds(&read), READ);
         read
@@ -391,12 +422,94 @@ mod tests {
         assert_eq!(next(&rx), streaming(true));
         assert_eq!(watcher.current(), streaming(true));
 
-        // OBS goes away mid-stream: off, and no longer streaming.
+        fake::stream_changed(&mut c, false);
+        assert_eq!(next(&rx), streaming(false));
+
+        // OBS goes away after the stream ended: off, and not live.
         drop(c);
         assert_eq!(next(&rx), only(Connection::Off));
 
         let mut c = obs.accept();
         handshake(&mut c, &rx);
+    }
+
+    /// A watcher that saw the stream live, then lost the link to OBS.
+    fn lost_mid_stream(obs: &FakeObs) -> (Watcher, Receiver<ObsState>, Config) {
+        let (watcher, rx, config) = start(Some(Settings::new(obs.port, None)), fast());
+        let mut c = obs.accept();
+        let read = handshake(&mut c, &rx);
+        fake::stream_status(&mut c, &read[2], true);
+        assert_eq!(next(&rx), streaming(true));
+        drop(c);
+        assert_eq!(next(&rx), was_live(Connection::Off));
+        (watcher, rx, config)
+    }
+
+    #[test]
+    fn reconnecting_to_a_live_obs_never_reads_as_not_streaming() {
+        let obs = FakeObs::new();
+        let (watcher, rx, _config) = lost_mid_stream(&obs);
+
+        // An attempt that fails in the handshake keeps it too.
+        let mut c = obs.accept();
+        assert_eq!(next(&rx), was_live(Connection::Connecting));
+        fake::hello(&mut c, None);
+        drop(c);
+        assert_eq!(next(&rx), was_live(Connection::Off));
+
+        // Every state through the handshake is asserted live, then OBS confirms
+        // it, which changes nothing.
+        let mut c = obs.accept();
+        let read = handshake_from(&mut c, &rx, was_live);
+        fake::stream_status(&mut c, &read[2], true);
+        assert_quiet(&rx);
+        assert_eq!(watcher.current(), streaming(true));
+    }
+
+    #[test]
+    fn a_stream_that_ended_while_the_link_was_down_ends_once_obs_says_so() {
+        let obs = FakeObs::new();
+        let (_watcher, rx, _config) = lost_mid_stream(&obs);
+        let mut c = obs.accept();
+        let read = handshake_from(&mut c, &rx, was_live);
+        fake::stream_status(&mut c, &read[2], false);
+        assert_eq!(next(&rx), streaming(false));
+        drop(c);
+        assert_eq!(next(&rx), only(Connection::Off));
+    }
+
+    #[test]
+    fn a_password_refused_after_a_mid_stream_drop_keeps_the_stream_live() {
+        let obs = FakeObs::new();
+        let (_watcher, rx, _config) = lost_mid_stream(&obs);
+        let mut c = obs.accept();
+        assert_eq!(next(&rx), was_live(Connection::Connecting));
+        fake::hello(&mut c, Some((CHALLENGE, SALT)));
+        fake::recv(&mut c);
+        fake::close(&mut c, 4009);
+        assert_eq!(next(&rx), was_live(Connection::AuthFailed));
+    }
+
+    #[test]
+    fn a_stream_obs_is_reconnecting_stays_live() {
+        let obs = FakeObs::new();
+        let (_watcher, rx, _config) = start(Some(Settings::new(obs.port, None)), fast());
+        let mut c = obs.accept();
+        handshake(&mut c, &rx);
+        fake::stream_changed(&mut c, true);
+        assert_eq!(next(&rx), streaming(true));
+        fake::stream_state(&mut c, "RECONNECTING");
+        assert_eq!(
+            next(&rx),
+            ObsState {
+                reconnecting: true,
+                ..streaming(true)
+            }
+        );
+        fake::stream_state(&mut c, "RECONNECTED");
+        assert_eq!(next(&rx), streaming(true));
+        fake::stream_changed(&mut c, false);
+        assert_eq!(next(&rx), streaming(false));
     }
 
     #[test]
@@ -598,7 +711,7 @@ mod tests {
     }
 
     #[test]
-    fn a_drop_resets_everything_but_the_connection() {
+    fn a_drop_while_not_live_resets_everything_but_the_connection() {
         let obs = FakeObs::new();
         let (watcher, rx, _config) = start(Some(Settings::new(obs.port, None)), fast());
         let mut c = obs.accept();
@@ -679,7 +792,7 @@ mod tests {
     }
 
     #[test]
-    fn closing_while_streaming_is_off_and_not_streaming() {
+    fn closing_while_streaming_is_off_and_was_live() {
         let obs = FakeObs::new();
         let (_watcher, rx, _config) = start(Some(Settings::new(obs.port, None)), fast());
         let mut c = obs.accept();
@@ -687,7 +800,7 @@ mod tests {
         fake::stream_status(&mut c, &read[2], true);
         assert_eq!(next(&rx), streaming(true));
         fake::close(&mut c, 1001);
-        assert_eq!(next(&rx), only(Connection::Off));
+        assert_eq!(next(&rx), was_live(Connection::Off));
     }
 
     #[test]

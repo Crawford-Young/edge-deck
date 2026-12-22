@@ -119,15 +119,17 @@ pub fn stream_status(client: &mut Client, request: &Value, active: bool) {
 }
 
 pub fn stream_changed(client: &mut Client, active: bool) {
-    let state = if active {
-        "OBS_WEBSOCKET_OUTPUT_STARTED"
-    } else {
-        "OBS_WEBSOCKET_OUTPUT_STOPPED"
-    };
+    stream_state(client, if active { "STARTED" } else { "STOPPED" });
+}
+
+/// `StreamStateChanged` to `OBS_WEBSOCKET_OUTPUT_<state>`, with the
+/// `outputActive` obs-websocket sends for it: false while reconnecting.
+pub fn stream_state(client: &mut Client, state: &str) {
     event(
         client,
         "StreamStateChanged",
-        json!({"outputActive":active,"outputState":state}),
+        json!({"outputActive":matches!(state, "STARTED" | "RESUMED" | "RECONNECTED"),
+            "outputState":format!("OBS_WEBSOCKET_OUTPUT_{state}")}),
     );
 }
 
