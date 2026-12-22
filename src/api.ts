@@ -223,7 +223,7 @@ export interface TwitchState {
   events: TwitchEvent[]
   /** Live viewers; null when offline or not signed in. */
   viewers: number | null
-  /** EventSub subscriptions the session was refused (400/403), in request order. */
+  /** EventSub subscriptions the session was refused for good, in request order. */
   refused: TwitchRefusal[]
 }
 

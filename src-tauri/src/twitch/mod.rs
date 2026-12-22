@@ -147,7 +147,7 @@ pub struct StreamEvent {
     pub at_ms: i64,
 }
 
-/// A subscription Twitch refused (400 or 403), so its feed stays empty.
+/// A subscription Twitch refused for good, so its feed stays empty.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Refusal {
