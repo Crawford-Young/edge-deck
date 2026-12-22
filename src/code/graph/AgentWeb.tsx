@@ -73,7 +73,7 @@ export function ClusterNode({ data }: NodeProps<ClusterFlowNode>) {
     <button
       type="button"
       aria-label={`Zoom to cluster ${data.label}`}
-      className="size-full rounded-3xl border border-border bg-surface-raised/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      className="size-full rounded-3xl border border-border bg-surface-raised/30 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-transparent"
     />
   )
 }

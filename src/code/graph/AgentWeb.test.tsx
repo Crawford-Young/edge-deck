@@ -318,6 +318,13 @@ describe('AgentWeb cluster focus', () => {
   it('shows a keyboard focus ring from library tokens on a cluster target', () => {
     render(<AgentWeb islands={[island('a', 3)]} />)
     expect(clusterButtons()[0]).toHaveClass('focus-visible:ring-2', 'focus-visible:ring-ring')
+    // Forced-colors mode drops the ring (a box shadow) and paints a transparent outline.
+    expect(clusterButtons()[0]).toHaveClass(
+      'focus-visible:outline',
+      'focus-visible:outline-2',
+      'focus-visible:outline-transparent',
+    )
+    expect(clusterButtons()[0]).not.toHaveClass('focus-visible:outline-none')
   })
 })
 

@@ -112,8 +112,9 @@ export function AgentsPanel({ islands, liveAgents, cloud, loading = false }: Age
       {/* Every whole-web fit keeps the canvas's top band clear for Re-fit, so the switch and its
           one status line sit there and cost the webs no height. */}
       {/* The band stops 128px short of the right edge, clear of Re-fit (96px plus React Flow's
-          15px panel margin); it lets drags through to the canvas outside the switch. */}
-      <div className="pointer-events-none absolute top-0 right-32 left-0 z-10 flex items-center gap-6">
+          15px panel margin); it lets drags through to the canvas outside the switch. Its padding keeps the
+          switch's 4px focus ring inside the panel body, which clips. */}
+      <div className="pointer-events-none absolute top-0 right-32 left-0 z-10 flex items-center gap-6 p-1">
         <ToggleGroup
           type="single"
           size="touch"

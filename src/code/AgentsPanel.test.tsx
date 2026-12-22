@@ -130,6 +130,8 @@ describe('AgentsPanel tabs', () => {
     expect(titleRow).not.toContainElement(group)
     expect(group.closest('[data-pane]')).toBeNull()
     expect(group.parentElement).toHaveClass('absolute', 'top-0', 'left-0')
+    // Room for the switch's 4px focus ring: the panel body clips at the band's edge.
+    expect(group.parentElement).toHaveClass('p-1')
   })
 
   it('paints and hit-tests only the shown web: the hidden one is inert, hidden and beneath', () => {
