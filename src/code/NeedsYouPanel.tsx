@@ -31,8 +31,9 @@ function Row({ wait, now }: { wait: Wait; now: number }) {
   return (
     <div className="flex min-w-0 flex-1 flex-col gap-2">
       <div className="flex items-baseline justify-between gap-3">
-        <span className="flex items-baseline gap-3">
-          <span className="text-[26px] font-semibold">{wait.label}</span>
+        {/* A long name with no spaces wraps here, so the wait time keeps its place. */}
+        <span className="flex min-w-0 items-baseline gap-3">
+          <span className="min-w-0 text-[26px] font-semibold wrap-anywhere">{wait.label}</span>
           {wait.source === 'cloud' && (
             <Badge asChild variant="outline" className="text-lg">
               <span>cloud</span>
@@ -47,6 +48,8 @@ function Row({ wait, now }: { wait: Wait; now: number }) {
     </div>
   )
 }
+
+const rowId = (w: Wait): string => `${w.source}:${w.label}`
 
 /** What a tap on the row does: bring a local terminal forward, or open a cloud page; null = none. */
 const tapOf = (wait: Wait): { run: () => Promise<void>; failure: string } | null => {
@@ -65,17 +68,20 @@ export interface NeedsYouPanelProps {
 
 export function NeedsYouPanel({ waits, loading = false }: NeedsYouPanelProps) {
   const now = useNow()
-  const [failed, setFailed] = useState<string | null>(null)
+  const [failed, setFailed] = useState<{ row: string; message: string } | null>(null)
   const sorted = [...waits].sort(longestFirst)
+  // The alert belongs to its row: it goes when that wait does.
+  const alert =
+    failed !== null && sorted.some((w) => rowId(w) === failed.row) ? failed.message : null
 
   return (
     <Panel
       title="Needs you"
       count={<span className="font-mono tabular-nums">{waits.length}</span>}
       footer={
-        failed !== null && (
+        alert !== null && (
           <p role="alert" className="text-xl text-destructive-text">
-            {failed}
+            {alert}
           </p>
         )
       }
@@ -101,7 +107,7 @@ export function NeedsYouPanel({ waits, loading = false }: NeedsYouPanelProps) {
                     onClick={() => {
                       tap.run().then(
                         () => setFailed(null),
-                        () => setFailed(tap.failure),
+                        () => setFailed({ row: rowId(w), message: tap.failure }),
                       )
                     }}
                   >

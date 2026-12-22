@@ -176,6 +176,23 @@ describe('NeedsYouPanel', () => {
       )
     })
 
+    it('wraps a long name with no spaces rather than pushing the wait time out', () => {
+      render(<NeedsYouPanel waits={[wait('placeholder_name_with_no_spaces', 10)]} />)
+      const name = screen.getByText('placeholder_name_with_no_spaces')
+      expect(name).toHaveClass('min-w-0', 'wrap-anywhere')
+      expect(name.parentElement).toHaveClass('min-w-0')
+    })
+
+    it('drops the alert once its row is gone', async () => {
+      vi.mocked(focusTerminal).mockRejectedValue('nope')
+      const { rerender } = render(<NeedsYouPanel waits={[wait('Planner', 10)]} />)
+      fireEvent.click(screen.getByRole('button', { name: /Planner/ }))
+      await act(async () => {})
+      expect(screen.getByRole('alert')).toBeInTheDocument()
+      rerender(<NeedsYouPanel waits={[]} />)
+      expect(screen.queryByRole('alert')).toBeNull()
+    })
+
     it('keeps the wait time on one line', () => {
       render(<NeedsYouPanel waits={[wait('Planner', 602)]} />)
       expect(screen.getByText('10m 02s')).toHaveClass('shrink-0', 'whitespace-nowrap')
