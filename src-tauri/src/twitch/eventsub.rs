@@ -15,11 +15,23 @@ pub struct Subscription {
     pub condition: Value,
 }
 
-/// A chat line or a channel event, ready for the feed.
+/// A chat line, a channel event or a moderation removal, ready for the feed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Item {
     Chat(ChatMessage),
     Event(StreamEvent),
+    Removal(Removal),
+}
+
+/// Which chat lines a moderator (or a bot) took down.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Removal {
+    /// The line with this ID.
+    Line(String),
+    /// Every line of the chatter with this ID (a ban or timeout).
+    User(String),
+    /// The whole chat.
+    All,
 }
 
 /// What one WebSocket text message means.
@@ -45,21 +57,18 @@ pub enum Message {
     Ignored,
 }
 
-/// Chat, follows, subs, gifts, resubs, raids into the channel, and cheers, all
-/// on the signed-in user's own channel.
+/// Chat, follows, subs, gifts, resubs, raids into the channel, cheers, and the
+/// moderation that takes chat lines down, all on the signed-in user's own channel.
 pub fn subscriptions(user_id: &str) -> Vec<Subscription> {
     let own = json!({ "broadcaster_user_id": user_id });
+    let reader = json!({ "broadcaster_user_id": user_id, "user_id": user_id });
     let sub = |kind, version, condition| Subscription {
         kind,
         version,
         condition,
     };
     vec![
-        sub(
-            "channel.chat.message",
-            "1",
-            json!({ "broadcaster_user_id": user_id, "user_id": user_id }),
-        ),
+        sub("channel.chat.message", "1", reader.clone()),
         sub(
             "channel.follow",
             "2",
@@ -74,6 +83,9 @@ pub fn subscriptions(user_id: &str) -> Vec<Subscription> {
             json!({ "to_broadcaster_user_id": user_id }),
         ),
         sub("channel.cheer", "1", own),
+        sub("channel.chat.message_delete", "1", reader.clone()),
+        sub("channel.chat.clear_user_messages", "1", reader.clone()),
+        sub("channel.chat.clear", "1", reader),
     ]
 }
 
@@ -126,6 +138,42 @@ fn count(n: u64, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
 }
 
+/// Whether a chat line names the broadcaster, who is the signed-in user (only
+/// their own channel is subscribed): a mention Twitch resolved, or their login or
+/// display name as a word, in any case. Their own lines never count.
+fn mentions_broadcaster(event: &Value) -> bool {
+    let string = |key: &str| event.get(key).and_then(Value::as_str);
+    let Some(id) = string("broadcaster_user_id") else {
+        return false;
+    };
+    if string("chatter_user_id") == Some(id) {
+        return false;
+    }
+    let tagged = event
+        .pointer("/message/fragments")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .any(|f| f.pointer("/mention/user_id").and_then(Value::as_str) == Some(id));
+    let names = [
+        string("broadcaster_user_login"),
+        string("broadcaster_user_name"),
+    ];
+    tagged
+        || event
+            .pointer("/message/text")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+            .filter(|word| !word.is_empty())
+            .any(|word| {
+                names
+                    .iter()
+                    .flatten()
+                    .any(|name| name.eq_ignore_ascii_case(word))
+            })
+}
+
 fn notification(value: &Value, at_ms: i64) -> Option<Item> {
     let kind = value.pointer("/metadata/subscription_type")?.as_str()?;
     let id = value.pointer("/metadata/message_id")?.as_str()?.to_string();
@@ -146,11 +194,20 @@ fn notification(value: &Value, at_ms: i64) -> Option<Item> {
     match kind {
         "channel.chat.message" => Some(Item::Chat(ChatMessage {
             id: string("message_id")?.to_string(),
+            user_id: string("chatter_user_id").unwrap_or_default().to_string(),
             user: string("chatter_user_name")?.to_string(),
             color: string("color").filter(|c| !c.is_empty()).map(String::from),
             text: event.pointer("/message/text")?.as_str()?.to_string(),
+            mention: mentions_broadcaster(event),
             at_ms,
         })),
+        "channel.chat.message_delete" => Some(Item::Removal(Removal::Line(
+            string("message_id")?.to_string(),
+        ))),
+        "channel.chat.clear_user_messages" => Some(Item::Removal(Removal::User(
+            string("target_user_id")?.to_string(),
+        ))),
+        "channel.chat.clear" => Some(Item::Removal(Removal::All)),
         "channel.follow" => item(
             EventKind::Follow,
             string("user_name")?.to_string(),
@@ -219,15 +276,12 @@ mod tests {
     }
 
     #[test]
-    fn subscribes_to_the_seven_types_on_the_own_channel() {
+    fn subscribes_to_the_ten_types_on_the_own_channel() {
         let subs = subscriptions("1001");
         let own = json!({"broadcaster_user_id":"1001"});
+        let reader = json!({"broadcaster_user_id":"1001","user_id":"1001"});
         let expected = [
-            (
-                "channel.chat.message",
-                "1",
-                json!({"broadcaster_user_id":"1001","user_id":"1001"}),
-            ),
+            ("channel.chat.message", "1", reader.clone()),
             (
                 "channel.follow",
                 "2",
@@ -242,6 +296,9 @@ mod tests {
                 json!({"to_broadcaster_user_id":"1001"}),
             ),
             ("channel.cheer", "1", own),
+            ("channel.chat.message_delete", "1", reader.clone()),
+            ("channel.chat.clear_user_messages", "1", reader.clone()),
+            ("channel.chat.clear", "1", reader.clone()),
         ];
         assert_eq!(subs.len(), expected.len());
         for (sub, (kind, version, condition)) in subs.iter().zip(expected) {
@@ -298,6 +355,8 @@ mod tests {
             notification("channel.unknown", json!({})),
             notification("channel.follow", json!({})),
             notification("channel.chat.message", json!({"chatter_user_name":"a"})),
+            notification("channel.chat.message_delete", json!({})),
+            notification("channel.chat.clear_user_messages", json!({})),
             json!({"metadata":{"message_type":"notification","subscription_type":"channel.follow"},
                 "payload":{"event":{"user_name":"a"}}})
             .to_string(),
@@ -320,14 +379,94 @@ mod tests {
         let expected = |color: Option<&str>| {
             Message::Notification(Item::Chat(ChatMessage {
                 id: "chat-1".into(),
+                user_id: "2002".into(),
                 user: "Viewer_One".into(),
                 color: color.map(String::from),
                 text: "hello there".into(),
+                mention: false,
                 at_ms: 77,
             }))
         };
         assert_eq!(parse(&line("#1E90FF"), 77), expected(Some("#1E90FF")));
         assert_eq!(parse(&line(""), 77), expected(None));
+    }
+
+    /// Whether a line from `chatter` on Synthetic_Streamer's channel names them.
+    fn mentions(chatter: &str, message: Value) -> bool {
+        let text = notification(
+            "channel.chat.message",
+            json!({"broadcaster_user_id":"1001","broadcaster_user_login":"synthetic_streamer",
+                "broadcaster_user_name":"Synthetic_Streamer","chatter_user_id":chatter,
+                "chatter_user_name":"Viewer_One","message_id":"chat-1","message":message}),
+        );
+        match parse(&text, 77) {
+            Message::Notification(Item::Chat(line)) => line.mention,
+            other => panic!("not a chat line: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_line_naming_the_signed_in_user_is_a_mention() {
+        for (text, expected) in [
+            ("hi @synthetic_streamer", true),
+            ("Synthetic_Streamer: nice one", true),
+            ("SYNTHETIC_STREAMER!", true),
+            ("hello there", false),
+            ("not_synthetic_streamer", false),
+            ("synthetic_streamer2 is someone else", false),
+            ("", false),
+        ] {
+            assert_eq!(mentions("2002", json!({"text":text})), expected, "{text}");
+        }
+        // The streamer's own lines don't call for their attention.
+        assert!(!mentions("1001", json!({"text":"I am synthetic_streamer"})));
+    }
+
+    #[test]
+    fn a_mention_twitch_resolved_counts_whatever_its_text() {
+        let tagged = |user_id: &str| {
+            json!({"text":"@Localised hi","fragments":[
+                {"type":"mention","text":"@Localised","mention":{"user_id":user_id}},
+                {"type":"text","text":" hi","mention":null}]})
+        };
+        assert!(mentions("2002", tagged("1001")));
+        assert!(!mentions("2002", tagged("3003")));
+    }
+
+    #[test]
+    fn a_line_with_no_broadcaster_mentions_no_one() {
+        let text = notification(
+            "channel.chat.message",
+            json!({"chatter_user_name":"Viewer_One","message_id":"chat-1",
+                "message":{"text":"hello","fragments":[{"type":"text","text":"hello"}]}}),
+        );
+        assert!(matches!(
+            parse(&text, 77),
+            Message::Notification(Item::Chat(ChatMessage { mention: false, .. }))
+        ));
+    }
+
+    #[test]
+    fn reads_moderation() {
+        let removal = |kind: &str, event: Value| parse(&notification(kind, event), 77);
+        assert_eq!(
+            removal(
+                "channel.chat.message_delete",
+                json!({"broadcaster_user_id":"1001","target_user_id":"2002","message_id":"chat-1"})
+            ),
+            Message::Notification(Item::Removal(Removal::Line("chat-1".into())))
+        );
+        assert_eq!(
+            removal(
+                "channel.chat.clear_user_messages",
+                json!({"broadcaster_user_id":"1001","target_user_id":"2002"})
+            ),
+            Message::Notification(Item::Removal(Removal::User("2002".into())))
+        );
+        assert_eq!(
+            removal("channel.chat.clear", json!({"broadcaster_user_id":"1001"})),
+            Message::Notification(Item::Removal(Removal::All))
+        );
     }
 
     #[test]

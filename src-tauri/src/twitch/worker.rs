@@ -622,9 +622,14 @@ impl Worker<'_> {
             Ok(user) => user,
             Err(fail) => return Some(fail.into()),
         };
-        self.set_auth(Auth::SignedIn {
+        let signed_in = Auth::SignedIn {
             login: user.login.clone(),
-        });
+        };
+        // After an outage, valid tokens are not a session: stay unavailable
+        // until one is subscribed, or every retry would flash signed in.
+        if !matches!(lock(&self.shared.state).auth, Auth::Unavailable { .. }) {
+            self.set_auth(signed_in.clone());
+        }
         let mut next_viewers = Instant::now();
         let mut next_validate = Instant::now() + self.timing.validate_every;
         loop {
@@ -723,6 +728,7 @@ impl Worker<'_> {
                         if let Err(fail) = self.subscribe(&mut tokens, &session_id, &user.user_id) {
                             return Some(fail.into());
                         }
+                        self.set_auth(signed_in.clone());
                     }
                     EventSub::Notification(item) => {
                         self.shared.update(
@@ -754,6 +760,9 @@ impl Worker<'_> {
             } else {
                 let delay = backoff(&self.timing, self.failures);
                 self.failures = self.failures.saturating_add(1);
+                self.set_auth(Auth::Unavailable {
+                    message: "the EventSub session ended early".into(),
+                });
                 match self.shared.wait(Some(delay)) {
                     Wake::Stop => return None,
                     Wake::Command(Command::SignOut) => return Some(self.sign_out()),
@@ -781,6 +790,8 @@ mod tests {
     const WAIT: Duration = Duration::from_secs(5);
     const QUIET: Duration = Duration::from_millis(150);
     const POLL: Duration = Duration::from_millis(5);
+    /// Subscription calls a session makes.
+    const SUBS: usize = 10;
 
     fn fast() -> Timing {
         Timing {
@@ -1068,7 +1079,7 @@ mod tests {
 
         let conn = rig.welcome("synthetic-session");
         assert_eq!(conn.url, EVENTSUB_URL);
-        rig.until_requests(SUBSCRIPTIONS_URL, 7);
+        rig.until_requests(SUBSCRIPTIONS_URL, SUBS);
         let subs = rig.http.requests(SUBSCRIPTIONS_URL);
         let kinds: Vec<String> = subs
             .iter()
@@ -1095,7 +1106,10 @@ mod tests {
                 "channel.subscription.gift",
                 "channel.subscription.message",
                 "channel.raid",
-                "channel.cheer"
+                "channel.cheer",
+                "channel.chat.message_delete",
+                "channel.chat.clear_user_messages",
+                "channel.chat.clear"
             ]
         );
     }
@@ -1189,7 +1203,7 @@ mod tests {
         let rig = Rig::signed_in(fast());
         rig.until_auth(&signed_in());
         rig.welcome("synthetic-session");
-        rig.until_requests(SUBSCRIPTIONS_URL, 7);
+        rig.until_requests(SUBSCRIPTIONS_URL, SUBS);
         assert_eq!(rig.http.count(DEVICE_URL), 0);
         assert_eq!(rig.http.count(STREAMS_URL), 1);
     }
@@ -1304,6 +1318,7 @@ mod tests {
             message: "synthetic store full".into(),
         });
         rig.store.fail_saves(None);
+        let _conn = rig.welcome("synthetic-session");
         rig.until_auth(&signed_in());
         // The spent refresh token is never sent again: the fresh pair is used and saved.
         assert_eq!(rig.http.count(REFRESH), 1);
@@ -1344,7 +1359,7 @@ mod tests {
             },
         );
         let conn = rig.welcome("synthetic-session");
-        rig.until_requests(SUBSCRIPTIONS_URL, 7);
+        rig.until_requests(SUBSCRIPTIONS_URL, SUBS);
         let polls = rig.http.count(STREAMS_URL);
         let until = Instant::now() + Duration::from_millis(700);
         while Instant::now() < until {
@@ -1403,6 +1418,7 @@ mod tests {
         http.fail(VALIDATE_URL, "synthetic network down");
         http.reply(VALIDATE_URL, 200, USER);
         http.reply(STREAMS_URL, 200, OFFLINE);
+        http.reply(SUBSCRIPTIONS_URL, 202, "{}");
         let rig = Rig::with(
             Some("synthetic-client"),
             MemoryStore::with(Some(tokens(1))),
@@ -1412,6 +1428,7 @@ mod tests {
         rig.until_auth(&Auth::Unavailable {
             message: "synthetic network down".into(),
         });
+        let _conn = rig.welcome("synthetic-session");
         rig.until_auth(&signed_in());
         assert_eq!(rig.http.count(VALIDATE_URL), 3);
         assert_eq!(rig.store.tokens(), Some(tokens(1)));
@@ -1463,6 +1480,7 @@ mod tests {
             "m1",
             "channel.chat.message",
             json!({"chatter_user_name":"Viewer_One","message_id":"chat-1",
+                "chatter_user_id":"2002","broadcaster_user_id":"1001",
                 "message":{"text":"hello"},"color":"#1E90FF"}),
         ));
         let state = rig.until("a chat line", |s| !s.chat.is_empty());
@@ -1470,9 +1488,11 @@ mod tests {
             state.chat,
             [ChatMessage {
                 id: "chat-1".into(),
+                user_id: "2002".into(),
                 user: "Viewer_One".into(),
                 color: Some("#1E90FF".into()),
                 text: "hello".into(),
+                mention: false,
                 at_ms: NOW_MS,
             }]
         );
@@ -1510,7 +1530,7 @@ mod tests {
     fn keepalives_hold_the_session_and_silence_reconnects_and_resubscribes() {
         let rig = Rig::signed_in(fast());
         let conn = rig.welcome("synthetic-session");
-        rig.until_requests(SUBSCRIPTIONS_URL, 7);
+        rig.until_requests(SUBSCRIPTIONS_URL, SUBS);
         // Keepalive timeout: 10 seconds of 10 ms plus 20 ms grace = 120 ms.
         for _ in 0..4 {
             thread::sleep(Duration::from_millis(60));
@@ -1520,7 +1540,7 @@ mod tests {
         let again = rig.es.accept();
         assert_eq!(again.url, EVENTSUB_URL);
         again.send(welcome("synthetic-session-2"));
-        rig.until_requests(SUBSCRIPTIONS_URL, 14);
+        rig.until_requests(SUBSCRIPTIONS_URL, 2 * SUBS);
         let last = rig.http.requests(SUBSCRIPTIONS_URL).pop().unwrap();
         let Body::Json(json) = &last.body else {
             panic!("not JSON")
@@ -1539,7 +1559,7 @@ mod tests {
             ..fast()
         });
         let conn = rig.welcome("synthetic-session");
-        rig.until_requests(SUBSCRIPTIONS_URL, 7);
+        rig.until_requests(SUBSCRIPTIONS_URL, SUBS);
         let closed = Instant::now();
         drop(conn);
         let again = rig.welcome("synthetic-session-2");
@@ -1549,7 +1569,7 @@ mod tests {
             closed.elapsed()
         );
         assert_eq!(again.url, EVENTSUB_URL);
-        rig.until_requests(SUBSCRIPTIONS_URL, 14);
+        rig.until_requests(SUBSCRIPTIONS_URL, 2 * SUBS);
     }
 
     #[test]
@@ -1563,7 +1583,7 @@ mod tests {
         let mut gaps = Vec::new();
         let mut conn = rig.welcome("synthetic-session-0");
         for n in 1..=2 {
-            rig.until_requests(SUBSCRIPTIONS_URL, 7 * n);
+            rig.until_requests(SUBSCRIPTIONS_URL, SUBS * n);
             let closed = Instant::now();
             drop(conn);
             conn = rig.welcome(&format!("synthetic-session-{n}"));
@@ -1571,14 +1591,163 @@ mod tests {
         }
         assert!(gaps[0] >= Duration::from_millis(140), "{gaps:?}");
         assert!(gaps[1] >= Duration::from_millis(290), "{gaps:?}");
-        assert_eq!(rig.twitch.current().auth, signed_in());
+        rig.until_auth(&signed_in());
+    }
+
+    #[test]
+    fn the_wait_after_a_session_that_closed_early_reads_unavailable() {
+        let rig = Rig::signed_in(Timing {
+            stable_after: Duration::from_secs(3600),
+            ..stalled()
+        });
+        let conn = rig.welcome("synthetic-session");
+        rig.until_requests(SUBSCRIPTIONS_URL, SUBS);
+        conn.send(chat_line("chat-1", "2002"));
+        rig.until("chat", |s| s.chat.len() == 1);
+        drop(conn);
+        let lost = rig.until_auth(&Auth::Unavailable {
+            message: "the EventSub session ended early".into(),
+        });
+        assert_eq!(lost.chat.len(), 1);
+        // Sign-in retries at once, on the saved tokens.
+        rig.twitch.sign_in();
+        let _next = rig.welcome("synthetic-session-2");
+        let back = rig.until_auth(&signed_in());
+        assert_eq!(back.chat.len(), 1);
+        assert_eq!(rig.http.count(DEVICE_URL), 0);
+    }
+
+    fn chat_line(id: &str, user_id: &str) -> String {
+        notification(
+            &format!("n-{id}"),
+            "channel.chat.message",
+            json!({"chatter_user_id":user_id,"chatter_user_name":format!("Viewer_{user_id}"),
+                "message_id":id,"message":{"text":"hello"},"color":""}),
+        )
+    }
+
+    fn chat_ids(state: &TwitchState) -> Vec<&str> {
+        state.chat.iter().map(|line| line.id.as_str()).collect()
+    }
+
+    #[test]
+    fn moderation_takes_the_right_lines_out_of_chat_and_leaves_events() {
+        let rig = Rig::signed_in(fast());
+        let conn = rig.welcome("synthetic-session");
+        conn.send(notification(
+            "m1",
+            "channel.follow",
+            json!({"user_name":"Viewer_One"}),
+        ));
+        for (id, user_id) in [
+            ("chat-1", "2002"),
+            ("chat-2", "3003"),
+            ("chat-3", "2002"),
+            ("chat-4", "3003"),
+            ("chat-5", "4004"),
+        ] {
+            conn.send(chat_line(id, user_id));
+        }
+        rig.until("five lines", |s| s.chat.len() == 5);
+
+        conn.send(notification(
+            "m2",
+            "channel.chat.message_delete",
+            json!({"broadcaster_user_id":"1001","target_user_id":"3003","message_id":"chat-2"}),
+        ));
+        let state = rig.until("the delete", |s| s.chat.len() == 4);
+        assert_eq!(chat_ids(&state), ["chat-1", "chat-3", "chat-4", "chat-5"]);
+
+        conn.send(notification(
+            "m3",
+            "channel.chat.clear_user_messages",
+            json!({"broadcaster_user_id":"1001","target_user_id":"2002"}),
+        ));
+        let state = rig.until("the user clear", |s| s.chat.len() == 2);
+        assert_eq!(chat_ids(&state), ["chat-4", "chat-5"]);
+
+        conn.send(notification(
+            "m4",
+            "channel.chat.clear",
+            json!({"broadcaster_user_id":"1001"}),
+        ));
+        let state = rig.until("the chat clear", |s| s.chat.is_empty());
+        assert_eq!(state.events.len(), 1);
+        assert_eq!(state.auth, signed_in());
+
+        conn.send(chat_line("chat-6", "2002"));
+        let state = rig.until("chat after the clear", |s| !s.chat.is_empty());
+        assert_eq!(chat_ids(&state), ["chat-6"]);
+    }
+
+    #[test]
+    fn an_outage_keeps_the_feeds_and_reads_unavailable_until_a_session_is_back() {
+        let rig = Rig::signed_in(patient());
+        let conn = rig.welcome("synthetic-session");
+        rig.until_requests(SUBSCRIPTIONS_URL, SUBS);
+        conn.send(chat_line("chat-1", "2002"));
+        conn.send(notification(
+            "m1",
+            "channel.follow",
+            json!({"user_name":"Viewer_One"}),
+        ));
+        rig.until("both feeds", |s| s.chat.len() == 1 && s.events.len() == 1);
+
+        rig.es.refuse(Some("synthetic refused"));
+        drop(conn);
+        let lost = rig.until_auth(&Auth::Unavailable {
+            message: "synthetic refused".into(),
+        });
+        assert_eq!((lost.chat.len(), lost.events.len()), (1, 1));
+        // Retries whose tokens validate but whose socket is refused never read signed in.
+        let tried = rig.es.attempts();
+        let deadline = Instant::now() + WAIT;
+        while rig.es.attempts() < tried + 3 {
+            assert!(Instant::now() < deadline, "never retried");
+            thread::sleep(POLL);
+        }
+        for state in rig.rx.try_iter() {
+            assert!(
+                matches!(state.auth, Auth::Unavailable { .. }),
+                "{:?}",
+                state.auth
+            );
+        }
+
+        rig.es.refuse(None);
+        let _next = rig.welcome("synthetic-session-2");
+        let back = rig.until_auth(&signed_in());
+        assert_eq!((back.chat, back.events), (lost.chat, lost.events));
+    }
+
+    #[test]
+    fn sign_out_during_an_outage_empties_both_feeds() {
+        let rig = Rig::signed_in(stalled());
+        let conn = rig.welcome("synthetic-session");
+        rig.until_requests(SUBSCRIPTIONS_URL, SUBS);
+        conn.send(chat_line("chat-1", "2002"));
+        conn.send(notification(
+            "m1",
+            "channel.follow",
+            json!({"user_name":"Viewer_One"}),
+        ));
+        rig.until("both feeds", |s| s.chat.len() == 1 && s.events.len() == 1);
+        rig.es.refuse(Some("synthetic refused"));
+        drop(conn);
+        let lost = rig.until("unavailable", |s| {
+            matches!(s.auth, Auth::Unavailable { .. })
+        });
+        assert_eq!((lost.chat.len(), lost.events.len()), (1, 1));
+        rig.twitch.sign_out();
+        let out = rig.until_auth(&Auth::SignedOut);
+        assert_eq!(out, TwitchState::empty(Auth::SignedOut));
     }
 
     #[test]
     fn session_reconnect_moves_to_the_new_url_and_keeps_the_subscriptions() {
         let rig = Rig::signed_in(fast());
         let conn = rig.welcome("synthetic-session");
-        rig.until_requests(SUBSCRIPTIONS_URL, 7);
+        rig.until_requests(SUBSCRIPTIONS_URL, SUBS);
         conn.send(
             json!({"metadata":{"message_type":"session_reconnect"},
                 "payload":{"session":{"id":"synthetic-session","status":"reconnecting",
@@ -1594,7 +1763,7 @@ mod tests {
             json!({"user_name":"Viewer_One"}),
         ));
         rig.until("the follow", |s| s.events.len() == 1);
-        assert_eq!(rig.http.count(SUBSCRIPTIONS_URL), 7);
+        assert_eq!(rig.http.count(SUBSCRIPTIONS_URL), SUBS);
     }
 
     fn reconnect_to(url: &str) -> String {
@@ -1616,7 +1785,7 @@ mod tests {
     fn session_reconnect_keeps_the_old_socket_until_the_new_one_welcomes() {
         let rig = Rig::signed_in(patient());
         let old = rig.welcome("synthetic-session");
-        rig.until_requests(SUBSCRIPTIONS_URL, 7);
+        rig.until_requests(SUBSCRIPTIONS_URL, SUBS);
         old.send(reconnect_to("wss://example.test/ws?moved=1"));
         let moved = rig.es.accept();
         assert_eq!(moved.url, "wss://example.test/ws?moved=1");
@@ -1638,7 +1807,7 @@ mod tests {
             json!({"user_name":"Viewer_Two"}),
         ));
         rig.until("the follow on the new socket", |s| s.events.len() == 2);
-        assert_eq!(rig.http.count(SUBSCRIPTIONS_URL), 7);
+        assert_eq!(rig.http.count(SUBSCRIPTIONS_URL), SUBS);
         assert_eq!(rig.es.attempts(), 2);
     }
 
@@ -1649,7 +1818,7 @@ mod tests {
             ..patient()
         });
         let old = rig.welcome("synthetic-session");
-        rig.until_requests(SUBSCRIPTIONS_URL, 7);
+        rig.until_requests(SUBSCRIPTIONS_URL, SUBS);
         old.send(reconnect_to("wss://example.test/ws?moved=1"));
         let _moved = rig.es.accept();
         rig.until_auth(&Auth::Unavailable {
@@ -1661,7 +1830,7 @@ mod tests {
     fn a_moved_session_that_closes_or_is_refused_is_unavailable() {
         let rig = Rig::signed_in(patient());
         let old = rig.welcome("synthetic-session");
-        rig.until_requests(SUBSCRIPTIONS_URL, 7);
+        rig.until_requests(SUBSCRIPTIONS_URL, SUBS);
         old.send(reconnect_to("wss://example.test/ws?moved=1"));
         drop(rig.es.accept());
         rig.until_auth(&Auth::Unavailable {
@@ -1689,7 +1858,7 @@ mod tests {
         });
         let again = rig.welcome("synthetic-session");
         rig.until_auth(&signed_in());
-        rig.until_requests(SUBSCRIPTIONS_URL, 7);
+        rig.until_requests(SUBSCRIPTIONS_URL, SUBS);
         drop((silent, again));
     }
 
@@ -1731,7 +1900,7 @@ mod tests {
             fast(),
         );
         rig.welcome("synthetic-session");
-        rig.until_requests(SUBSCRIPTIONS_URL, 8);
+        rig.until_requests(SUBSCRIPTIONS_URL, SUBS + 1);
         let subs = rig.http.requests(SUBSCRIPTIONS_URL);
         assert_eq!(
             subs[1].header_value("Authorization"),
@@ -1745,7 +1914,7 @@ mod tests {
     #[test]
     fn subscriptions_twitch_refuses_are_named_in_the_state_and_the_rest_still_run() {
         let rig = Rig::signed_in(fast());
-        // In request order: chat, follow, subscribe, gift, resub, raid, cheer.
+        // In request order: chat, follow, subscribe, gift, then the rest.
         rig.http.set(SUBSCRIPTIONS_URL, 202, "{}");
         rig.http.reply(
             SUBSCRIPTIONS_URL,
@@ -1771,7 +1940,7 @@ mod tests {
                 },
             ]
         );
-        rig.until_requests(SUBSCRIPTIONS_URL, 7);
+        rig.until_requests(SUBSCRIPTIONS_URL, SUBS);
         assert_eq!(rig.http.count(REFRESH), 0);
         conn.send(notification(
             "m1",
@@ -1829,7 +1998,7 @@ mod tests {
         let rig = Rig::signed_in(fast());
         rig.http.reply(REFRESH, 200, &token_body(2));
         let conn = rig.welcome("synthetic-session");
-        rig.until_requests(SUBSCRIPTIONS_URL, 7);
+        rig.until_requests(SUBSCRIPTIONS_URL, SUBS);
         conn.send(
             json!({"metadata":{"message_type":"revocation"},
                 "payload":{"subscription":{"status":"version_removed"}}})
@@ -1842,7 +2011,7 @@ mod tests {
         );
         let fresh = rig.welcome("synthetic-session-2");
         assert_eq!(fresh.url, EVENTSUB_URL);
-        rig.until_requests(SUBSCRIPTIONS_URL, 14);
+        rig.until_requests(SUBSCRIPTIONS_URL, 2 * SUBS);
         assert_eq!(rig.http.count(REFRESH), 1);
         assert_eq!(rig.store.tokens(), Some(tokens(2)));
     }
@@ -1867,7 +2036,7 @@ mod tests {
             ..fast()
         });
         let _conn = rig.welcome("synthetic-session");
-        rig.until_requests(SUBSCRIPTIONS_URL, 7);
+        rig.until_requests(SUBSCRIPTIONS_URL, SUBS);
         rig.http.reply(REFRESH, 401, "");
         rig.http.set(STREAMS_URL, 401, "");
         rig.until_auth(&Auth::SignedOut);
@@ -1930,6 +2099,7 @@ mod tests {
         http.fail(VALIDATE_URL, "synthetic network down");
         http.reply(VALIDATE_URL, 200, USER);
         http.reply(STREAMS_URL, 200, OFFLINE);
+        http.reply(SUBSCRIPTIONS_URL, 202, "{}");
         http.reply(DEVICE_URL, 200, DEVICE);
         let rig = Rig::with(
             Some("synthetic-client"),
@@ -1941,6 +2111,7 @@ mod tests {
             matches!(s.auth, Auth::Unavailable { .. })
         });
         rig.twitch.sign_in();
+        let _conn = rig.welcome("synthetic-session");
         rig.until_auth(&signed_in());
         assert_eq!(rig.http.count(DEVICE_URL), 0);
         assert_eq!(rig.store.tokens(), Some(tokens(1)));
@@ -1995,7 +2166,7 @@ mod tests {
             403,
             r#"{"message":"synthetic missing scope"}"#,
         );
-        for _ in 1..7 {
+        for _ in 1..SUBS {
             rig.http.reply(SUBSCRIPTIONS_URL, 202, "{}");
         }
         // The next session's first call fails, so it never names its own list.
@@ -2003,7 +2174,7 @@ mod tests {
         rig.http.reply(SUBSCRIPTIONS_URL, 202, "{}");
         let conn = rig.welcome("synthetic-session");
         rig.until("a refusal", |s| s.refused.len() == 1);
-        rig.until_requests(SUBSCRIPTIONS_URL, 7);
+        rig.until_requests(SUBSCRIPTIONS_URL, SUBS);
         drop(conn);
         let _next = rig.welcome("synthetic-session-2");
         let state = rig.until_auth(&Auth::Unavailable {
@@ -2049,7 +2220,7 @@ mod tests {
     fn try_again_after_a_refused_sign_out_deletes_the_tokens() {
         let rig = Rig::signed_in(fast());
         let _conn = rig.welcome("synthetic-session");
-        rig.until_requests(SUBSCRIPTIONS_URL, 7);
+        rig.until_requests(SUBSCRIPTIONS_URL, SUBS);
         rig.store.fail(Some("synthetic store locked"));
         rig.twitch.sign_out();
         rig.until_auth(&sign_out_failed("synthetic store locked"));
@@ -2126,7 +2297,7 @@ mod tests {
             "user_code":"ABCDEFGH","verification_uri":"https://example.test/activate"}"#;
         let rig = Rig::signed_in(fast());
         let _conn = rig.welcome("synthetic-session");
-        rig.until_requests(SUBSCRIPTIONS_URL, 7);
+        rig.until_requests(SUBSCRIPTIONS_URL, SUBS);
         rig.store.fail(Some("synthetic store locked"));
         rig.twitch.sign_out();
         rig.until_auth(&sign_out_failed("synthetic store locked"));
@@ -2145,7 +2316,7 @@ mod tests {
     fn a_new_sign_in_after_a_refused_sign_out_uses_and_saves_the_new_tokens() {
         let rig = Rig::signed_in(fast());
         let _conn = rig.welcome("synthetic-session");
-        rig.until_requests(SUBSCRIPTIONS_URL, 7);
+        rig.until_requests(SUBSCRIPTIONS_URL, SUBS);
         rig.store.fail(Some("synthetic store locked"));
         rig.twitch.sign_out();
         rig.until_auth(&sign_out_failed("synthetic store locked"));
@@ -2181,7 +2352,7 @@ mod tests {
     fn after_a_refused_sign_out_a_failed_device_request_retries_the_delete_not_the_tokens() {
         let rig = Rig::signed_in(fast());
         let _conn = rig.welcome("synthetic-session");
-        rig.until_requests(SUBSCRIPTIONS_URL, 7);
+        rig.until_requests(SUBSCRIPTIONS_URL, SUBS);
         rig.store.fail(Some("synthetic store locked"));
         rig.twitch.sign_out();
         rig.until_auth(&sign_out_failed("synthetic store locked"));
@@ -2201,7 +2372,7 @@ mod tests {
     fn a_refused_sign_out_is_marked_until_a_delete_succeeds() {
         let rig = Rig::signed_in(fast());
         let _conn = rig.welcome("synthetic-session");
-        rig.until_requests(SUBSCRIPTIONS_URL, 7);
+        rig.until_requests(SUBSCRIPTIONS_URL, SUBS);
         assert!(!rig.mark.is_set());
         rig.store.fail(Some("synthetic store locked"));
         rig.twitch.sign_out();

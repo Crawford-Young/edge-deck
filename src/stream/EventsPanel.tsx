@@ -4,7 +4,8 @@ import { Panel } from '../code/Panel'
 import { CommandAlert } from './CommandAlert'
 import { ConfirmButton } from './ConfirmButton'
 import { EventList } from './EventList'
-import { CHAT_SUBSCRIPTION, Refusals } from './Refusals'
+import { Reconnecting } from './Reconnecting'
+import { isChatRefusal, Refusals } from './Refusals'
 import { SIGN_OUT_FAILED, TwitchSignIn } from './TwitchSignIn'
 import { useCommand } from './useCommand'
 
@@ -32,7 +33,7 @@ function SignOutRow({
   }, [failed])
   return (
     <div ref={row} className="mt-3 flex items-center justify-between gap-4 p-1">
-      {children ?? <span />}
+      {children || <span />}
       <ConfirmButton
         label="Sign out"
         again="Tap again to sign out"
@@ -44,39 +45,47 @@ function SignOutRow({
   )
 }
 
+/** Whether Twitch is unavailable with events already read, which stay in view. */
+const keepsEvents = ({ auth, events }: TwitchState) =>
+  auth.status === 'unavailable' && events.length > 0
+
 /**
  * Follows, subs, raids and bits once signed in, with the account and its sign-out after them;
  * the sign-in state until then, with the same sign-out while a sign-in may be saved
- * (unavailable, or a code pending). Signed in, the panel body holds still and `EventList`
- * fills it, owning the scrolling; the refusals scroll with its events. A rejected sign-out is pinned
+ * (unavailable, or a code pending). While Twitch is unavailable, events already read stay,
+ * under a Reconnecting strip. With events showing, the panel body holds still and `EventList`
+ * fills what the strip leaves, owning the scrolling; the refusals scroll with its events. A rejected sign-out is pinned
  * under the body, in view wherever that is scrolled to.
  */
 function Events({ twitch }: { twitch: TwitchState }) {
   const { auth } = twitch
   const { error, run } = useCommand()
   const signOut = () => run(twitchSignOut())
+  const lost = keepsEvents(twitch)
+  const showing = auth.status === 'signed-in' || lost
   return (
     <Panel
       title="Events"
-      scroll={auth.status !== 'signed-in'}
+      scroll={!showing}
       footer={error !== null && <CommandAlert>{`${SIGN_OUT_FAILED}: ${error}`}</CommandAlert>}
     >
-      {auth.status === 'signed-in' ? (
-        <div className="flex h-full flex-col">
-          <EventList
-            events={twitch.events}
-            notice={
-              <Refusals
-                refused={twitch.refused.filter((r) => r.subscription !== CHAT_SUBSCRIPTION)}
-              />
-            }
-          >
-            <SignOutRow failed={error !== null} onSignOut={signOut}>
-              <p className="min-w-0 truncate text-xl text-muted-foreground">
-                Signed in as <span className="font-semibold text-foreground">{auth.login}</span>
-              </p>
-            </SignOutRow>
-          </EventList>
+      {showing ? (
+        <div className="flex h-full flex-col gap-4">
+          {auth.status === 'unavailable' && <Reconnecting message={auth.message} />}
+          <div className="flex min-h-0 flex-1 flex-col">
+            <EventList
+              events={twitch.events}
+              notice={<Refusals refused={twitch.refused.filter((r) => !isChatRefusal(r))} />}
+            >
+              <SignOutRow failed={error !== null} onSignOut={signOut}>
+                {auth.status === 'signed-in' && (
+                  <p className="min-w-0 truncate text-xl text-muted-foreground">
+                    Signed in as <span className="font-semibold text-foreground">{auth.login}</span>
+                  </p>
+                )}
+              </SignOutRow>
+            </EventList>
+          </div>
         </div>
       ) : (
         <div className="flex flex-col gap-4">
@@ -90,7 +99,11 @@ function Events({ twitch }: { twitch: TwitchState }) {
   )
 }
 
-/** The Events panel, keyed by state so a rejected sign-out's alert goes once the state moves on. */
+/**
+ * The Events panel, keyed by state so a rejected sign-out's alert goes once the state moves on.
+ * An outage that keeps the events shares the signed-in key, so the list holds its place.
+ */
 export function EventsPanel({ twitch }: { twitch: TwitchState }) {
-  return <Events key={twitch.auth.status} twitch={twitch} />
+  const key = keepsEvents(twitch) ? 'signed-in' : twitch.auth.status
+  return <Events key={key} twitch={twitch} />
 }

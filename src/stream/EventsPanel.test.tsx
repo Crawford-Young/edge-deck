@@ -26,6 +26,8 @@ const state = (extra: Partial<TwitchState>): TwitchState => ({
   ...extra,
 })
 
+const UNAVAILABLE = { status: 'unavailable', message: 'synthetic network down' } as const
+
 const AGAIN = 'Tap again to sign out'
 
 /** Past the 400 ms in which a second tap counts as a bounce. */
@@ -196,6 +198,36 @@ describe('EventsPanel', () => {
       expect(within(region).queryByRole('alert')).toBeNull()
     },
   )
+
+  it('keeps events and Sign out under a Reconnecting strip while Twitch is unavailable', () => {
+    const region = show(state({ auth: UNAVAILABLE, events: [event(1)] }))
+    const strip = within(region).getByRole('status')
+    expect(within(strip).getByText('Reconnecting')).toBeInTheDocument()
+    expect(within(strip).getByText('synthetic network down')).toBeInTheDocument()
+    expect(within(region).getByText('viewer_1')).toBeInTheDocument()
+    expect(within(region).queryByText('Twitch is unavailable')).toBeNull()
+    expect(within(region).queryByText(/Signed in as/)).toBeNull()
+    signOutTwice()
+  })
+
+  it('keeps the list, and an armed Sign out, through an outage', () => {
+    const { rerender } = render(<EventsPanel twitch={state({ events: [event(1)] })} />)
+    const row = screen.getByText('viewer_1')
+    fireEvent.click(screen.getByRole('button', { name: 'Sign out' }))
+    rerender(<EventsPanel twitch={state({ auth: UNAVAILABLE, events: [event(1)] })} />)
+    expect(screen.getByText('viewer_1')).toBe(row)
+    expect(screen.getByRole('button', { name: AGAIN })).toBeInTheDocument()
+    rerender(<EventsPanel twitch={state({ events: [event(1)] })} />)
+    expect(screen.getByText('viewer_1')).toBe(row)
+    expect(screen.queryByText('Reconnecting')).toBeNull()
+  })
+
+  it("leaves chat's refused removals to the Chat panel", () => {
+    const region = show(
+      state({ refused: [{ subscription: 'channel.chat.clear', reason: 'synthetic reason' }] }),
+    )
+    expect(within(region).queryByText(/won't show/)).toBeNull()
+  })
 
   it("drops a rejected sign-out's alert once the sign-in state moves on", async () => {
     vi.mocked(api.twitchSignOut).mockRejectedValueOnce('synthetic refusal')

@@ -1,6 +1,6 @@
 //! How chat lines and events join the published state.
 
-use super::eventsub::Item;
+use super::eventsub::{Item, Removal};
 use super::{EventKind, TwitchState};
 
 /// Chat lines kept, oldest first.
@@ -9,12 +9,34 @@ pub const CHAT_LIMIT: usize = 200;
 /// burst of follows never drops a raid or a gift.
 pub const EVENTS_LIMIT: usize = 50;
 
-/// Add `item` to `state`; `false` when it is already there (EventSub can
-/// deliver a message twice) and nothing changed.
+/// Take the lines `removal` names out of the chat and remember their IDs, also
+/// one for a line that has not arrived; `false` when nothing changed.
+fn remove(state: &mut TwitchState, removal: Removal) -> bool {
+    let known = |id: &String| state.removed.contains(id);
+    let gone: Vec<String> = match &removal {
+        Removal::Line(id) => (!known(id)).then(|| id.clone()).into_iter().collect(),
+        Removal::User(user_id) => state
+            .chat
+            .iter()
+            .filter(|line| line.user_id == *user_id)
+            .map(|line| line.id.clone())
+            .collect(),
+        Removal::All => state.chat.iter().map(|line| line.id.clone()).collect(),
+    };
+    state.chat.retain(|line| !gone.contains(&line.id));
+    let changed = !gone.is_empty();
+    state.removed.extend(gone);
+    let excess = state.removed.len().saturating_sub(CHAT_LIMIT);
+    state.removed.drain(..excess);
+    changed
+}
+
+/// Bring `item` into `state`; `false` when nothing changed: it is already there
+/// (EventSub can deliver a message twice), or a chat line moderation removed.
 pub fn add(state: &mut TwitchState, item: Item) -> bool {
     match item {
         Item::Chat(line) => {
-            if state.chat.iter().any(|c| c.id == line.id) {
+            if state.chat.iter().any(|c| c.id == line.id) || state.removed.contains(&line.id) {
                 return false;
             }
             state.chat.push(line);
@@ -36,6 +58,7 @@ pub fn add(state: &mut TwitchState, item: Item) -> bool {
                 *kept <= EVENTS_LIMIT
             });
         }
+        Item::Removal(removal) => return remove(state, removal),
     }
     true
 }
@@ -46,13 +69,40 @@ mod tests {
     use super::*;
 
     fn chat(id: usize) -> Item {
+        chat_from("2002", id)
+    }
+
+    fn chat_from(user_id: &str, id: usize) -> Item {
         Item::Chat(ChatMessage {
             id: format!("c{id}"),
+            user_id: user_id.into(),
             user: "viewer".into(),
             color: None,
             text: format!("line {id}"),
+            mention: false,
             at_ms: id as i64,
         })
+    }
+
+    fn delete(id: usize) -> Item {
+        Item::Removal(Removal::Line(format!("c{id}")))
+    }
+
+    fn ids(state: &TwitchState) -> Vec<&str> {
+        state.chat.iter().map(|line| line.id.as_str()).collect()
+    }
+
+    /// Lines 1 to 4, odd ones from 2002 and even ones from 3003, and an event.
+    fn busy() -> TwitchState {
+        let mut state = state();
+        for id in 1..=4 {
+            add(
+                &mut state,
+                chat_from(if id % 2 == 1 { "2002" } else { "3003" }, id),
+            );
+        }
+        add(&mut state, event(1));
+        state
     }
 
     fn event(id: usize) -> Item {
@@ -151,5 +201,72 @@ mod tests {
         assert!(!add(&mut state, chat(1)));
         assert!(!add(&mut state, event(1)));
         assert_eq!(state, before);
+    }
+
+    #[test]
+    fn a_delete_removes_its_line_only() {
+        let mut state = busy();
+        assert!(add(&mut state, delete(2)));
+        assert_eq!(ids(&state), ["c1", "c3", "c4"]);
+        assert_eq!(state.events.len(), 1);
+    }
+
+    #[test]
+    fn a_user_clear_removes_every_line_of_theirs_and_no_one_elses() {
+        let mut state = busy();
+        assert!(add(&mut state, Item::Removal(Removal::User("2002".into()))));
+        assert_eq!(ids(&state), ["c2", "c4"]);
+        assert_eq!(state.events.len(), 1);
+        // Someone with no lines here: nothing to do.
+        assert!(!add(
+            &mut state,
+            Item::Removal(Removal::User("4004".into()))
+        ));
+        assert_eq!(ids(&state), ["c2", "c4"]);
+        // They may chat again after a timeout.
+        assert!(add(&mut state, chat_from("2002", 5)));
+        assert_eq!(ids(&state), ["c2", "c4", "c5"]);
+    }
+
+    #[test]
+    fn a_chat_clear_removes_every_line_and_no_event() {
+        let mut state = busy();
+        assert!(add(&mut state, Item::Removal(Removal::All)));
+        assert!(state.chat.is_empty());
+        assert_eq!(state.events.len(), 1);
+        assert!(!add(&mut state, Item::Removal(Removal::All)));
+    }
+
+    #[test]
+    fn a_removed_line_delivered_again_stays_removed() {
+        let mut state = busy();
+        add(&mut state, delete(1));
+        add(&mut state, Item::Removal(Removal::User("3003".into())));
+        add(&mut state, Item::Removal(Removal::All));
+        for id in 1..=4 {
+            assert!(!add(&mut state, chat(id)), "c{id}");
+        }
+        assert!(state.chat.is_empty());
+    }
+
+    #[test]
+    fn a_delete_that_beats_its_line_still_removes_it() {
+        // Separate subscriptions: a bot's delete can arrive first.
+        let mut state = state();
+        assert!(add(&mut state, delete(1)));
+        assert!(!add(&mut state, delete(1)));
+        assert!(!add(&mut state, chat(1)));
+        assert!(add(&mut state, chat(2)));
+        assert_eq!(ids(&state), ["c2"]);
+    }
+
+    #[test]
+    fn only_the_latest_removals_are_remembered() {
+        let mut state = state();
+        for id in 0..CHAT_LIMIT + 5 {
+            add(&mut state, delete(id));
+        }
+        assert_eq!(state.removed.len(), CHAT_LIMIT);
+        assert_eq!(state.removed.first().unwrap(), "c5");
     }
 }

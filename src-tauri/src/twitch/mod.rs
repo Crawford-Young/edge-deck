@@ -113,10 +113,15 @@ pub enum Auth {
 #[serde(rename_all = "camelCase")]
 pub struct ChatMessage {
     pub id: String,
+    /// The chatter's Twitch ID, for a clear of all their lines.
+    #[serde(skip)]
+    pub user_id: String,
     pub user: String,
     /// The chatter's name colour (`#RRGGBB`), when they set one.
     pub color: Option<String>,
     pub text: String,
+    /// It names the signed-in user.
+    pub mention: bool,
     pub at_ms: i64,
 }
 
@@ -166,6 +171,10 @@ pub struct TwitchState {
     pub viewers: Option<u64>,
     /// Subscriptions the current session was refused, in request order.
     pub refused: Vec<Refusal>,
+    /// IDs of the last `feed::CHAT_LIMIT` lines moderation removed, oldest
+    /// first, so one delivered late or twice stays out.
+    #[serde(skip)]
+    pub removed: Vec<String>,
 }
 
 impl TwitchState {
@@ -177,6 +186,7 @@ impl TwitchState {
             events: Vec::new(),
             viewers: None,
             refused: Vec::new(),
+            removed: Vec::new(),
         }
     }
 }
@@ -274,9 +284,11 @@ mod tests {
             },
             chat: vec![ChatMessage {
                 id: "c1".into(),
+                user_id: "2002".into(),
                 user: "viewer_one".into(),
                 color: None,
                 text: "hello".into(),
+                mention: true,
                 at_ms: 5,
             }],
             events: vec![StreamEvent {
@@ -291,12 +303,14 @@ mod tests {
                 subscription: "channel.follow".into(),
                 reason: "missing scope".into(),
             }],
+            removed: vec!["c0".into()],
         };
         assert_eq!(
             serde_json::to_value(&state).unwrap(),
             json!({
                 "auth":{"status":"signed-in","login":"synthetic_streamer"},
-                "chat":[{"id":"c1","user":"viewer_one","color":null,"text":"hello","atMs":5}],
+                "chat":[{"id":"c1","user":"viewer_one","color":null,"text":"hello",
+                    "mention":true,"atMs":5}],
                 "events":[{"id":"e1","kind":"resub","user":"viewer_two",
                     "detail":"Tier 1, 3 months","atMs":6}],
                 "viewers":12,
