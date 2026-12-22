@@ -177,6 +177,10 @@ const MEASURED_EM = [
 ]
 
 describe('labelTextPx', () => {
+  it("bounds Geist's slash, measured 0.508em", () => {
+    expect(labelTextPx('/')).toBeGreaterThanOrEqual(0.508 * LABEL_FONT_PX)
+  })
+
   it('bounds every printable ASCII glyph as measured in five sans fonts at 18px', () => {
     expect(MEASURED_EM).toHaveLength(ASCII.length)
     ;[...ASCII].forEach((c, i) => {

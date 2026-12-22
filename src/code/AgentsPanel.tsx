@@ -20,27 +20,37 @@ interface AgentsPanelProps {
   loading?: boolean
 }
 
-/** The one line the Cloud tab shows beside the switch, or null when the roster is fine. */
-function cloudNote(cloud: CloudData, now: number): string | null {
+/** The line beside the switch: words that may truncate, then a roster age that never does. */
+interface Note {
+  text: string
+  aged?: { before: string; value: string }
+}
+
+/** What the Cloud tab says beside the switch, or null when the roster is fine. */
+function cloudNote(cloud: CloudData, now: number): Note | null {
+  const aged = (before: string, writtenAtMs: number) => ({
+    before,
+    value: age(now - writtenAtMs),
+  })
   switch (cloud.status) {
     case 'off':
-      return 'Reading the cloud roster…'
+      return { text: 'Reading the cloud roster…' }
     case 'unavailable': {
-      const why =
+      const text =
         cloud.reason === null
           ? 'Cloud roster unavailable'
           : `Cloud roster unavailable: ${cloud.reason}`
       // A failed read still draws the last good roster, so say how old it is.
       return cloud.writtenAtMs === null
-        ? why
-        : `${why} · roster from ${age(now - cloud.writtenAtMs)} ago`
+        ? { text }
+        : { text, aged: aged(' · roster from ', cloud.writtenAtMs) }
     }
     case 'stale':
       return cloud.writtenAtMs === null
-        ? 'Roster is stale'
-        : `Roster from ${age(now - cloud.writtenAtMs)} ago`
+        ? { text: 'Roster is stale' }
+        : { text: '', aged: aged('Roster from ', cloud.writtenAtMs) }
     case 'ok':
-      return cloud.islands.length === 0 ? 'No cloud sessions' : null
+      return cloud.islands.length === 0 ? { text: 'No cloud sessions' } : null
   }
 }
 
@@ -79,14 +89,8 @@ export function AgentsPanel({ islands, liveAgents, cloud, loading = false }: Age
   const localCount = isDense(total)
     ? `${total} total · ${working} working · ${finished} finished · ${depth} deep`
     : String(liveAgents)
-  const note =
-    tab === 'cloud'
-      ? cloudNote(cloud, now)
-      : total > 0
-        ? null
-        : loading
-          ? 'Loading…'
-          : 'No agents running'
+  const localNote = total > 0 ? null : { text: loading ? 'Loading…' : 'No agents running' }
+  const note: Note | null = tab === 'cloud' ? cloudNote(cloud, now) : localNote
   const cloudNodes = cloud.islands.some((i) => i.nodes.length > 0)
 
   return (
@@ -127,12 +131,14 @@ export function AgentsPanel({ islands, liveAgents, cloud, loading = false }: Age
           <ToggleGroupItem value="local">Local</ToggleGroupItem>
         </ToggleGroup>
         {note !== null && (
-          <p
-            className={`min-w-0 truncate text-xl text-muted-foreground ${
-              tab === 'cloud' ? 'font-mono tabular-nums' : ''
-            }`}
-          >
-            {note}
+          <p className="flex min-w-0 text-xl text-muted-foreground">
+            <span className="min-w-0 truncate">{note.text}</span>
+            {note.aged !== undefined && (
+              <span className="shrink-0 whitespace-pre">
+                {note.aged.before}
+                <span className="font-mono tabular-nums">{note.aged.value}</span> ago
+              </span>
+            )}
           </p>
         )}
       </div>

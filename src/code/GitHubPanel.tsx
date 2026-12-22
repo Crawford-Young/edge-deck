@@ -43,8 +43,9 @@ function Row({ item, children }: { item: PullRequest | GithubIssue; children?: R
   return (
     <li className="flex min-h-24 flex-col justify-center gap-2 rounded-lg border border-border bg-background p-4">
       <div className="flex items-center justify-between gap-3">
-        <span className="min-w-0 truncate font-mono text-[22px] tabular-nums text-muted-foreground">
-          {`${item.repo}#${item.number}`}
+        <span className="flex min-w-0 font-mono text-[22px] tabular-nums text-muted-foreground">
+          <span className="min-w-0 truncate">{item.repo}</span>
+          <span className="shrink-0">{`#${item.number}`}</span>
         </span>
         <div className="flex shrink-0 gap-2">{children}</div>
       </div>
@@ -58,7 +59,7 @@ export function GitHubPanel() {
   const { status, prs, issues } = useGithub()
   const listed = status === 'ok' && prs.length + issues.length > 0
   const count = status === 'ok' && (
-    <span className="normal-case">
+    <span className="font-mono tabular-nums normal-case">
       {`${plural(prs.length, 'PR', 'PRs')} · ${plural(issues.length, 'issue', 'issues')}`}
     </span>
   )

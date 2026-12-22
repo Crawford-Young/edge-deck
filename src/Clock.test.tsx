@@ -13,6 +13,12 @@ afterEach(() => {
 })
 
 describe('Clock', () => {
+  it('sets the time in mono tabular figures', () => {
+    vi.setSystemTime(at(9, 5))
+    render(<Clock />)
+    expect(screen.getByRole('time')).toHaveClass('font-mono', 'tabular-nums')
+  })
+
   it('shows the time over AM, with an ISO dateTime and no seconds', () => {
     vi.setSystemTime(at(9, 5, 30))
     render(<Clock />)

@@ -1,4 +1,5 @@
 import { Badge, StatTile } from '@crawfordyoung/ui'
+import type { ReactNode } from 'react'
 import type { ObsHealth, ObsState } from '../api'
 import { Panel } from '../code/Panel'
 import { runningTime } from '../code/format'
@@ -11,6 +12,10 @@ const TILE = '[&>dt]:text-lg [&>dd]:text-3xl'
 
 const count = new Intl.NumberFormat('en-US')
 
+const figure = (value: ReactNode) => (
+  <span className="font-mono whitespace-nowrap tabular-nums">{value}</span>
+)
+
 function Tiles({
   health,
   streaming,
@@ -21,19 +26,25 @@ function Tiles({
   viewers: number | null
 }) {
   const dropping = health.droppedPct > health.droppedWarnPct
-  const live = (value: string) => (streaming ? { value } : { unavailable: NOT_LIVE })
+  const live = (value: ReactNode) =>
+    streaming ? { value: figure(value) } : { unavailable: NOT_LIVE }
   return (
     <div className="grid grid-cols-2 gap-3">
       <StatTile className={TILE} label="Uptime" {...live(runningTime(health.uptimeMs))} />
       <StatTile
         className={TILE}
         label="Viewers"
-        value={viewers === null ? UNKNOWN : count.format(viewers)}
+        value={figure(viewers === null ? UNKNOWN : count.format(viewers))}
       />
       <StatTile
         className={TILE}
         label="Bitrate"
-        {...live(`${count.format(Math.round(health.bitrateKbps))} kb/s`)}
+        // The unit is smaller so five digits still fit the tile.
+        {...live(
+          <>
+            {count.format(Math.round(health.bitrateKbps))} <span className="text-xl">kb/s</span>
+          </>,
+        )}
       />
       <StatTile
         className={`${TILE} ${streaming && dropping ? 'border-warning' : ''}`}
@@ -47,11 +58,11 @@ function Tiles({
           ) : undefined
         }
       />
-      <StatTile className={TILE} label="CPU" value={`${health.cpuPct.toFixed(1)}%`} />
+      <StatTile className={TILE} label="CPU" value={figure(`${health.cpuPct.toFixed(1)}%`)} />
       <StatTile
         className={TILE}
         label="Render lag"
-        value={`${health.renderSkippedPct.toFixed(1)}%`}
+        value={figure(`${health.renderSkippedPct.toFixed(1)}%`)}
         hint={
           <span className="text-lg text-muted-foreground">
             Avg render{' '}

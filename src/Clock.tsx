@@ -17,7 +17,7 @@ export function Clock() {
   return (
     <time
       dateTime={now.toISOString()}
-      className="flex flex-col items-center font-semibold tabular-nums"
+      className="flex flex-col items-center font-mono font-semibold tabular-nums"
     >
       <span className="text-3xl">{`${hours % 12 || 12}:${minutes}`}</span>
       <span className="text-base text-muted-foreground">{hours < 12 ? 'AM' : 'PM'}</span>
