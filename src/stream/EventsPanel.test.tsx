@@ -28,11 +28,15 @@ const state = (extra: Partial<TwitchState>): TwitchState => ({
 
 const AGAIN = 'Tap again to sign out'
 
+/** Past the 400 ms in which a second tap counts as a bounce. */
+const settle = () => act(() => vi.advanceTimersByTime(500))
+
 const signOutTwice = () => {
   fireEvent.click(screen.getByRole('button', { name: 'Sign out' }))
   expect(api.twitchSignOut).not.toHaveBeenCalled()
   const confirm = screen.getByRole('button', { name: AGAIN })
   expect(confirm.className).toMatch(TOUCH)
+  settle()
   fireEvent.click(confirm)
   expect(api.twitchSignOut).toHaveBeenCalledTimes(1)
 }
@@ -47,6 +51,7 @@ afterEach(() => {
 })
 
 beforeEach(() => {
+  vi.useFakeTimers()
   vi.resetAllMocks()
   vi.mocked(api.twitchSignOut).mockResolvedValue(undefined)
 })
@@ -178,6 +183,7 @@ describe('EventsPanel', () => {
       const region = show(state({ auth }))
       const tap = async () => {
         fireEvent.click(within(region).getByRole('button', { name: 'Sign out' }))
+        settle()
         await act(async () => {
           fireEvent.click(within(region).getByRole('button', { name: AGAIN }))
         })
@@ -196,6 +202,7 @@ describe('EventsPanel', () => {
     const unavailable = { status: 'unavailable', message: 'synthetic session dropped' } as const
     const { rerender } = render(<EventsPanel twitch={state({ auth: unavailable })} />)
     fireEvent.click(screen.getByRole('button', { name: 'Sign out' }))
+    settle()
     await act(async () => {
       fireEvent.click(screen.getByRole('button', { name: AGAIN }))
     })
@@ -234,7 +241,6 @@ describe('EventsPanel', () => {
   )
 
   it('disarms Sign out once the confirm window has passed', () => {
-    vi.useFakeTimers()
     show(state({}))
     fireEvent.click(screen.getByRole('button', { name: 'Sign out' }))
     act(() => vi.advanceTimersByTime(CONFIRM_MS))
@@ -257,9 +263,37 @@ describe('EventsPanel', () => {
     vi.mocked(api.twitchSignOut).mockRejectedValueOnce('synthetic refusal')
     const region = show(state({ events: [event(1)] }))
     signOutTwice()
-    const alert = await within(region).findByRole('alert')
+    await act(async () => {})
+    const alert = within(region).getByRole('alert')
     expect(alert.closest(SCROLL_BOX)).toBeNull()
   })
+
+  it.each([
+    { status: 'signed-in', login: 'synthetic_streamer' },
+    { status: 'unavailable', message: 'synthetic session dropped' },
+  ] as const)(
+    'brings the whole Sign out back into view once a rejection shows while $status',
+    async (auth) => {
+      const seen: { target: Element; alerted: boolean }[] = []
+      const scroll = vi.spyOn(Element.prototype, 'scrollIntoView').mockImplementation(function (
+        this: Element,
+      ) {
+        seen.push({ target: this, alerted: screen.queryByRole('alert') !== null })
+      })
+      vi.mocked(api.twitchSignOut).mockRejectedValueOnce('synthetic refusal')
+      const region = show(state({ auth, events: [event(1)] }))
+      signOutTwice()
+      expect(seen).toEqual([])
+      await act(async () => {})
+      // The alert takes its room first, or the scroll would be undone by it.
+      expect(seen.map((s) => s.alerted)).toEqual([true])
+      expect(seen[0]?.target).toContainElement(
+        within(region).getByRole('button', { name: 'Sign out' }),
+      )
+      expect(scroll).toHaveBeenCalledWith({ block: 'nearest' })
+      scroll.mockRestore()
+    },
+  )
 
   it('hands scrolling to the list once signed in: the panel body stops scrolling', () => {
     const region = show(state({}))

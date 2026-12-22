@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react'
+import { useLayoutEffect, useRef, type ReactNode } from 'react'
 import { twitchSignOut, type TwitchAuth, type TwitchState } from '../api'
 import { Panel } from '../code/Panel'
 import { CommandAlert } from './CommandAlert'
@@ -14,11 +14,24 @@ const SIGN_OUT_STATES: ReadonlySet<TwitchAuth['status']> = new Set(['unavailable
 /**
  * The account and its touch-sized Sign out, which takes two taps. It sits at the end of what
  * it belongs to, scrolling with it, so it takes no room from the events. The padding keeps
- * the button's 4px focus ring inside the scroller, which clips.
+ * the button's 4px focus ring inside the scroller, which clips. `failed` scrolls it back into
+ * view, since the pinned alert takes its room from the scroller.
  */
-function SignOutRow({ onSignOut, children }: { onSignOut: () => void; children?: ReactNode }) {
+function SignOutRow({
+  failed,
+  onSignOut,
+  children,
+}: {
+  failed: boolean
+  onSignOut: () => void
+  children?: ReactNode
+}) {
+  const row = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    if (failed) row.current?.scrollIntoView({ block: 'nearest' })
+  }, [failed])
   return (
-    <div className="mt-3 flex items-center justify-between gap-4 p-1">
+    <div ref={row} className="mt-3 flex items-center justify-between gap-4 p-1">
       {children ?? <span />}
       <ConfirmButton
         label="Sign out"
@@ -53,7 +66,7 @@ function Events({ twitch }: { twitch: TwitchState }) {
           <Refusals refused={twitch.refused.filter((r) => r.subscription !== CHAT_SUBSCRIPTION)} />
           <div className="flex min-h-0 flex-1 flex-col">
             <EventList events={twitch.events}>
-              <SignOutRow onSignOut={signOut}>
+              <SignOutRow failed={error !== null} onSignOut={signOut}>
                 <p className="min-w-0 truncate text-xl text-muted-foreground">
                   Signed in as <span className="font-semibold text-foreground">{auth.login}</span>
                 </p>
@@ -64,7 +77,9 @@ function Events({ twitch }: { twitch: TwitchState }) {
       ) : (
         <div className="flex flex-col gap-4">
           <TwitchSignIn auth={auth} />
-          {SIGN_OUT_STATES.has(auth.status) && <SignOutRow onSignOut={signOut} />}
+          {SIGN_OUT_STATES.has(auth.status) && (
+            <SignOutRow failed={error !== null} onSignOut={signOut} />
+          )}
         </div>
       )}
     </Panel>
