@@ -48,6 +48,33 @@ pub struct Input {
     pub muted: bool,
 }
 
+/// An output on its way up or down.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Pending {
+    Starting,
+    Stopping,
+}
+
+/// One of the two OBS outputs edge-deck starts and stops.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Output {
+    Stream,
+    Record,
+}
+
+impl Output {
+    /// How a refused or unconfirmed start or stop reads in the panel.
+    fn failed(self, pending: Pending) -> &'static str {
+        match (self, pending) {
+            (Self::Stream, Pending::Starting) => "Couldn't start the stream",
+            (Self::Stream, Pending::Stopping) => "Couldn't end the stream",
+            (Self::Record, Pending::Starting) => "Couldn't start the recording",
+            (Self::Record, Pending::Stopping) => "Couldn't stop the recording",
+        }
+    }
+}
+
 /// Once-a-second stream health from `GetStats` and `GetStreamStatus`.
 #[derive(Debug, Clone, Copy, PartialEq, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -81,7 +108,14 @@ pub struct ObsState {
     pub streaming: bool,
     /// OBS lost the streaming server and is trying to get it back.
     pub reconnecting: bool,
+    /// OBS's recording is running, paused included.
     pub recording: bool,
+    /// A start or end of the stream that OBS has not confirmed yet.
+    pub stream_pending: Option<Pending>,
+    /// The same for the recording.
+    pub record_pending: Option<Pending>,
+    /// Why the last command failed, in words for the panel; gone on the next success.
+    pub refusal: Option<String>,
     /// Scene names in the current collection, in OBS's list order (top first).
     pub scenes: Vec<String>,
     pub program_scene: Option<String>,
@@ -123,7 +157,9 @@ mod tests {
     fn starts_off_with_nothing_known() {
         assert_eq!(
             to_json(&ObsState::default()),
-            json!({"connection":"off","streaming":false,"reconnecting":false,"recording":false,"scenes":[],
+            json!({"connection":"off","streaming":false,"reconnecting":false,
+                "recording":false,"streamPending":null,
+                "recordPending":null,"refusal":null,"scenes":[],
                 "programScene":null,"mic":null,"desktop":null,"health":null})
         );
     }
@@ -151,6 +187,9 @@ mod tests {
             streaming: true,
             reconnecting: true,
             recording: true,
+            stream_pending: Some(Pending::Stopping),
+            record_pending: Some(Pending::Starting),
+            refusal: Some("synthetic refusal".into()),
             scenes: vec!["Synthetic A".into(), "Synthetic B".into()],
             program_scene: Some("Synthetic B".into()),
             mic: Some(Input {
@@ -172,6 +211,7 @@ mod tests {
         assert_eq!(
             to_json(&state),
             json!({"connection":"connected","streaming":true,"reconnecting":true,"recording":true,
+                "streamPending":"stopping","recordPending":"starting","refusal":"synthetic refusal",
                 "scenes":["Synthetic A","Synthetic B"],"programScene":"Synthetic B",
                 "mic":{"name":"Mic Placeholder","muted":true},"desktop":null,
                 "health":{"cpuPct":4.5,"renderMs":1.25,"renderSkippedPct":0.5,"droppedPct":2.0,

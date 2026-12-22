@@ -5,7 +5,7 @@ use base64::engine::general_purpose::STANDARD;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use super::Command;
+use super::{Command, Output, Pending};
 
 /// `EventSubscription` bits: General, Config (carries
 /// `CurrentSceneCollectionChanged`), Scenes, Inputs and Outputs.
@@ -15,6 +15,12 @@ pub const AUTH_FAILED_CLOSE: u16 = 4009;
 /// The only RPC version obs-websocket v5 speaks.
 pub const RPC_VERSION: u64 = 1;
 
+/// `ObsOutputState`: the output is on its way up or down. Both come with
+/// `outputActive: false`, though a stopping output is still up.
+const OUTPUT_STARTING: &str = "OBS_WEBSOCKET_OUTPUT_STARTING";
+const OUTPUT_STOPPING: &str = "OBS_WEBSOCKET_OUTPUT_STOPPING";
+/// `ObsOutputState`: a paused recording, `outputActive: false` but still open.
+const OUTPUT_PAUSED: &str = "OBS_WEBSOCKET_OUTPUT_PAUSED";
 /// `ObsOutputState`: the output lost its server and is reconnecting. It comes
 /// with `outputActive: false`, though the output is still up and
 /// `GetStreamStatus` answers `outputActive: true` for it.
@@ -74,10 +80,7 @@ pub enum Incoming {
         desktop: Option<String>,
     },
     /// A `GetInputMute` response or an `InputMuteStateChanged` event.
-    Muted {
-        input: String,
-        muted: bool,
-    },
+    Muted { input: String, muted: bool },
     /// `StreamStateChanged`, but for the reconnecting state.
     Streaming(bool),
     /// `StreamStateChanged` with `OBS_WEBSOCKET_OUTPUT_RECONNECTING`.
@@ -94,9 +97,18 @@ pub enum Incoming {
     ScenesChanged,
     /// `InputCreated`, `InputRemoved` or `InputNameChanged`: the special inputs may differ.
     InputsChanged,
-    /// Anything else, including failed requests and malformed text.
     /// OBS is shutting down, which ends its outputs.
     Exiting,
+    /// An output is on its way up or down (`StreamStateChanged`, `RecordStateChanged`).
+    Pending(Output, Pending),
+    /// OBS took a webview command. For an output that is not yet a start or a stop.
+    Accepted,
+    /// OBS refused a webview command; `output` is the one it was for, if any.
+    Refused {
+        output: Option<Output>,
+        message: String,
+    },
+    /// Anything else, including failed reads and malformed text.
     Ignored,
 }
 
@@ -127,9 +139,21 @@ fn scene_names(scenes: &Value) -> Vec<String> {
     named.into_iter().map(|(_, name)| name).collect()
 }
 
+/// `StreamStateChanged` or `RecordStateChanged`, read from `outputState` where
+/// `outputActive` alone misleads.
+fn output_changed(output: Output, data: &Value) -> Incoming {
+    let active = data["outputActive"].as_bool();
+    match (output, data["outputState"].as_str()) {
+        (_, Some(OUTPUT_STARTING)) => Incoming::Pending(output, Pending::Starting),
+        (_, Some(OUTPUT_STOPPING)) => Incoming::Pending(output, Pending::Stopping),
+        (Output::Stream, Some(OUTPUT_RECONNECTING)) => Incoming::Reconnecting,
+        (Output::Record, Some(OUTPUT_PAUSED)) => Incoming::Recording(true),
+        (Output::Stream, _) => active.map_or(Incoming::Ignored, Incoming::Streaming),
+        (Output::Record, _) => active.map_or(Incoming::Ignored, Incoming::Recording),
+    }
+}
+
 fn parse_event(kind: &str, data: &Value) -> Incoming {
-    let flag =
-        |value: &Value, make: fn(bool) -> Incoming| value.as_bool().map_or(Incoming::Ignored, make);
     match kind {
         "CurrentProgramSceneChanged" => {
             text(&data["sceneName"]).map_or(Incoming::Ignored, Incoming::ProgramScene)
@@ -138,17 +162,53 @@ fn parse_event(kind: &str, data: &Value) -> Incoming {
             (Some(input), Some(muted)) => Incoming::Muted { input, muted },
             _ => Incoming::Ignored,
         },
-        "StreamStateChanged" if data["outputState"] == OUTPUT_RECONNECTING => {
-            Incoming::Reconnecting
-        }
-        "StreamStateChanged" => flag(&data["outputActive"], Incoming::Streaming),
-        "RecordStateChanged" => flag(&data["outputActive"], Incoming::Recording),
+        "StreamStateChanged" => output_changed(Output::Stream, data),
+        "RecordStateChanged" => output_changed(Output::Record, data),
         "CurrentSceneCollectionChanged" => Incoming::CollectionChanged,
         "SceneListChanged" | "SceneNameChanged" => Incoming::ScenesChanged,
         "InputCreated" | "InputRemoved" | "InputNameChanged" => Incoming::InputsChanged,
         "ExitStarted" => Incoming::Exiting,
         _ => Incoming::Ignored,
     }
+}
+
+/// What a webview command's request is for, and how its refusal reads; `None`
+/// for the watcher's own reads.
+fn command_target(kind: &str) -> Option<(Option<Output>, &'static str)> {
+    let output = |output: Output, pending| Some((Some(output), output.failed(pending)));
+    match kind {
+        "SetCurrentProgramScene" => Some((None, "Couldn't switch the scene")),
+        "SetInputMute" => Some((None, "Couldn't change the mute")),
+        "StartStream" => output(Output::Stream, Pending::Starting),
+        "StopStream" => output(Output::Stream, Pending::Stopping),
+        "StartRecord" => output(Output::Record, Pending::Starting),
+        "StopRecord" => output(Output::Record, Pending::Stopping),
+        _ => None,
+    }
+}
+
+/// OBS's own words for a refusal, else its `RequestStatus` code in ours.
+fn refusal_reason(status: &Value) -> String {
+    match (status["comment"].as_str(), status["code"].as_u64()) {
+        (Some(comment), _) if !comment.is_empty() => comment.to_owned(),
+        (_, Some(207)) => "OBS isn't ready, try again".into(),
+        (_, Some(500)) => "it's already running".into(),
+        (_, Some(501)) => "it isn't running".into(),
+        (_, code) => format!("OBS error {}", code.unwrap_or(0)),
+    }
+}
+
+/// A response to a webview command; `None` when it answers one of our reads.
+fn command_reply(kind: &str, status: &Value) -> Option<Incoming> {
+    let (output, failed) = command_target(kind)?;
+    Some(if status["result"] == true {
+        Incoming::Accepted
+    } else {
+        Incoming::Refused {
+            output,
+            message: format!("{failed}: {}", refusal_reason(status)),
+        }
+    })
 }
 
 fn parse_response(kind: &str, id: &str, data: &Value) -> Incoming {
@@ -212,11 +272,19 @@ pub fn parse_incoming(text: &str) -> Incoming {
         }
         Some(2) => Incoming::Identified,
         Some(5) => parse_event(d["eventType"].as_str().unwrap_or(""), &d["eventData"]),
-        Some(7) if d["requestStatus"]["result"] == true => parse_response(
-            d["requestType"].as_str().unwrap_or(""),
-            d["requestId"].as_str().unwrap_or(""),
-            &d["responseData"],
-        ),
+        Some(7) => {
+            let kind = d["requestType"].as_str().unwrap_or("");
+            let status = &d["requestStatus"];
+            match command_reply(kind, status) {
+                Some(reply) => reply,
+                None if status["result"] == true => parse_response(
+                    kind,
+                    d["requestId"].as_str().unwrap_or(""),
+                    &d["responseData"],
+                ),
+                None => Incoming::Ignored,
+            }
+        }
         _ => Incoming::Ignored,
     }
 }
@@ -441,6 +509,98 @@ mod tests {
     }
 
     #[test]
+    fn an_output_in_transition_or_paused_is_read_from_its_state() {
+        // obs-websocket sends `outputActive: false` with every one of these.
+        let output = |kind: &str, state: &str| {
+            let state = format!("OBS_WEBSOCKET_OUTPUT_{state}");
+            event(kind, json!({"outputActive":false,"outputState":state}))
+        };
+        for (kind, which) in [
+            ("StreamStateChanged", Output::Stream),
+            ("RecordStateChanged", Output::Record),
+        ] {
+            for (state, pending) in [
+                ("STARTING", Pending::Starting),
+                ("STOPPING", Pending::Stopping),
+            ] {
+                assert_eq!(output(kind, state), Incoming::Pending(which, pending));
+            }
+        }
+        assert_eq!(
+            output("RecordStateChanged", "PAUSED"),
+            Incoming::Recording(true)
+        );
+    }
+
+    fn reply(kind: &str, status: Value) -> Incoming {
+        parse_incoming(
+            &json!({"op":7,"d":{"requestType":kind,"requestId":"x","requestStatus":status}})
+                .to_string(),
+        )
+    }
+
+    #[test]
+    fn a_refused_command_says_what_failed_and_why() {
+        let cases = [
+            (
+                "SetCurrentProgramScene",
+                None,
+                "Couldn't switch the scene: synthetic",
+            ),
+            ("SetInputMute", None, "Couldn't change the mute: synthetic"),
+            (
+                "StartStream",
+                Some(Output::Stream),
+                "Couldn't start the stream: synthetic",
+            ),
+            (
+                "StopStream",
+                Some(Output::Stream),
+                "Couldn't end the stream: synthetic",
+            ),
+            (
+                "StartRecord",
+                Some(Output::Record),
+                "Couldn't start the recording: synthetic",
+            ),
+            (
+                "StopRecord",
+                Some(Output::Record),
+                "Couldn't stop the recording: synthetic",
+            ),
+        ];
+        for (kind, output, message) in cases {
+            let status = json!({"result":false,"code":205,"comment":"synthetic"});
+            let message = message.to_owned();
+            assert_eq!(reply(kind, status), Incoming::Refused { output, message });
+            assert_eq!(
+                reply(kind, json!({"result":true,"code":100})),
+                Incoming::Accepted
+            );
+        }
+    }
+
+    #[test]
+    fn a_refusal_without_a_comment_is_named_by_its_code() {
+        for (code, why) in [
+            (207, "OBS isn't ready, try again"),
+            (500, "it's already running"),
+            (501, "it isn't running"),
+            (703, "OBS error 703"),
+        ] {
+            for status in [
+                json!({"result":false,"code":code}),
+                json!({"result":false,"code":code,"comment":""}),
+            ] {
+                let Incoming::Refused { message, .. } = reply("StopStream", status) else {
+                    panic!("not a refusal: {code}");
+                };
+                assert_eq!(message, format!("Couldn't end the stream: {why}"));
+            }
+        }
+    }
+
+    #[test]
     fn program_scene_and_mute_events() {
         assert_eq!(
             event(
@@ -625,7 +785,7 @@ mod tests {
             "requestStatus":{"result":false,"code":204}}});
         assert_eq!(parse_incoming(&failed.to_string()), Incoming::Ignored);
         assert_eq!(
-            response("SetCurrentProgramScene", "x", json!({})),
+            response("SetStudioModeEnabled", "x", json!({})),
             Incoming::Ignored
         );
         let untyped = json!({"op":7,"d":{"requestStatus":{"result":true}}});

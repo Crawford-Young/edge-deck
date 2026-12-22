@@ -54,6 +54,9 @@ export interface ObsHealth {
 }
 
 /** Everything but `connection` and `streaming` is empty unless connected. */
+/** An OBS output on its way up or down. */
+export type ObsPending = 'starting' | 'stopping'
+
 export interface ObsState {
   connection: ObsConnection
   /**
@@ -64,6 +67,12 @@ export interface ObsState {
   /** OBS lost the streaming server and is trying to get it back. */
   reconnecting: boolean
   recording: boolean
+  /** A start or end of the stream that OBS has not confirmed yet. */
+  streamPending: ObsPending | null
+  /** The same for the recording. */
+  recordPending: ObsPending | null
+  /** Why the last command failed, ready to show; null again after the next success. */
+  refusal: string | null
   /** Scene names in OBS's list order, top first. */
   scenes: string[]
   programScene: string | null

@@ -1,5 +1,5 @@
 import { Badge, Button, Toggle } from '@crawfordyoung/ui'
-import { useEffect, useId, useState, type ReactNode } from 'react'
+import { useId, type ReactNode } from 'react'
 import {
   obsRecord,
   obsSetMute,
@@ -7,16 +7,15 @@ import {
   obsStream,
   type ObsConnection,
   type ObsInput,
+  type ObsPending,
   type ObsState,
 } from '../api'
 import { Panel } from '../code/Panel'
 import { CommandAlert } from './CommandAlert'
+import { ConfirmButton } from './ConfirmButton'
 import { Notice } from './Notice'
 import { streamFlags } from './streamFlags'
 import { useCommand } from './useCommand'
-
-/** How long a first tap on End stream stays armed for the second. */
-export const END_CONFIRM_MS = 4000
 
 const BADGE = 'h-9 px-4 text-xl'
 
@@ -99,32 +98,78 @@ function MuteToggle({
   )
 }
 
-/** End stream asks for a second tap within `END_CONFIRM_MS`, then reverts. */
-function EndStreamButton({ onEnd }: { onEnd: () => void }) {
-  const [armed, setArmed] = useState(false)
-  useEffect(() => {
-    if (!armed) return
-    const timer = setTimeout(() => setArmed(false), END_CONFIRM_MS)
-    return () => clearTimeout(timer)
-  }, [armed])
+/** Wide enough for every label an output button takes, so none shifts its neighbour. */
+const OUTPUT_WIDTH = 'min-w-64'
+
+/** An output OBS is still starting or stopping: says so and takes no tap. */
+function PendingButton({ children }: { children: string }) {
   return (
+    <Button size="touch" variant="outline" disabled className={`text-xl ${OUTPUT_WIDTH}`}>
+      {children}
+    </Button>
+  )
+}
+
+const STREAM_PENDING: Record<ObsPending, string> = {
+  starting: 'Starting stream…',
+  stopping: 'Ending stream…',
+}
+const RECORD_PENDING: Record<ObsPending, string> = {
+  starting: 'Starting recording…',
+  stopping: 'Stopping recording…',
+}
+
+type Run = (command: Promise<void>) => void
+
+/** Going live and ending it each take two taps. */
+function StreamButton({ obs, run }: { obs: ObsState; run: Run }) {
+  if (obs.streamPending) return <PendingButton>{STREAM_PENDING[obs.streamPending]}</PendingButton>
+  // Keyed, so an armed button never carries over to the opposite action.
+  return obs.streaming ? (
+    <ConfirmButton
+      key="end"
+      label="End stream"
+      again="Tap again to end"
+      variant="destructive"
+      className={OUTPUT_WIDTH}
+      onConfirm={() => run(obsStream(false))}
+    />
+  ) : (
+    <ConfirmButton
+      key="start"
+      label="Start stream"
+      again="Tap again to go live"
+      className={OUTPUT_WIDTH}
+      onConfirm={() => run(obsStream(true))}
+    />
+  )
+}
+
+/** Stopping a recording takes two taps; starting one loses nothing, so it takes one. */
+function RecordButton({ obs, run }: { obs: ObsState; run: Run }) {
+  if (obs.recordPending) return <PendingButton>{RECORD_PENDING[obs.recordPending]}</PendingButton>
+  return obs.recording ? (
+    <ConfirmButton
+      label="Stop recording"
+      again="Tap again to stop"
+      variant="outline"
+      className={OUTPUT_WIDTH}
+      onConfirm={() => run(obsRecord(false))}
+    />
+  ) : (
     <Button
       size="touch"
-      variant="destructive"
-      className="min-w-56 text-xl"
-      onClick={() => {
-        // The confirming tap disarms at once, whatever OBS answers.
-        setArmed(!armed)
-        if (armed) onEnd()
-      }}
+      variant="outline"
+      className={`text-xl ${OUTPUT_WIDTH}`}
+      onClick={() => run(obsRecord(true))}
     >
-      {armed ? 'Tap again to end' : 'End stream'}
+      Start recording
     </Button>
   )
 }
 
 /** The controls of a connected OBS; `run` sends a command. */
-function Controls({ obs, run }: { obs: ObsState; run: (command: Promise<void>) => void }) {
+function Controls({ obs, run }: { obs: ObsState; run: Run }) {
   const mute = (input: string, muted: boolean) => run(obsSetMute(input, muted))
   return (
     // The padding keeps the buttons' 4px focus rings inside the scroller, which clips.
@@ -152,21 +197,8 @@ function Controls({ obs, run }: { obs: ObsState; run: (command: Promise<void>) =
         {obs.desktop && <MuteToggle label="Desktop" input={obs.desktop} onMute={mute} />}
       </Group>
       <Group title="Output">
-        {obs.streaming ? (
-          <EndStreamButton onEnd={() => run(obsStream(false))} />
-        ) : (
-          <Button size="touch" className="min-w-56 text-xl" onClick={() => run(obsStream(true))}>
-            Start stream
-          </Button>
-        )}
-        <Button
-          size="touch"
-          variant="outline"
-          className="min-w-56 text-xl"
-          onClick={() => run(obsRecord(!obs.recording))}
-        >
-          {obs.recording ? 'Stop recording' : 'Start recording'}
-        </Button>
+        <StreamButton obs={obs} run={run} />
+        <RecordButton obs={obs} run={run} />
       </Group>
     </div>
   )
@@ -178,13 +210,15 @@ function Controls({ obs, run }: { obs: ObsState; run: (command: Promise<void>) =
  * scrolling controls, so it is in view however many rows the scenes take.
  */
 function ConnectedPanel({ obs }: { obs: ObsState }) {
-  // Results arrive as `obs-state`; only a refusal needs saying here.
+  // Results arrive as `obs-state`, OBS's own refusals included; `error` is a command that
+  // never reached OBS.
   const { error, run } = useCommand()
+  const message = error ?? obs.refusal
   return (
     <Panel
       title="OBS"
       count={<Status obs={obs} />}
-      footer={error !== null && <CommandAlert>{error}</CommandAlert>}
+      footer={message !== null && <CommandAlert>{message}</CommandAlert>}
     >
       <Controls obs={obs} run={run} />
     </Panel>

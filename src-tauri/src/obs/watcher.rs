@@ -128,7 +128,7 @@ fn work(
                     }
                     Update::State(state) => {
                         failures = 0;
-                        shared.publish(state, sink);
+                        shared.publish(*state, sink);
                     }
                 },
             ),
@@ -212,7 +212,7 @@ impl Drop for Watcher {
 #[cfg(test)]
 mod tests {
     use super::super::fake_server::{self as fake, Client, FakeObs};
-    use super::super::{DROPPED_WARN_PCT, Input};
+    use super::super::{DROPPED_WARN_PCT, Input, Pending};
     use super::*;
     use serde_json::{Value, json};
     use std::sync::mpsc::RecvTimeoutError;
@@ -686,6 +686,31 @@ mod tests {
             watcher.send(Command::Record(true)),
             Err("the OBS watcher has stopped".into())
         );
+    }
+
+    #[test]
+    fn a_refused_command_reaches_the_state_and_goes_with_the_link() {
+        let obs = FakeObs::new();
+        let (watcher, rx, _config) = start(Some(Settings::new(obs.port, None)), fast());
+        let mut c = obs.accept();
+        handshake(&mut c, &rx);
+        assert_eq!(watcher.send(Command::Stream(true)), Ok(()));
+        assert_eq!(next(&rx).stream_pending, Some(Pending::Starting));
+        let sent = fake::recv(&mut c);
+        assert_eq!(sent["d"]["requestType"], "StartStream");
+        fake::send(
+            &mut c,
+            json!({"op":7,"d":{"requestType":"StartStream","requestId":sent["d"]["requestId"],
+                "requestStatus":{"result":false,"code":500}}}),
+        );
+        let state = next(&rx);
+        assert_eq!(state.stream_pending, None);
+        assert_eq!(
+            state.refusal.as_deref(),
+            Some("Couldn't start the stream: it's already running")
+        );
+        drop(c);
+        assert_eq!(next(&rx), only(Connection::Off));
     }
 
     #[test]

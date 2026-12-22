@@ -1,6 +1,6 @@
 import { FeedEventRow } from '@crawfordyoung/ui'
 import { Gem, Gift, Heart, Repeat, Star, Users, type LucideProps } from 'lucide-react'
-import type { ComponentType } from 'react'
+import type { ComponentType, ReactNode } from 'react'
 import type { TwitchEvent, TwitchEventKind } from '../api'
 import { Notice } from './Notice'
 
@@ -27,9 +27,10 @@ const KIND_LABELS: Record<TwitchEventKind, string> = {
  * Stream events, newest first, as the library's `FeedEventRow`s (kind icon, who, what,
  * and a ticking age). Rows are not tappable. It fills its slot (a flex column of bounded
  * height) and owns the scrolling, focusable so a keyboard can scroll it; its focus ring is
- * inset because the panel body clips at the same edge.
+ * inset because the panel body clips at the same edge. `children` follow the events, scrolling
+ * with them.
  */
-export function EventList({ events }: { events: TwitchEvent[] }) {
+export function EventList({ events, children }: { events: TwitchEvent[]; children?: ReactNode }) {
   return (
     <div
       tabIndex={0}
@@ -62,6 +63,7 @@ export function EventList({ events }: { events: TwitchEvent[] }) {
           })}
         </ul>
       )}
+      {children}
     </div>
   )
 }
