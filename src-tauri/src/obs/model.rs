@@ -47,8 +47,13 @@ pub struct Model {
     state: ObsState,
     stream: StreamHealth,
     last: Option<Sample>,
+    /// The byte count has gone up in this stream. Until it does, silence can be
+    /// OBS's Stream Delay, which is active with nothing sent yet.
+    has_sent: bool,
     /// When the current run of zero bitrate began.
     zero_since_ms: Option<u64>,
+    /// OBS is shutting down: its outputs are over for this connection.
+    exiting: bool,
 }
 
 /// The input named `name`, keeping a known mute state when the name is unchanged.
@@ -75,7 +80,9 @@ impl Model {
             },
             stream: StreamHealth::default(),
             last: None,
+            has_sent: false,
             zero_since_ms: None,
+            exiting: false,
         }
     }
 
@@ -87,6 +94,17 @@ impl Model {
     pub fn apply(&mut self, incoming: &Incoming, now_ms: u64) {
         let state = &mut self.state;
         match incoming {
+            Incoming::Exiting => {
+                self.exiting = true;
+                state.recording = false;
+                self.stream_stopped();
+            }
+            // A late answer from before the outputs were torn down.
+            Incoming::Streaming(_)
+            | Incoming::Reconnecting
+            | Incoming::StreamStatus(_)
+            | Incoming::Recording(_)
+                if self.exiting => {}
             Incoming::SceneList { scenes, program } => {
                 state.scenes.clone_from(scenes);
                 state.program_scene.clone_from(program);
@@ -103,6 +121,8 @@ impl Model {
             Incoming::Streaming(true) => {
                 state.streaming = true;
                 state.reconnecting = false;
+                self.restart_rate();
+                self.sync_health();
             }
             Incoming::Reconnecting => {
                 state.streaming = true;
@@ -121,22 +141,36 @@ impl Model {
         self.state.streaming = false;
         self.state.reconnecting = false;
         self.stream = StreamHealth::default();
-        self.last = None;
-        self.zero_since_ms = None;
+        self.restart_rate();
+        self.has_sent = false;
         self.sync_health();
     }
 
+    /// Judge the bitrate afresh, from the next sample on.
+    fn restart_rate(&mut self) {
+        self.last = None;
+        self.zero_since_ms = None;
+        self.stream.stalled = false;
+    }
+
     fn stream_sample(&mut self, status: &StreamStatus, now_ms: u64) {
+        if self.state.reconnecting && !status.reconnecting {
+            self.restart_rate();
+        }
         let bitrate_kbps = match self.last {
             Some(last) if status.bytes >= last.bytes => {
                 let rate =
                     bitrate_kbps(status.bytes - last.bytes, now_ms.saturating_sub(last.at_ms));
-                self.zero_since_ms =
-                    (rate < ZERO_BELOW_KBPS).then(|| self.zero_since_ms.unwrap_or(last.at_ms));
+                self.has_sent |= status.bytes > last.bytes;
+                self.zero_since_ms = (self.has_sent && rate < ZERO_BELOW_KBPS)
+                    .then(|| self.zero_since_ms.unwrap_or(last.at_ms));
                 rate
             }
-            // No rate to judge yet, so a run of zeros neither starts nor ends.
-            _ => 0.0,
+            // The first sample, or OBS restarted its count: no rate to judge yet.
+            _ => {
+                self.zero_since_ms = None;
+                0.0
+            }
         };
         self.state.streaming = true;
         self.state.reconnecting = status.reconnecting;
@@ -512,20 +546,91 @@ mod tests {
         assert!(!stalled(&sampled(&at(125.0))));
     }
 
+    /// Sent once, then nothing until it counts as stalled at 5 s.
+    const STALL: [(u64, f64); 3] = [(0, 0.0), (1_000, 900.0), (5_000, 900.0)];
+
     #[test]
-    fn a_byte_count_reset_by_a_failed_reconnect_does_not_clear_the_stall() {
-        let model = sampled(&[(0, 900.0), (1_000, 900.0), (3_000, 900.0), (4_000, 0.0)]);
+    fn a_byte_count_reset_clears_the_stall_at_once_and_restarts_the_wait() {
+        let mut model = sampled(&STALL);
+        assert!(stalled(&model));
+        model.apply(&live(0.0, 0.0, 0.0, 0.0), 6_000);
+        assert!(!stalled(&model));
+        model.apply(&live(0.0, 0.0, 0.0, 0.0), 6_000 + STALLED_AFTER_MS - 1);
+        assert!(!stalled(&model));
+        // The stream had sent before, so silence after the reset still counts.
+        model.apply(&live(0.0, 0.0, 0.0, 0.0), 6_000 + STALLED_AFTER_MS);
         assert!(stalled(&model));
     }
 
     #[test]
+    fn a_recovered_reconnect_clears_the_stall_at_once_and_restarts_the_wait() {
+        let mut model = sampled(&STALL);
+        model.apply(&Incoming::Reconnecting, 5_500);
+        assert!(stalled(&model), "still nothing sent");
+        model.apply(&Incoming::Streaming(true), 7_500);
+        assert!(!stalled(&model));
+        model.apply(&live(900.0, 0.0, 0.0, 0.0), 8_000);
+        model.apply(&live(900.0, 0.0, 0.0, 0.0), 8_000 + STALLED_AFTER_MS - 1);
+        assert!(!stalled(&model));
+        model.apply(&live(900.0, 0.0, 0.0, 0.0), 8_000 + STALLED_AFTER_MS);
+        assert!(stalled(&model));
+    }
+
+    #[test]
+    fn a_recovery_first_seen_in_a_status_sample_clears_the_stall_too() {
+        // obs-websocket before 5.1 has no RECONNECTED event.
+        let mut model = sampled(&STALL);
+        model.apply(&Incoming::Reconnecting, 5_500);
+        model.apply(&live(900.0, 0.0, 0.0, 0.0), 6_000);
+        assert!(!model.state().reconnecting);
+        assert!(!stalled(&model));
+    }
+
+    #[test]
+    fn a_stream_delay_is_not_a_stall() {
+        // Stream Delay: active from the start, bytes unchanged until it is over.
+        for held in [0.0, 5_000_000.0] {
+            let mut model = sampled(&[(0, held), (1_000, held), (20_000, held)]);
+            assert!(!stalled(&model), "held at {held}");
+            let sent = held + 750_000.0;
+            model.apply(&live(sent, 0.0, 0.0, 0.0), 21_000);
+            assert!(!stalled(&model));
+            model.apply(&live(sent, 0.0, 0.0, 0.0), 21_000 + STALLED_AFTER_MS);
+            assert!(stalled(&model), "sent once, then stopped sending");
+        }
+    }
+
+    #[test]
+    fn obs_shutting_down_ends_the_stream_and_the_recording_for_good() {
+        let mut model = sampled(&STALL);
+        model.apply(&Incoming::Recording(true), 5_000);
+        model.apply(&Incoming::Exiting, 5_100);
+        let ended = model.clone();
+        assert!(!ended.state().streaming);
+        assert!(!ended.state().recording);
+        assert!(!stalled(&ended));
+        // Answers already on their way, from outputs not torn down yet.
+        apply_all(
+            &mut model,
+            &[
+                live(900.0, 0.0, 0.0, 0.0),
+                Incoming::Streaming(true),
+                Incoming::Reconnecting,
+                Incoming::Recording(true),
+            ],
+        );
+        assert_eq!(model, ended);
+    }
+
+    #[test]
     fn a_stopped_stream_is_not_stalled_and_the_next_one_starts_fresh() {
-        let mut model = sampled(&[(0, 0.0), (10_000, 0.0)]);
+        let mut model = sampled(&STALL);
         assert!(stalled(&model));
         model.apply(&Incoming::Streaming(false), 10_500);
         assert!(!stalled(&model));
+        // The next stream has to send something of its own first.
         model.apply(&live(0.0, 0.0, 0.0, 0.0), 11_000);
-        model.apply(&live(0.0, 0.0, 0.0, 0.0), 12_000);
+        model.apply(&live(0.0, 0.0, 0.0, 0.0), 30_000);
         assert!(!stalled(&model));
     }
 
