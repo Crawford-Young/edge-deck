@@ -590,9 +590,10 @@ impl Worker<'_> {
 
     /// Create every subscription on `session_id`. One Twitch refuses with a 400
     /// or 403 (a missing scope, a bad condition) is named in `refused` so the
-    /// webview can say why its feed is empty; a duplicate (409) is fine. The
-    /// last session's list is cleared first, so a run that fails names none. A
-    /// stop ends the loop between calls, so app exit waits for one call at most.
+    /// webview can say why its feed is empty; a duplicate (409) is fine. Any
+    /// other failure (429, 5xx) may pass, so it ends the run: the session is
+    /// dropped and retried after the backoff. The last session's list is
+    /// cleared first, so a run that fails names none. A stop ends the loop between calls, so app exit waits for one call at most.
     fn subscribe(&self, tokens: &mut Tokens, session_id: &str, user_id: &str) -> Result<(), Fail> {
         self.shared.update(|state| state.refused.clear(), self.sink);
         let mut refused = Vec::new();
@@ -603,11 +604,17 @@ impl Worker<'_> {
             let response = self.authed(tokens, |access| {
                 helix::subscribe_request(&self.client_id, access, session_id, &sub)
             })?;
-            if matches!(response.status, 400 | 403) {
-                refused.push(Refusal {
+            match response.status {
+                200..=299 | 409 => {}
+                400 | 403 => refused.push(Refusal {
                     subscription: sub.kind.to_string(),
                     reason: refusal_reason(&response),
-                });
+                }),
+                status => {
+                    return Err(Fail::Error(format!(
+                        "Twitch answered {status} to a subscription"
+                    )));
+                }
             }
         }
         self.shared
@@ -1967,6 +1974,69 @@ mod tests {
         });
         rig.welcome("synthetic-session-2");
         rig.until_auth(&signed_in());
+    }
+
+    #[test]
+    fn a_subscription_that_fails_for_a_passing_reason_is_retried_not_counted() {
+        for status in [429, 500] {
+            let rig = Rig::signed_in(fast());
+            rig.http.set(SUBSCRIPTIONS_URL, status, "");
+            rig.http.reply(SUBSCRIPTIONS_URL, 202, "{}");
+            let conn = rig.welcome("synthetic-session");
+            let lost = rig.until_auth(&Auth::Unavailable {
+                message: format!("Twitch answered {status} to a subscription"),
+            });
+            assert_eq!(lost.refused, []);
+            rig.until_closed(&conn);
+            let _next = rig.welcome("synthetic-session-2");
+            rig.until_auth(&signed_in());
+            // The failed run stopped at its first call; the next made them all.
+            assert_eq!(rig.http.count(SUBSCRIPTIONS_URL), 1 + SUBS);
+        }
+    }
+
+    #[test]
+    fn a_persistent_429_backs_off_and_never_reads_signed_in() {
+        let rig = Rig::signed_in(Timing {
+            backoff_base: Duration::from_millis(150),
+            backoff_max: Duration::from_millis(300),
+            ..fast()
+        });
+        rig.http.set(SUBSCRIPTIONS_URL, 429, "");
+        let unavailable = Auth::Unavailable {
+            message: "Twitch answered 429 to a subscription".into(),
+        };
+        let mut conn = rig.welcome("synthetic-session-0");
+        rig.until_auth(&unavailable);
+        let mut gaps = Vec::new();
+        for n in 1..=2 {
+            let failed = Instant::now();
+            conn = rig.welcome(&format!("synthetic-session-{n}"));
+            gaps.push(failed.elapsed());
+        }
+        rig.until_closed(&conn);
+        assert!(gaps[0] >= Duration::from_millis(140), "{gaps:?}");
+        assert!(gaps[1] >= Duration::from_millis(290), "{gaps:?}");
+        // One call per attempt.
+        assert_eq!(rig.http.count(SUBSCRIPTIONS_URL), 3);
+        for state in rig.rx.try_iter() {
+            assert_eq!(state.auth, unavailable);
+        }
+    }
+
+    #[test]
+    fn a_subscription_that_already_exists_counts_as_subscribed() {
+        // A long second: the keepalive cannot lapse during the quiet wait.
+        let rig = Rig::signed_in(Timing {
+            second: Duration::from_secs(1),
+            ..fast()
+        });
+        rig.http.set(SUBSCRIPTIONS_URL, 409, "");
+        let _conn = rig.welcome("synthetic-session");
+        rig.until_requests(SUBSCRIPTIONS_URL, SUBS);
+        rig.es.assert_none(QUIET);
+        let state = rig.twitch.current();
+        assert_eq!((state.auth, state.refused), (signed_in(), vec![]));
     }
 
     #[test]
