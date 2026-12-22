@@ -44,12 +44,16 @@ function Row({ wait, now }: { wait: Wait; now: number }) {
           {wait.sinceMs === null ? UNKNOWN : age(now - wait.sinceMs)}
         </span>
       </div>
-      <span className="text-[22px] text-muted-foreground">{wait.waitingFor ?? UNKNOWN}</span>
+      <span className="text-[22px] text-muted-foreground wrap-anywhere">
+        {wait.waitingFor ?? UNKNOWN}
+      </span>
     </div>
   )
 }
 
-const rowId = (w: Wait): string => `${w.source}:${w.label}`
+/** Tells namesakes apart. A cloud wait's `sinceMs` moves while it waits, so it is left out there. */
+const rowId = (w: Wait): string =>
+  w.source === 'cloud' ? `cloud:${w.url}` : `local:${w.focus?.sessionId}:${w.sinceMs}:${w.label}`
 
 /** What a tap on the row does: bring a local terminal forward, or open a cloud page; null = none. */
 const tapOf = (wait: Wait): { run: () => Promise<void>; failure: string } | null => {
@@ -70,18 +74,17 @@ export function NeedsYouPanel({ waits, loading = false }: NeedsYouPanelProps) {
   const now = useNow()
   const [failed, setFailed] = useState<{ row: string; message: string } | null>(null)
   const sorted = [...waits].sort(longestFirst)
-  // The alert belongs to its row: it goes when that wait does.
-  const alert =
-    failed !== null && sorted.some((w) => rowId(w) === failed.row) ? failed.message : null
+  // The alert belongs to its row. Cleared, not hidden, so a later wait cannot bring it back.
+  if (failed !== null && !sorted.some((w) => rowId(w) === failed.row)) setFailed(null)
 
   return (
     <Panel
       title="Needs you"
       count={<span className="font-mono tabular-nums">{waits.length}</span>}
       footer={
-        alert !== null && (
+        failed !== null && (
           <p role="alert" className="text-xl text-destructive-text">
-            {alert}
+            {failed.message}
           </p>
         )
       }

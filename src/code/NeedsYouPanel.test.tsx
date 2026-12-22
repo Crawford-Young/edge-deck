@@ -193,6 +193,36 @@ describe('NeedsYouPanel', () => {
       expect(screen.queryByRole('alert')).toBeNull()
     })
 
+    it('does not bring the alert back when the same session waits again', async () => {
+      vi.mocked(focusTerminal).mockRejectedValue('nope')
+      const first = wait('Planner', 10)
+      const { rerender } = render(<NeedsYouPanel waits={[first]} />)
+      fireEvent.click(screen.getByRole('button', { name: /Planner/ }))
+      await act(async () => {})
+      rerender(<NeedsYouPanel waits={[]} />)
+      rerender(<NeedsYouPanel waits={[first]} />)
+      expect(screen.queryByRole('alert')).toBeNull()
+    })
+
+    it('drops the alert when the tapped row goes and a namesake stays', async () => {
+      vi.mocked(focusTerminal).mockRejectedValue('nope')
+      const tapped = wait('reviewer', 90)
+      const namesake = wait('reviewer', 10)
+      const { rerender } = render(<NeedsYouPanel waits={[tapped, namesake]} />)
+      // Longest wait first, so the button that says 1m 30s is the tapped one.
+      fireEvent.click(screen.getByRole('button', { name: /1m 30s/ }))
+      await act(async () => {})
+      rerender(<NeedsYouPanel waits={[namesake]} />)
+      expect(screen.queryByRole('alert')).toBeNull()
+    })
+
+    it('wraps a long reason with no spaces', () => {
+      render(<NeedsYouPanel waits={[wait('Planner', 10)]} />)
+      expect(screen.getByText(/Planner/, { selector: '.text-muted-foreground' })).toHaveClass(
+        'wrap-anywhere',
+      )
+    })
+
     it('keeps the wait time on one line', () => {
       render(<NeedsYouPanel waits={[wait('Planner', 602)]} />)
       expect(screen.getByText('10m 02s')).toHaveClass('shrink-0', 'whitespace-nowrap')
