@@ -11,7 +11,7 @@ const TOUCH = /\b(min-)?h-24\b/
 
 const event = (n: number): TwitchEvent => ({
   id: `e${n}`,
-  kind: 'follow',
+  kind: 'raid',
   user: `viewer_${n}`,
   detail: '',
   atMs: n,

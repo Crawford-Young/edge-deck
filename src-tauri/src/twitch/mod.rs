@@ -160,7 +160,7 @@ pub struct TwitchState {
     pub auth: Auth,
     /// The last `feed::CHAT_LIMIT` lines, oldest first.
     pub chat: Vec<ChatMessage>,
-    /// The last `feed::EVENTS_LIMIT` events, newest first.
+    /// The last `feed::EVENTS_LIMIT` follows and as many other events, newest first.
     pub events: Vec<StreamEvent>,
     /// Viewers of the live stream; `None` when offline or not signed in.
     pub viewers: Option<u64>,
