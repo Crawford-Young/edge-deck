@@ -114,6 +114,29 @@ describe('HealthPanel', () => {
 })
 
 describe('HealthPanel type', () => {
+  it('keeps a five-digit bitrate on one line, its unit set smaller', () => {
+    const region = show(obs({ health: health({ bitrateKbps: 12_000 }) }))
+    const tile = stat(region, 'Bitrate')
+    const unit = within(tile).getByText('kb/s')
+    expect(unit).toHaveClass('text-xl')
+    expect(unit.parentElement).toHaveClass('whitespace-nowrap', 'font-mono')
+    expect(unit.parentElement?.textContent).toBe('12,000 kb/s')
+  })
+
+  it('sets every live tile value in mono tabular figures', () => {
+    const region = show(obs())
+    for (const label of ['Uptime', 'Viewers', 'Bitrate', 'Dropped frames', 'CPU', 'Render lag']) {
+      const value = stat(region, label).querySelector('dt + dd > *')
+      expect(value, label).toHaveClass('font-mono', 'tabular-nums')
+    }
+  })
+
+  it('leaves "Not live" in the body font', () => {
+    const region = show(obs({ streaming: false }))
+    for (const note of within(region).getAllByText('Not live'))
+      expect(note).not.toHaveClass('font-mono')
+  })
+
   it('sets the average render time, not its caption, in mono tabular figures', () => {
     const region = show(obs())
     const value = within(region).getByText('1.5 ms')

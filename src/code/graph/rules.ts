@@ -127,17 +127,17 @@ export const BLOCKED_TAG = 'blocked'
 export const agentLabel = (agent: GraphAgent): string => agent.role ?? agent.name ?? agent.kind
 
 /**
- * Per-character advance bounds for the label font (weight 600), em. The app draws Geist, whose
- * one printable ASCII glyph past its tier is `/` (0.508, Chromium canvas, 2026-12); the rest of
- * this covers the system-ui fallback. Every printable ASCII glyph's advance in Inter SemiBold, DejaVu Sans Bold, Liberation Sans Bold, FreeSans Bold
- * and Carlito Bold (Chromium canvas, 2026-12) is at most its tier's: the narrow tier's widest is
- * 0.5 (a backtick), the middle's 0.733 (`P`), every other ASCII glyph's 1.104 (`W`). DejaVu Sans Bold
- * is the widest of them on nearly every glyph. Anything past ASCII counts 1.5 em (CJK is 1 em);
- * a wider glyph is ellipsised, never drawn past its room.
+ * Per-character advance bounds for the label font (weight 600), em. Every printable ASCII glyph
+ * is at most its tier's in Geist, which the app draws, and in the system-ui fallbacks: Inter
+ * SemiBold, DejaVu Sans Bold, Liberation Sans Bold, FreeSans Bold and Carlito Bold (Chromium
+ * canvas, 2026-12). The narrow tier's widest is 0.5 (a backtick), the middle's 0.733 (`P`),
+ * every other ASCII glyph's 1.104 (`W`). Geist's `/` is 0.508, so it sits in the middle tier.
+ * DejaVu Sans Bold is the widest fallback on nearly every glyph. Anything past ASCII counts
+ * 1.5 em (CJK is 1 em); a wider glyph is ellipsised, never drawn past its room.
  */
-const NARROW_GLYPHS = " !'(),-./:;I[\\]`fijlrt|"
+const NARROW_GLYPHS = " !'(),-.:;I[\\]`fijlrt|"
 const NARROW_EM = 0.5
-const MID_GLYPHS = '"$*0123456789?EFJLPSTYZ_abcdeghknopqsuvxyz{}'
+const MID_GLYPHS = '"$*/0123456789?EFJLPSTYZ_abcdeghknopqsuvxyz{}'
 const MID_EM = 0.75
 const WIDE_EM = 1.125
 const NON_ASCII_EM = 1.5

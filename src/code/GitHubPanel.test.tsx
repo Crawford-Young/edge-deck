@@ -215,22 +215,33 @@ describe('GitHubPanel', () => {
 })
 
 describe('GitHubPanel type', () => {
-  it('sets each row ref in mono tabular figures and truncates ref and title', () => {
+  it('sets each row ref in mono tabular figures, truncating the repo but never the number', () => {
     const region = show({
       status: 'ok',
-      prs: [pr(1, 'Synthetic pull request')],
+      prs: [pr(1234, 'Synthetic pull request', 'none', { repo: 'Octocat-Young/claude-config' })],
       issues: [issue(2, 'Synthetic issue')],
     })
-    for (const ref of ['octo/widgets#1', 'octo/gadgets#2']) {
-      expect(within(region).getByText(ref)).toHaveClass(
-        'font-mono',
-        'tabular-nums',
-        'truncate',
-        'min-w-0',
-      )
+    for (const [repo, number] of [
+      ['Octocat-Young/claude-config', '#1234'],
+      ['octo/gadgets', '#2'],
+    ] as const) {
+      const name = within(region).getByText(repo)
+      const num = within(region).getByText(number)
+      expect(name).toHaveClass('truncate', 'min-w-0')
+      expect(num).toHaveClass('shrink-0')
+      expect(num).not.toHaveClass('truncate')
+      expect(num.parentElement).toBe(name.parentElement)
+      expect(name.parentElement).toHaveClass('flex', 'min-w-0', 'font-mono', 'tabular-nums')
+      expect(name.parentElement).not.toHaveClass('truncate')
+      expect(name.parentElement?.textContent).toBe(`${repo}${number}`)
     }
     for (const title of ['Synthetic pull request', 'Synthetic issue']) {
       expect(within(region).getByText(title)).toHaveClass('truncate')
     }
+  })
+
+  it('sets the PR and issue count in mono tabular figures', () => {
+    const region = show({ status: 'ok', prs: [pr(1, 'Synthetic pull request')], issues: [] })
+    expect(within(region).getByText('1 PR · 0 issues')).toHaveClass('font-mono', 'tabular-nums')
   })
 })

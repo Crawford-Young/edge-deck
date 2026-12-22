@@ -79,6 +79,10 @@ afterEach(() => {
   vi.useRealTimers()
 })
 
+/** The note is one paragraph built of parts: match its whole text. */
+const line = (text: string) => (_: string, el: Element | null) =>
+  el?.tagName === 'P' && el.textContent === text
+
 describe('AgentsPanel tabs', () => {
   it('has a Cloud | Local switch in its header with Cloud selected at start', () => {
     render(<AgentsPanel islands={[]} liveAgents={0} cloud={cloud()} />)
@@ -206,7 +210,7 @@ describe('AgentsPanel cloud roster states', () => {
   it('marks a stale roster with its age and still draws it', () => {
     const stale = cloud({ status: 'stale', writtenAtMs: NOW - 45 * 60_000 })
     render(<AgentsPanel islands={[]} liveAgents={0} cloud={stale} />)
-    expect(within(region()).getByText('Roster from 45m 00s ago')).toBeVisible()
+    expect(within(region()).getByText(line('Roster from 45m 00s ago'))).toBeVisible()
     expect(screen.getByRole('button', { name: /^Director/ })).toBeVisible()
   })
 
@@ -251,7 +255,7 @@ describe('AgentsPanel cloud roster states', () => {
     fireEvent.click(tab('Cloud'))
     expect(
       within(region()).getByText(
-        'Cloud roster unavailable: gh is signed out · roster from 45m 00s ago',
+        line('Cloud roster unavailable: gh is signed out · roster from 45m 00s ago'),
       ),
     ).toBeVisible()
   })
@@ -261,7 +265,7 @@ describe('AgentsPanel cloud roster states', () => {
     render(<AgentsPanel islands={[]} liveAgents={0} cloud={down} />)
     fireEvent.click(tab('Cloud'))
     expect(
-      within(region()).getByText('Cloud roster unavailable · roster from 1m 30s ago'),
+      within(region()).getByText(line('Cloud roster unavailable · roster from 1m 30s ago')),
     ).toBeVisible()
   })
 
@@ -273,8 +277,10 @@ describe('AgentsPanel cloud roster states', () => {
     const line = within(region()).getByText(`Cloud roster unavailable: ${reason}`)
     expect(line).toHaveClass('truncate', 'min-w-0')
     expect(line).not.toHaveAttribute('title')
+    expect(line.parentElement).toHaveClass('flex', 'min-w-0')
+    expect(line.parentElement).not.toHaveAttribute('title')
     // The band ends 128px from the right: Re-fit is 96px plus React Flow's 15px panel margin.
-    expect(line.parentElement).toHaveClass('right-32')
+    expect(line.parentElement?.parentElement).toHaveClass('right-32')
   })
 
   it('stays on Cloud when the roster was fine at open and fails later, saying why', () => {
@@ -396,12 +402,33 @@ describe('AgentsPanel type', () => {
     expect(within(region()).getByText('7')).toHaveClass('font-mono', 'tabular-nums', 'normal-case')
   })
 
-  it('sets the cloud note in mono tabular figures, and leaves the local note alone', () => {
+  it.each([
+    ['stale', null, 'Roster from 1h 05m ago'],
+    [
+      'unavailable',
+      'gh is signed out',
+      'Cloud roster unavailable: gh is signed out · roster from 1h 05m ago',
+    ],
+  ] as const)(
+    'sets only the age of a %s roster in mono, and keeps it from truncating',
+    (status, reason, text) => {
+      const roster = cloud({ status, reason, writtenAtMs: NOW - 65 * 60_000 })
+      render(<AgentsPanel islands={[]} liveAgents={0} cloud={roster} />)
+      fireEvent.click(tab('Cloud'))
+      const age = within(region()).getByText('1h 05m')
+      expect(age).toHaveClass('font-mono', 'tabular-nums')
+      expect(age.parentElement).toHaveClass('shrink-0')
+      expect(age.parentElement).not.toHaveClass('font-mono')
+      const note = within(region()).getByText(line(text))
+      expect(note).toContainElement(age)
+      expect(note).not.toHaveClass('font-mono')
+      expect(note).not.toHaveClass('truncate')
+    },
+  )
+
+  it('leaves a note with no age in the body font, on either tab', () => {
     render(<AgentsPanel islands={[]} liveAgents={0} cloud={OFF} />)
-    expect(within(region()).getByText('Reading the cloud roster…')).toHaveClass(
-      'font-mono',
-      'tabular-nums',
-    )
+    expect(within(region()).getByText('Reading the cloud roster…')).not.toHaveClass('font-mono')
     fireEvent.click(tab('Local'))
     expect(within(region()).getByText('No agents running')).not.toHaveClass('font-mono')
   })
