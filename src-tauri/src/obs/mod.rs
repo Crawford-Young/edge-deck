@@ -23,7 +23,7 @@ pub use watcher::{Timing, Watcher};
 /// Stream dropped frames above this percentage read as a warning.
 pub const DROPPED_WARN_PCT: f64 = 1.0;
 
-/// A live stream that has sent nothing for this long is `stalled`.
+/// A live stream that was sending and has sent nothing for this long is `stalled`.
 pub const STALLED_AFTER_MS: u64 = 3000;
 
 /// How far the watcher has got with OBS.
@@ -63,7 +63,7 @@ pub struct Health {
     pub dropped_warn_pct: f64,
     /// Over the last sample interval; 0 when not streaming or on the first sample.
     pub bitrate_kbps: f64,
-    /// Live, with the bitrate at 0 for `STALLED_AFTER_MS` or longer.
+    /// Live and sent something before, with the bitrate at 0 for `STALLED_AFTER_MS` or longer.
     pub stalled: bool,
     /// How long the stream has been live; 0 when not streaming.
     pub uptime_ms: u64,

@@ -74,7 +74,10 @@ pub enum Incoming {
         desktop: Option<String>,
     },
     /// A `GetInputMute` response or an `InputMuteStateChanged` event.
-    Muted { input: String, muted: bool },
+    Muted {
+        input: String,
+        muted: bool,
+    },
     /// `StreamStateChanged`, but for the reconnecting state.
     Streaming(bool),
     /// `StreamStateChanged` with `OBS_WEBSOCKET_OUTPUT_RECONNECTING`.
@@ -92,6 +95,8 @@ pub enum Incoming {
     /// `InputCreated`, `InputRemoved` or `InputNameChanged`: the special inputs may differ.
     InputsChanged,
     /// Anything else, including failed requests and malformed text.
+    /// OBS is shutting down, which ends its outputs.
+    Exiting,
     Ignored,
 }
 
@@ -141,6 +146,7 @@ fn parse_event(kind: &str, data: &Value) -> Incoming {
         "CurrentSceneCollectionChanged" => Incoming::CollectionChanged,
         "SceneListChanged" | "SceneNameChanged" => Incoming::ScenesChanged,
         "InputCreated" | "InputRemoved" | "InputNameChanged" => Incoming::InputsChanged,
+        "ExitStarted" => Incoming::Exiting,
         _ => Incoming::Ignored,
     }
 }
@@ -296,6 +302,12 @@ pub fn follow_ups(incoming: &Incoming) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn obs_shutting_down_is_its_own_message() {
+        let msg = r#"{"op":5,"d":{"eventType":"ExitStarted","eventIntent":1}}"#;
+        assert_eq!(parse_incoming(msg), Incoming::Exiting);
+    }
 
     fn challenge() -> Challenge {
         Challenge {
@@ -479,7 +491,7 @@ mod tests {
         for kind in ["InputCreated", "InputRemoved", "InputNameChanged"] {
             assert_eq!(event(kind, json!({})), Incoming::InputsChanged, "{kind}");
         }
-        assert_eq!(event("ExitStarted", json!({})), Incoming::Ignored);
+        assert_eq!(event("CustomEvent", json!({})), Incoming::Ignored);
     }
 
     #[test]

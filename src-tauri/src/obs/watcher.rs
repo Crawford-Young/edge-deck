@@ -804,6 +804,22 @@ mod tests {
     }
 
     #[test]
+    fn quitting_obs_while_live_is_a_stream_end_not_a_lost_link() {
+        let obs = FakeObs::new();
+        let (_watcher, rx, _config) = start(Some(Settings::new(obs.port, None)), fast());
+        let mut c = obs.accept();
+        let read = handshake(&mut c, &rx);
+        fake::stream_status(&mut c, &read[2], true);
+        assert_eq!(next(&rx), streaming(true));
+        fake::event(&mut c, "ExitStarted", serde_json::Value::Null);
+        assert_eq!(next(&rx), streaming(false));
+        // An answer sent while the output was still up must not bring it back.
+        fake::stream_status(&mut c, &read[2], true);
+        fake::close(&mut c, 1001);
+        assert_eq!(next(&rx), only(Connection::Off));
+    }
+
+    #[test]
     fn missing_or_disabled_config_stays_off_and_is_reread() {
         let obs = FakeObs::new();
         let (watcher, rx, config) = start(None, fast());

@@ -48,7 +48,7 @@ export interface ObsHealth {
   /** The backend's threshold: dropped frames above it read as a warning. */
   droppedWarnPct: number
   bitrateKbps: number
-  /** Live, with the bitrate at 0 for several seconds. */
+  /** Live and sent something before, with the bitrate at 0 for several seconds. */
   stalled: boolean
   uptimeMs: number
 }
