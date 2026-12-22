@@ -24,8 +24,8 @@ export const setZoom = (value: number) => {
 /** The props the flow last rendered with. */
 export const flowProps = (): ReactFlowProps => renders.at(-1) ?? {}
 
-/** Every `setCenter` call: where the view was centred, at what zoom. */
-export const centerCalls: { x: number; y: number; zoom?: number }[] = []
+/** Every `setCenter` call: where the view was centred, at what zoom, over how long. */
+export const centerCalls: { x: number; y: number; zoom?: number; duration?: number }[] = []
 
 /** Every `fitView` call, as the flow's own re-fit would make it. */
 export const fitView = vi.fn<(options?: unknown) => Promise<boolean>>(() => Promise.resolve(true))
@@ -40,8 +40,10 @@ export function resetFlow() {
 // One instance, as the real hook returns a stable one. getZoom reads the live value.
 const flow = {
   getZoom: () => zoom,
-  setCenter: (x: number, y: number, options?: { zoom?: number }) =>
-    Promise.resolve(centerCalls.push({ x, y, zoom: options?.zoom }) > 0),
+  setCenter: (x: number, y: number, options?: { zoom?: number; duration?: number }) =>
+    Promise.resolve(
+      centerCalls.push({ x, y, zoom: options?.zoom, duration: options?.duration }) > 0,
+    ),
   setViewport: () => Promise.resolve(true),
   fitView,
 }

@@ -22,7 +22,7 @@ const member: GraphAgent = {
   costUsd: null,
   contextPct: null,
   depth: 3,
-  focus: null,
+  focus: { pid: 1, sessionId: 'uuid-1', title: 't1', kind: 'interactive' },
 }
 
 /** The visible label hung under the disc (the aria-hidden element outside the ring), if any. */

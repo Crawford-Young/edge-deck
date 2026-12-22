@@ -26,7 +26,7 @@ const island = (sessionId: string, states: GraphAgent['state'][], depthOf = 0): 
     costUsd: null,
     contextPct: null,
     depth: i === 0 ? 0 : i === 1 ? depthOf : 1,
-    focus: null,
+    focus: { pid: i + 1, sessionId: `uuid-${i + 1}`, title: `t${i + 1}`, kind: 'interactive' },
   }))
   return {
     sessionId,

@@ -1,6 +1,7 @@
 import { NodeChangeset } from '@xyflow/react'
-import { act, fireEvent, render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { reduceMotion } from '../../../tests/reduce-motion'
 import { centerCalls, fitView, flowProps, resetFlow, setZoom } from '../../../tests/xyflow-mock'
 import { focusTerminal, type FocusTarget } from '../../api'
 import type { GraphAgent, Island } from '../types'
@@ -27,7 +28,7 @@ const focus = (pid: number): FocusTarget => ({
   kind: 'interactive',
 })
 
-/** A root (id 1) plus `count - 1` children of the root; roles are unique per node. */
+/** A root (id 1) plus `count - 1` children of the root; each has its own role and terminal. */
 const island = (sessionId: string, count: number, over: Partial<GraphAgent> = {}): Island => {
   const agents: GraphAgent[] = Array.from({ length: count }, (_, i) => ({
     id: i + 1,
@@ -40,7 +41,7 @@ const island = (sessionId: string, count: number, over: Partial<GraphAgent> = {}
     costUsd: null,
     contextPct: null,
     depth: i === 0 ? 0 : 1,
-    focus: null,
+    focus: focus(i + 1),
     ...over,
   }))
   return {
@@ -95,6 +96,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.useRealTimers()
+  vi.restoreAllMocks()
 })
 
 describe('AgentWeb surface', () => {
@@ -146,7 +148,7 @@ describe('AgentWeb surface', () => {
     for (const e of edges) expect(e.domAttributes?.['aria-hidden']).toBe(true)
   })
 
-  it('keeps every node a keyboard-reachable button with its accessible name', () => {
+  it('keeps every node with a terminal a keyboard-reachable button with its accessible name', () => {
     render(<AgentWeb islands={[island('a', 3)]} />)
     for (const id of [1, 2, 3]) {
       const button = nodeButton('a', id)
@@ -312,6 +314,39 @@ describe('AgentWeb re-fit and clusters', () => {
   })
 })
 
+describe('AgentWeb cluster focus', () => {
+  it('shows a keyboard focus ring from library tokens on a cluster target', () => {
+    render(<AgentWeb islands={[island('a', 3)]} />)
+    expect(clusterButtons()[0]).toHaveClass('focus-visible:ring-2', 'focus-visible:ring-ring')
+  })
+})
+
+describe('AgentWeb motion', () => {
+  /** Runs every view move the web makes; returns how long each one animates, ms. */
+  const moveDurations = (): number[] => {
+    const { rerender } = render(<AgentWeb islands={[island('a', 3)]} />)
+    fitView.mockClear()
+    rerender(<AgentWeb islands={[island('a', 3), island('b', 2)]} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Re-fit' }))
+    fireEvent.click(screen.getByRole('button', { name: /^Zoom to cluster.*role-b-1/ }))
+    setZoom(0.4)
+    fireEvent.click(nodeButton('a', 2))
+    expect(fitView).toHaveBeenCalledTimes(3)
+    expect(centerCalls).toHaveLength(1)
+    const options = [...fitView.mock.calls.map(([o]) => o as { duration?: number }), ...centerCalls]
+    return options.map((o) => o.duration ?? 0)
+  }
+
+  it('animates auto-fit, Re-fit, a cluster zoom and a tap-zoom over 300ms', () => {
+    expect(moveDurations()).toEqual([300, 300, 300, 300])
+  })
+
+  it('moves the view at once when the user prefers reduced motion', () => {
+    reduceMotion()
+    expect(moveDurations()).toEqual([0, 0, 0, 0])
+  })
+})
+
 describe('AgentWeb node tap', () => {
   it('focuses the agent when it is big enough to tap', () => {
     const f = focus(11)
@@ -323,19 +358,25 @@ describe('AgentWeb node tap', () => {
     expect(centerCalls).toHaveLength(0)
   })
 
-  it('does nothing when the agent has no focus', () => {
-    render(<AgentWeb islands={[island('a', 3)]} />)
-    fireEvent.click(nodeButton('a', 2))
-    expect(focusTerminal).not.toHaveBeenCalled()
-    expect(centerCalls).toHaveLength(0)
-  })
+  it.each([1, 0.4])(
+    'gives an agent with no terminal no tap at all at zoom %f: no focus and no zoom',
+    (zoom) => {
+      setZoom(zoom)
+      render(<AgentWeb islands={[withAgent(island('a', 3), 2, { focus: null })]} />)
+      const node = nodeEl(nodeKey('a', 2))
+      expect(within(node).queryByRole('button')).toBeNull()
+      fireEvent.click(within(node).getByRole('group'))
+      expect(focusTerminal).not.toHaveBeenCalled()
+      expect(centerCalls).toHaveLength(0)
+    },
+  )
 
   it('shows an alert when the focus is rejected, and clears it on the next success', async () => {
     const f = focus(12)
     render(<AgentWeb islands={[withAgent(island('a', 3), 2, { focus: f })]} />)
     vi.mocked(focusTerminal).mockRejectedValueOnce(new Error('no terminal'))
     fireEvent.click(nodeButton('a', 2))
-    expect(await screen.findByRole('alert')).toBeInTheDocument()
+    expect(await screen.findByRole('alert')).toHaveClass('text-destructive-text')
     fireEvent.click(nodeButton('a', 2))
     await act(() => Promise.resolve())
     expect(screen.queryByRole('alert')).toBeNull()

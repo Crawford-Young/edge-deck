@@ -16,6 +16,7 @@ import { focusTerminal } from '../../api'
 import type { Island } from '../types'
 import { AgentNode, type AgentFlowNode } from './AgentNode'
 import { layoutKey, layoutWeb, type IslandLayout, type Point } from './layout'
+import { viewAnimationMs } from './motion'
 import {
   agentLabel,
   childCounts,
@@ -34,8 +35,6 @@ import { useAutoFit } from './useAutoFit'
 export const CLUSTER_PAD_PX = 48
 /** A too-small tap zooms this much past the size at which the node becomes tappable. */
 export const TAP_ZOOM_MARGIN = 1.1
-/** Fit, cluster and tap-zoom animation length, ms. */
-export const VIEW_ANIMATION_MS = 300
 /** React Flow 12's fitView padding: the frame is 1/(1 + this) of the view. */
 const XYFLOW_FIT_PADDING = 0.1
 /**
@@ -74,7 +73,7 @@ export function ClusterNode({ data }: NodeProps<ClusterFlowNode>) {
     <button
       type="button"
       aria-label={`Zoom to cluster ${data.label}`}
-      className="size-full rounded-3xl border border-border bg-surface-raised/30"
+      className="size-full rounded-3xl border border-border bg-surface-raised/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
     />
   )
 }
@@ -243,22 +242,24 @@ function Web({ islands }: { islands: readonly Island[] }) {
       void fitView({
         nodes: [{ id: node.id }],
         padding: FIT_FRAME_PADDING,
-        duration: VIEW_ANIMATION_MS,
+        duration: viewAnimationMs(),
       })
       return
     }
     const { agent, dense } = node.data
+    // An agent with no terminal is not tappable: no focus, and no zoom toward a tap it can't take.
+    const { focus } = agent
+    if (focus === null) return
     const size = nodeSizePx(agent.depth, dense)
     if (!isTappable(size, getZoom())) {
       autoFit.stop()
       void setCenter(node.position.x, node.position.y, {
         zoom: (MIN_TAP_PX / size) * TAP_ZOOM_MARGIN,
-        duration: VIEW_ANIMATION_MS,
+        duration: viewAnimationMs(),
       })
       return
     }
-    if (agent.focus === null) return
-    focusTerminal(agent.focus).then(
+    focusTerminal(focus).then(
       () => setFailed(false),
       () => setFailed(true),
     )
@@ -302,7 +303,7 @@ function Web({ islands }: { islands: readonly Island[] }) {
         <Panel position="bottom-left">
           <p
             role="alert"
-            className="rounded-lg border border-border bg-surface px-4 py-2 text-xl text-destructive"
+            className="rounded-lg border border-border bg-surface px-4 py-2 text-xl text-destructive-text"
           >
             Could not bring that terminal forward
           </p>

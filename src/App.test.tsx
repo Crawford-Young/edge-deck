@@ -107,7 +107,7 @@ describe('App', () => {
     expect(within(agents).getByText('Reading the cloud roster…')).toBeInTheDocument()
     fireEvent.click(within(agents).getByRole('radio', { name: 'Local' }))
     expect(within(agents).getByText('Loading…')).toBeInTheDocument()
-    expect(screen.getByText('Loading GitHub…')).toBeInTheDocument()
+    expect(screen.getByText('Reading GitHub…')).toBeInTheDocument()
   })
 
   it('tapping Stream shows the Stream setup and its four panels', async () => {

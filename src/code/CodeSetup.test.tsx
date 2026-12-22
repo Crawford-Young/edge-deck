@@ -50,7 +50,7 @@ describe('CodeSetup', () => {
     fireEvent.click(within(agents).getByRole('radio', { name: 'Local' }))
     expect(within(agents).getByText('Loading…')).toBeInTheDocument()
     expect(within(agents).queryByText('No agents running')).toBeNull()
-    expect(within(github).getByText('Loading GitHub…')).toBeInTheDocument()
+    expect(within(github).getByText('Reading GitHub…')).toBeInTheDocument()
   })
 
   it('is not loading once a read failed with no snapshot: it shows the error and empty panels', () => {
@@ -140,7 +140,7 @@ describe('CodeSetup', () => {
                   costUsd: null,
                   contextPct: null,
                   depth: 0,
-                  focus: null,
+                  focus: { pid: 1, sessionId: 'uuid-1', title: 't1', kind: 'interactive' },
                 },
               ],
               edges: [],
@@ -272,6 +272,7 @@ describe('CodeSetup', () => {
   it('shows a failed snapshot read as an alert, with the message', () => {
     render(<CodeSetup snapshot={null} error="the Code store did not open" />)
     expect(screen.getByRole('alert')).toHaveTextContent('the Code store did not open')
+    expect(screen.getByRole('alert')).toHaveClass('text-destructive-text')
   })
 
   it('shows no alert without an error', () => {

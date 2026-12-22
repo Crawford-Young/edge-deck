@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import * as api from '../api'
 import { TwitchSignIn, type SignedOutAuth } from './TwitchSignIn'
@@ -46,7 +46,8 @@ describe('TwitchSignIn', () => {
     })
     const code = screen.getByText('WXYZ-1234')
     expect(code.className).toMatch(/\btext-(5xl|6xl|7xl|8xl|9xl)\b/)
-    expect(screen.getByText('https://example.test/activate')).toBeInTheDocument()
+    // A long address wraps inside the panel instead of running out of it.
+    expect(screen.getByText('https://example.test/activate')).toHaveClass('break-all')
     expect(screen.queryByRole('button')).toBeNull()
   })
 
@@ -79,5 +80,67 @@ describe('TwitchSignIn', () => {
     fireEvent.click(retry)
     expect(api.twitchSignOut).toHaveBeenCalledTimes(1)
     expect(api.twitchSignIn).not.toHaveBeenCalled()
+  })
+
+  const failures: [string, SignedOutAuth, string, 'twitchSignIn' | 'twitchSignOut', string][] = [
+    [
+      'sign-in',
+      { status: 'signed-out' },
+      'Sign in to Twitch',
+      'twitchSignIn',
+      "Couldn't start the sign-in",
+    ],
+    [
+      'retried sign-in',
+      { status: 'error', message: 'synthetic network down' },
+      'Try again',
+      'twitchSignIn',
+      "Couldn't start the sign-in",
+    ],
+    [
+      'retried sign-out',
+      { status: 'sign-out-failed', message: 'synthetic store locked' },
+      'Try again',
+      'twitchSignOut',
+      "Couldn't sign out",
+    ],
+  ]
+
+  it.each(failures)(
+    'shows a rejected %s as an alert, and clears it on the next tap',
+    async (_, auth, button, command, text) => {
+      vi.mocked(api[command]).mockRejectedValueOnce('synthetic refusal')
+      show(auth)
+      const tap = () =>
+        act(async () => {
+          fireEvent.click(screen.getByRole('button', { name: button }))
+        })
+      await tap()
+      expect(screen.getByRole('alert')).toHaveTextContent(`${text}: synthetic refusal`)
+      expect(screen.getByRole('alert')).toHaveClass('text-destructive-text')
+      await tap()
+      expect(screen.queryByRole('alert')).toBeNull()
+      expect(api[command]).toHaveBeenCalledTimes(2)
+    },
+  )
+
+  it("drops a rejected sign-in's alert once the sign-in state moves on", async () => {
+    vi.mocked(api.twitchSignIn).mockRejectedValueOnce('synthetic refusal')
+    const { rerender } = show({ status: 'signed-out' })
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Sign in to Twitch' }))
+    })
+    expect(screen.getByRole('alert')).toBeInTheDocument()
+    rerender(<TwitchSignIn auth={{ status: 'error', message: 'synthetic network down' }} />)
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+
+  it.each<SignedOutAuth>([
+    { status: 'signed-out' },
+    { status: 'error', message: 'synthetic network down' },
+    { status: 'sign-out-failed', message: 'synthetic store locked' },
+  ])("leaves room inside the scrolling body for its button's 4px focus ring: $status", (auth) => {
+    const { container } = show(auth)
+    expect(container.firstElementChild).toHaveClass('p-1')
   })
 })

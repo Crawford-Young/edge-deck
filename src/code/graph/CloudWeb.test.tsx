@@ -1,6 +1,7 @@
 import { NodeChangeset } from '@xyflow/react'
 import { act, fireEvent, render, screen } from '@testing-library/react'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { reduceMotion } from '../../../tests/reduce-motion'
 import { centerCalls, fitView, flowProps, resetFlow, setZoom } from '../../../tests/xyflow-mock'
 import { openUrl } from '../../api'
 import type { CloudIsland, CloudNode } from '../types'
@@ -78,6 +79,10 @@ beforeEach(() => {
   vi.mocked(layoutWeb).mockClear()
   vi.mocked(openUrl).mockReset()
   vi.mocked(openUrl).mockResolvedValue(undefined)
+})
+
+afterEach(() => {
+  vi.restoreAllMocks()
 })
 
 describe('CloudWeb surface', () => {
@@ -196,6 +201,33 @@ describe('CloudWeb clusters and Re-fit', () => {
   })
 })
 
+describe('CloudWeb motion', () => {
+  /** Runs every view move the web makes; returns how long each one animates, ms. */
+  const moveDurations = (): number[] => {
+    const a = island('a', 3, { url: PAGE })
+    const { rerender } = render(<CloudWeb islands={[a]} />)
+    fitView.mockClear()
+    rerender(<CloudWeb islands={[a, island('b', 2)]} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Re-fit' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Zoom to cluster title-b-1' }))
+    setZoom(0.4)
+    fireEvent.click(nodeRing('a', 2))
+    expect(fitView).toHaveBeenCalledTimes(3)
+    expect(centerCalls).toHaveLength(1)
+    const options = [...fitView.mock.calls.map(([o]) => o as { duration?: number }), ...centerCalls]
+    return options.map((o) => o.duration ?? 0)
+  }
+
+  it('animates auto-fit, Re-fit, a cluster zoom and a tap-zoom over 300ms', () => {
+    expect(moveDurations()).toEqual([300, 300, 300, 300])
+  })
+
+  it('moves the view at once when the user prefers reduced motion', () => {
+    reduceMotion()
+    expect(moveDurations()).toEqual([0, 0, 0, 0])
+  })
+})
+
 describe('CloudWeb node tap', () => {
   it('makes only sessions with a page buttons; the rest are plain groups no one can focus', () => {
     render(<CloudWeb islands={[withNode(island('a', 3), 2, { url: PAGE })]} />)
@@ -225,7 +257,9 @@ describe('CloudWeb node tap', () => {
     render(<CloudWeb islands={[withNode(island('a', 3), 2, { url: PAGE })]} />)
     vi.mocked(openUrl).mockRejectedValueOnce(new Error('refused'))
     fireEvent.click(nodeRing('a', 2))
-    expect(await screen.findByRole('alert')).toHaveTextContent('Could not open that page')
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent('Could not open that page')
+    expect(alert).toHaveClass('text-destructive-text')
     fireEvent.click(nodeRing('a', 2))
     await act(() => Promise.resolve())
     expect(screen.queryByRole('alert')).toBeNull()

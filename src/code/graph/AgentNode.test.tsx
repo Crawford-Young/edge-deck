@@ -39,7 +39,7 @@ const agent = (over: Partial<GraphAgent> = {}): GraphAgent => ({
   costUsd: 1.5,
   contextPct: 42,
   depth: 0,
-  focus: null,
+  focus: { pid: 1, sessionId: 'uuid-1', title: 't1', kind: 'interactive' },
   ...over,
 })
 
@@ -304,6 +304,20 @@ describe('AgentNode, normal look at any zoom', () => {
       (el) => !el.closest('button'),
     )
     expect(outsideRing).toEqual([])
+  })
+})
+
+describe('AgentNode with no terminal to focus', () => {
+  it.each([
+    ['normal', false],
+    ['dense', true],
+  ])('in the %s look is a plain group no one can focus, and still says who it is', (_, dense) => {
+    renderNode(agent({ focus: null }), dense)
+    expect(screen.queryByRole('button')).toBeNull()
+    const group = screen.getByRole('group')
+    expect(group).not.toHaveAttribute('tabindex')
+    expect(group).toHaveTextContent(/implementer/)
+    expect(group).toHaveTextContent(/working/)
   })
 })
 

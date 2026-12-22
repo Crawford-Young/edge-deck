@@ -1,7 +1,7 @@
 import { useReactFlow, type FitViewOptions } from '@xyflow/react'
 import { useEffect, useRef } from 'react'
-import { VIEW_ANIMATION_MS } from './AgentWeb'
 import type { Point } from './layout'
+import { viewAnimationMs } from './motion'
 import { isTapJitter } from './rules'
 
 /** Where a one-pointer press sits on screen; null for a wheel or a multi-touch, which are never taps. */
@@ -38,7 +38,7 @@ export function useAutoFit(fit: FitViewOptions) {
   useEffect(() => {
     if (fitted.current === fit) return
     fitted.current = fit
-    if (armed.current) void fitView({ ...fit, duration: VIEW_ANIMATION_MS })
+    if (armed.current) void fitView({ ...fit, duration: viewAnimationMs() })
   }, [fit, fitView])
 
   return {
@@ -56,7 +56,7 @@ export function useAutoFit(fit: FitViewOptions) {
     },
     refit: () => {
       armed.current = true
-      void fitView({ ...fit, duration: VIEW_ANIMATION_MS })
+      void fitView({ ...fit, duration: viewAnimationMs() })
     },
   }
 }

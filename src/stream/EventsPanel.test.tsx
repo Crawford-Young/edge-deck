@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { TwitchEvent, TwitchState } from '../api'
 import * as api from '../api'
@@ -133,6 +133,45 @@ describe('EventsPanel', () => {
     expect(signOut.className).toMatch(TOUCH)
     fireEvent.click(signOut)
     expect(api.twitchSignOut).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([
+    { status: 'signed-in', login: 'synthetic_streamer' },
+    { status: 'unavailable', message: 'synthetic session dropped' },
+  ] as const)(
+    'shows a rejected sign-out as an alert while $status, and clears it on the next tap',
+    async (auth) => {
+      vi.mocked(api.twitchSignOut).mockRejectedValueOnce('synthetic refusal')
+      const region = show(state({ auth }))
+      const tap = () =>
+        act(async () => {
+          fireEvent.click(within(region).getByRole('button', { name: 'Sign out' }))
+        })
+      await tap()
+      const alert = within(region).getByRole('alert')
+      expect(alert).toHaveTextContent("Couldn't sign out: synthetic refusal")
+      expect(alert).toHaveClass('text-destructive-text')
+      await tap()
+      expect(within(region).queryByRole('alert')).toBeNull()
+    },
+  )
+
+  it("drops a rejected sign-out's alert once the sign-in state moves on", async () => {
+    vi.mocked(api.twitchSignOut).mockRejectedValueOnce('synthetic refusal')
+    const unavailable = { status: 'unavailable', message: 'synthetic session dropped' } as const
+    const { rerender } = render(<EventsPanel twitch={state({ auth: unavailable })} />)
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Sign out' }))
+    })
+    expect(screen.getByRole('alert')).toBeInTheDocument()
+    const pending = {
+      status: 'pending',
+      userCode: 'WXYZ-1234',
+      verificationUri: 'https://example.test/activate',
+      expiresAtMs: 1,
+    } as const
+    rerender(<EventsPanel twitch={state({ auth: pending })} />)
+    expect(screen.queryByRole('alert')).toBeNull()
   })
 
   it('offers the sign-out again after the store refused it, as its one button', () => {
