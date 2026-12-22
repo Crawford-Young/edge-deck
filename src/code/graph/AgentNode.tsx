@@ -59,7 +59,10 @@ export function AgentNode({ data }: NodeProps<AgentFlowNode>) {
     name,
     state: RING_STATE[agent.state],
     charge: agent.chargeKey ?? undefined,
-    cost: agent.costUsd === null ? undefined : `$${agent.costUsd.toFixed(2)}`,
+    cost:
+      agent.costUsd === null ? undefined : (
+        <span className="font-mono tabular-nums">{`$${agent.costUsd.toFixed(2)}`}</span>
+      ),
     context: agent.contextPct ?? undefined,
     haloWidth,
   }

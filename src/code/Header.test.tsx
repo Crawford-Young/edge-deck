@@ -101,3 +101,10 @@ describe('Header', () => {
     expect(vi.getTimerCount()).toBe(0)
   })
 })
+
+describe('Header type', () => {
+  it('sets the "need you" chip in the mono face with tabular figures', () => {
+    render(<Header data={data({ needYou: 2 })} />)
+    expect(screen.getByText('2 need you')).toHaveClass('font-mono', 'tabular-nums')
+  })
+})

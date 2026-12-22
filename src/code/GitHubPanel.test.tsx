@@ -213,3 +213,24 @@ describe('GitHubPanel', () => {
     expect(within(region).queryAllByRole('link')).toHaveLength(0)
   })
 })
+
+describe('GitHubPanel type', () => {
+  it('sets each row ref in mono tabular figures and truncates ref and title', () => {
+    const region = show({
+      status: 'ok',
+      prs: [pr(1, 'Synthetic pull request')],
+      issues: [issue(2, 'Synthetic issue')],
+    })
+    for (const ref of ['octo/widgets#1', 'octo/gadgets#2']) {
+      expect(within(region).getByText(ref)).toHaveClass(
+        'font-mono',
+        'tabular-nums',
+        'truncate',
+        'min-w-0',
+      )
+    }
+    for (const title of ['Synthetic pull request', 'Synthetic issue']) {
+      expect(within(region).getByText(title)).toHaveClass('truncate')
+    }
+  })
+})

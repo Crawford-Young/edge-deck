@@ -41,7 +41,7 @@ export function Header({ data, loading = false }: HeaderProps) {
           <Stat label="Live">{`${data.liveAgents} ${data.liveAgents === 1 ? 'agent' : 'agents'}`}</Stat>
           <div className="flex-1" />
           {data.needYou > 0 && (
-            <Badge variant="warning" className="h-9 px-4 text-xl">
+            <Badge variant="warning" className="h-9 px-4 font-mono text-xl tabular-nums">
               {`${data.needYou} need you`}
             </Badge>
           )}

@@ -77,7 +77,7 @@ describe('HealthPanel', () => {
     const region = show(obs({ health: health({ renderSkippedPct: 0.4, renderMs: 2.34 }) }))
     const lag = stat(region, 'Render lag')
     expect(within(lag).getByText('0.4%')).toBeInTheDocument()
-    expect(within(lag).getByText('Avg render 2.3 ms')).toBeInTheDocument()
+    expect(lag).toHaveTextContent('Avg render 2.3 ms')
     expect(within(region).queryByText('Render time', { selector: 'dt' })).toBeNull()
   })
 
@@ -110,5 +110,15 @@ describe('HealthPanel', () => {
   it('does not warn exactly at the threshold', () => {
     const region = show(obs({ health: health({ droppedPct: 1, droppedWarnPct: 1 }) }))
     expect(within(stat(region, 'Dropped frames')).queryByText(/^Over/)).toBeNull()
+  })
+})
+
+describe('HealthPanel type', () => {
+  it('sets the average render time, not its caption, in mono tabular figures', () => {
+    const region = show(obs())
+    const value = within(region).getByText('1.5 ms')
+    expect(value).toHaveClass('font-mono', 'tabular-nums')
+    expect(value.parentElement).toHaveTextContent('Avg render 1.5 ms')
+    expect(value.parentElement).not.toHaveClass('font-mono')
   })
 })

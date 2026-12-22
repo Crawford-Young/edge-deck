@@ -53,7 +53,10 @@ function Tiles({
         label="Render lag"
         value={`${health.renderSkippedPct.toFixed(1)}%`}
         hint={
-          <span className="text-lg text-muted-foreground">{`Avg render ${health.renderMs.toFixed(1)} ms`}</span>
+          <span className="text-lg text-muted-foreground">
+            Avg render{' '}
+            <span className="font-mono tabular-nums">{`${health.renderMs.toFixed(1)} ms`}</span>
+          </span>
         }
       />
     </div>
