@@ -166,6 +166,21 @@ describe('NeedsYouPanel', () => {
       expect(screen.getByRole('button', { name: /Planner/ })).toBeInTheDocument()
     })
 
+    it('pins the alert under the scrolling list, so it cannot land below the fold', async () => {
+      vi.mocked(focusTerminal).mockRejectedValue('nope')
+      render(<NeedsYouPanel waits={[wait('Planner', 10)]} />)
+      fireEvent.click(screen.getByRole('button', { name: /Planner/ }))
+      await act(async () => {})
+      expect(screen.getByRole('group', { name: 'Needs you' })).not.toContainElement(
+        screen.getByRole('alert'),
+      )
+    })
+
+    it('keeps the wait time on one line', () => {
+      render(<NeedsYouPanel waits={[wait('Planner', 602)]} />)
+      expect(screen.getByText('10m 02s')).toHaveClass('shrink-0', 'whitespace-nowrap')
+    })
+
     it('shows the failure alert for an Error rejection too', async () => {
       vi.mocked(focusTerminal).mockRejectedValue(new Error('no tab'))
       render(<NeedsYouPanel waits={[wait('Planner', 10)]} />)
