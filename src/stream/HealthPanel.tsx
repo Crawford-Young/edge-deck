@@ -4,6 +4,7 @@ import type { ObsHealth, ObsState } from '../api'
 import { Panel } from '../code/Panel'
 import { runningTime } from '../code/format'
 import { Notice } from './Notice'
+import { streamFlags, type StreamFlags } from './streamFlags'
 
 const UNKNOWN = '—'
 const NOT_LIVE = 'Not live'
@@ -19,13 +20,14 @@ const figure = (value: ReactNode) => (
 function Tiles({
   health,
   streaming,
+  flags: { dropping, stalled },
   viewers,
 }: {
   health: ObsHealth
   streaming: boolean
+  flags: StreamFlags
   viewers: number | null
 }) {
-  const dropping = health.droppedPct > health.droppedWarnPct
   const live = (value: ReactNode) =>
     streaming ? { value: figure(value) } : { unavailable: NOT_LIVE }
   return (
@@ -37,7 +39,7 @@ function Tiles({
         value={figure(viewers === null ? UNKNOWN : count.format(viewers))}
       />
       <StatTile
-        className={`${TILE} ${streaming && health.stalled ? 'border-destructive' : ''}`}
+        className={`${TILE} ${stalled ? 'border-destructive' : ''}`}
         label="Bitrate"
         // The unit and its space are smaller, so even six digits fit the tile on one line.
         {...live(
@@ -47,7 +49,7 @@ function Tiles({
           </>,
         )}
         hint={
-          streaming && health.stalled ? (
+          stalled ? (
             <Badge asChild variant="destructive" className="text-base">
               <span>Not sending</span>
             </Badge>
@@ -55,11 +57,11 @@ function Tiles({
         }
       />
       <StatTile
-        className={`${TILE} ${streaming && dropping ? 'border-warning' : ''}`}
+        className={`${TILE} ${dropping ? 'border-warning' : ''}`}
         label="Dropped frames"
         {...live(`${health.droppedPct.toFixed(1)}%`)}
         hint={
-          streaming && dropping ? (
+          dropping ? (
             <Badge asChild variant="warning" className="text-base">
               <span>{`Over ${health.droppedWarnPct}%`}</span>
             </Badge>
@@ -91,7 +93,12 @@ export function HealthPanel({ obs, viewers }: { obs: ObsState; viewers: number |
       ) : obs.health === null ? (
         <Notice title="Waiting for the first OBS sample…" />
       ) : (
-        <Tiles health={obs.health} streaming={obs.streaming} viewers={viewers} />
+        <Tiles
+          health={obs.health}
+          streaming={obs.streaming}
+          flags={streamFlags(obs)}
+          viewers={viewers}
+        />
       )}
     </Panel>
   )

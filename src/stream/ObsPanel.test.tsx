@@ -218,6 +218,35 @@ describe('ObsPanel', () => {
       expect(screen.getByRole('button', { name: /^Desktop/ })).not.toHaveTextContent('Muted')
     })
 
+    describe('with the mic muted', () => {
+      const mutedMic = { name: 'Mic Placeholder', muted: true }
+      const FILL = ['border-warning', 'bg-warning', 'text-warning-foreground']
+
+      it('fills the Mic tile with the warning tone while live, still saying Muted', () => {
+        show(live({ streaming: true, mic: mutedMic }))
+        const mic = screen.getByRole('button', { name: 'Mic Muted' })
+        expect(mic).toHaveClass(...FILL)
+        // A tap leaves the pointer on the tile, so hover keeps the fill.
+        expect(mic).toHaveClass('hover:bg-warning', 'hover:text-warning-foreground')
+        expect(mic.className).toMatch(TOUCH)
+        expect(within(mic).getByText('Muted')).toBeInTheDocument()
+      })
+
+      it('leaves the tile unfilled while not live, or once unmuted', () => {
+        const { rerender } = show(live({ mic: mutedMic }))
+        const mic = screen.getByRole('button', { name: /^Mic/ })
+        for (const c of FILL) expect(mic).not.toHaveClass(c)
+        rerender(<ObsPanel obs={live({ streaming: true })} />)
+        for (const c of FILL) expect(mic).not.toHaveClass(c)
+      })
+
+      it('never fills the Desktop tile: only the mic says whether they can hear you', () => {
+        show(live({ streaming: true, desktop: { name: 'Desktop Placeholder', muted: true } }))
+        const desktop = screen.getByRole('button', { name: 'Desktop Muted' })
+        for (const c of FILL) expect(desktop).not.toHaveClass(c)
+      })
+    })
+
     it('mutes a live source and unmutes a muted one by its OBS name', () => {
       show(live({ desktop: { name: 'Desktop Placeholder', muted: true } }))
       fireEvent.click(screen.getByRole('button', { name: /^Mic/ }))

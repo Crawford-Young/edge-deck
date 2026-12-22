@@ -149,6 +149,24 @@ describe('App', () => {
     expect(screen.queryByText("OBS isn't running")).toBeNull()
   })
 
+  it('shows the stream status on the rail on every setup, and clears it when the stream ends', async () => {
+    await mount()
+    const status = screen.getByRole('status', { name: 'Stream status' })
+    expect(status).toBeEmptyDOMElement()
+    act(() => cb({ ...ev(true), mic: { name: 'Mic Placeholder', muted: true } }))
+    for (const setup of ['Stream', 'Code']) {
+      fireEvent.click(screen.getByRole('radio', { name: setup }))
+      await act(async () => {})
+      expect(screen.getByRole('heading', { level: 1, name: setup })).toBeInTheDocument()
+      expect(within(status).getByText('Live')).toBeInTheDocument()
+      expect(within(status).getByText('Mic muted')).toBeInTheDocument()
+    }
+    act(() => cb({ ...obsOff, streaming: true }))
+    expect(status).toHaveTextContent(/^Lost OBS$/)
+    act(() => cb(ev(false)))
+    expect(status).toBeEmptyDOMElement()
+  })
+
   it('fills the header, needs-you panel and agents count from the code snapshot', async () => {
     vi.mocked(api.codeSnapshot).mockResolvedValue(live())
     await mount()

@@ -12,6 +12,7 @@ import {
 import { Panel } from '../code/Panel'
 import { CommandAlert } from './CommandAlert'
 import { Notice } from './Notice'
+import { streamFlags } from './streamFlags'
 import { useCommand } from './useCommand'
 
 /** How long a first tap on End stream stays armed for the second. */
@@ -24,6 +25,10 @@ const BADGE = 'h-9 px-4 text-xl'
 const ACTIVE_SCENE =
   'border-accent bg-accent-subtle text-accent-subtle-foreground hover:bg-accent-subtle hover:text-accent-subtle-foreground'
 const OTHER_SCENE = 'hover:bg-surface-raised hover:text-foreground'
+
+// Hover too: a tap leaves the pointer on the tile.
+const MUTED_LIVE =
+  'border-warning bg-warning text-warning-foreground hover:bg-warning hover:text-warning-foreground'
 
 const NOT_CONNECTED: Record<Exclude<ObsConnection, 'connected'>, [string, string]> = {
   off: ["OBS isn't running", 'It connects on its own once OBS opens with its WebSocket server on.'],
@@ -59,21 +64,26 @@ function Empty({ children }: { children: string }) {
   return <p className="text-xl text-muted-foreground">{children}</p>
 }
 
-/** Pressed while the source is live; a muted one carries a warning-toned "Muted". */
+/**
+ * Pressed while the source is live; a muted one carries a warning-toned "Muted", and
+ * `alarm` fills the whole tile with that tone.
+ */
 function MuteToggle({
   label,
   input,
+  alarm = false,
   onMute,
 }: {
   label: string
   input: ObsInput
+  alarm?: boolean
   onMute: (input: string, muted: boolean) => void
 }) {
   return (
     <Toggle
       size="touch"
       variant="outline"
-      className="min-w-40 text-xl"
+      className={`min-w-40 text-xl ${alarm ? MUTED_LIVE : ''}`}
       pressed={!input.muted}
       onPressedChange={(live) => onMute(input.name, !live)}
     >
@@ -136,7 +146,9 @@ function Controls({ obs, run }: { obs: ObsState; run: (command: Promise<void>) =
       </Group>
       <Group title="Audio">
         {!obs.mic && !obs.desktop && <Empty>OBS has no mic or desktop audio</Empty>}
-        {obs.mic && <MuteToggle label="Mic" input={obs.mic} onMute={mute} />}
+        {obs.mic && (
+          <MuteToggle label="Mic" input={obs.mic} alarm={streamFlags(obs).micMuted} onMute={mute} />
+        )}
         {obs.desktop && <MuteToggle label="Desktop" input={obs.desktop} onMute={mute} />}
       </Group>
       <Group title="Output">
@@ -181,10 +193,10 @@ function ConnectedPanel({ obs }: { obs: ObsState }) {
 
 /** The connected panel's header badges. "Live" shows only while nothing is wrong with the stream. */
 function Status({ obs }: { obs: ObsState }) {
-  const stalled = obs.health?.stalled ?? false
+  const { live, reconnecting, stalled } = streamFlags(obs)
   return (
     <span className="flex gap-2 normal-case">
-      {obs.reconnecting && (
+      {reconnecting && (
         <Badge variant="warning" className={BADGE}>
           Reconnecting
         </Badge>
@@ -194,7 +206,7 @@ function Status({ obs }: { obs: ObsState }) {
           Not sending
         </Badge>
       )}
-      {obs.streaming && !obs.reconnecting && !stalled && (
+      {live && (
         <Badge variant="destructive" className={BADGE}>
           Live
         </Badge>
@@ -213,7 +225,9 @@ export function ObsPanel({ obs }: { obs: ObsState }) {
   if (obs.connection === 'connected') return <ConnectedPanel obs={obs} />
   const [title, recovery] =
     // A refused password still needs its own fix, live or not.
-    obs.streaming && obs.connection !== 'auth-failed' ? LOST_LIVE : NOT_CONNECTED[obs.connection]
+    streamFlags(obs).lost && obs.connection !== 'auth-failed'
+      ? LOST_LIVE
+      : NOT_CONNECTED[obs.connection]
   return (
     <Panel title="OBS">
       <Notice title={title}>{recovery}</Notice>
