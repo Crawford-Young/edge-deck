@@ -4,5 +4,6 @@ import type { Config } from 'tailwindcss'
 export default {
   presets: [cyUIPreset as Config],
   darkMode: 'class',
-  content: ['./index.html', './src/**/*.{ts,tsx}'],
+  // Tailwind detects the app's own sources itself.
+  content: [],
 } satisfies Config

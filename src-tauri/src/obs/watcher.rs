@@ -1189,8 +1189,18 @@ mod tests {
     }
 
     #[test]
+    fn a_closed_port_refuses_and_stays_reserved() {
+        let closed = fake::closed_port();
+        let addr = std::net::SocketAddr::from(([127, 0, 0, 1], closed.port));
+        // Were it free, a parallel test's fake OBS could be handed it.
+        assert!(std::net::TcpListener::bind(addr).is_err());
+        assert!(std::net::TcpStream::connect(addr).is_err());
+    }
+
+    #[test]
     fn closed_port_stays_off_and_keeps_retrying() {
-        let (watcher, rx, config) = start(Some(Settings::new(fake::closed_port(), None)), fast());
+        let closed = fake::closed_port();
+        let (watcher, rx, config) = start(Some(Settings::new(closed.port, None)), fast());
         assert_quiet(&rx);
         assert_eq!(watcher.current(), only(Connection::Off));
         let obs = FakeObs::new();
