@@ -733,10 +733,11 @@ impl Worker<'_> {
                     } => {
                         welcomed_at = Some(Instant::now());
                         window = self.secs(keepalive_secs) + self.timing.keepalive_slack;
-                        deadline = Instant::now() + window;
                         if let Err(fail) = self.subscribe(&mut tokens, &session_id, &user.user_id) {
                             return Some(fail.into());
                         }
+                        // The window opens once the socket can be read again.
+                        deadline = Instant::now() + window;
                         self.set_auth(signed_in.clone());
                     }
                     EventSub::Notification(item) => {
@@ -747,12 +748,16 @@ impl Worker<'_> {
                             self.sink,
                         );
                     }
-                    EventSub::Reconnect { url } => match (self.connect)(&url) {
-                        Ok(next) => {
-                            moving = Some((next, Instant::now() + self.timing.welcome_timeout));
+                    EventSub::Reconnect { url } => {
+                        let dialled = Instant::now();
+                        match (self.connect)(&url) {
+                            Ok(next) => {
+                                deadline += dialled.elapsed();
+                                moving = Some((next, Instant::now() + self.timing.welcome_timeout));
+                            }
+                            Err(message) => return Some(Phase::Unavailable(message)),
                         }
-                        Err(message) => return Some(Phase::Unavailable(message)),
-                    },
+                    }
                     EventSub::Revocation { status } if status == "authorization_revoked" => {
                         if let Err(fail) = self.refresh(&mut tokens) {
                             return Some(fail.into());
@@ -887,25 +892,37 @@ mod tests {
             http: FakeHttp,
             timing: Timing,
         ) -> Self {
-            Self::wrapped(client_id, store, MemoryMark::default(), http, |h| h, timing)
+            let (mark, es) = (MemoryMark::default(), FakeEventSub::new(POLL));
+            Self::wrapped(client_id, store, mark, http, |h| h, es, timing)
         }
 
         /// `with`, restarted after a refused sign-out: the mark is set.
         fn marked(store: MemoryStore, http: FakeHttp, timing: Timing) -> Self {
             let mark = MemoryMark::set_already();
-            Self::wrapped(Some("synthetic-client"), store, mark, http, |h| h, timing)
+            let es = FakeEventSub::new(POLL);
+            Self::wrapped(
+                Some("synthetic-client"),
+                store,
+                mark,
+                http,
+                |h| h,
+                es,
+                timing,
+            )
         }
 
-        /// `with`, the fake's transport passed through `wrap` (to slow it).
+        /// `with`, the fake's transport passed through `wrap` (to slow it) and
+        /// the worker dialling `eventsub`, scripted before it starts.
         fn wrapped(
             client_id: Option<&str>,
             store: MemoryStore,
             mark: MemoryMark,
             http: FakeHttp,
             wrap: impl FnOnce(Http) -> Http,
+            eventsub: (FakeEventSub, Connect),
             timing: Timing,
         ) -> Self {
-            let (es, connect) = FakeEventSub::new(POLL);
+            let (es, connect) = eventsub;
             let (tx, rx) = mpsc::channel();
             let twitch = Twitch::spawn(
                 Deps {
@@ -938,6 +955,15 @@ mod tests {
 
         /// `signed_in`, each request on `slow`'s route taking its duration.
         fn slowed(slow: Option<(&'static str, Duration)>, timing: Timing) -> Self {
+            Self::signed_in_on(FakeEventSub::new(POLL), slow, timing)
+        }
+
+        /// `slowed`, dialling `eventsub`.
+        fn signed_in_on(
+            eventsub: (FakeEventSub, Connect),
+            slow: Option<(&'static str, Duration)>,
+            timing: Timing,
+        ) -> Self {
             let http = FakeHttp::new();
             http.reply(VALIDATE_URL, 200, USER);
             http.reply(STREAMS_URL, 200, OFFLINE);
@@ -957,6 +983,7 @@ mod tests {
                         inner(request)
                     })
                 },
+                eventsub,
                 timing,
             )
         }
@@ -1167,7 +1194,8 @@ mod tests {
     #[test]
     fn a_code_past_its_lifetime_is_signed_out_even_while_twitch_is_unreachable() {
         let rig = Rig::start(Some("synthetic-client"), None, fast());
-        let short = r#"{"device_code":"synthetic-device","expires_in":3,"interval":1,
+        // Long enough (1 s) that a stalled worker still polls before it expires.
+        let short = r#"{"device_code":"synthetic-device","expires_in":100,"interval":1,
             "user_code":"ABCDEFGH","verification_uri":"https://example.test/activate"}"#;
         rig.http.reply(DEVICE_URL, 200, short);
         rig.http.fail(DEVICE_GRANT, "synthetic network down");
@@ -1378,6 +1406,56 @@ mod tests {
         assert!(rig.http.count(STREAMS_URL) >= polls + 2);
         assert_eq!(rig.es.attempts(), 1);
         rig.es.assert_none(Duration::ZERO);
+    }
+
+    #[test]
+    fn slow_subscribe_calls_do_not_lapse_the_keepalive() {
+        // Ten calls of 50 ms outlast the 300 ms keepalive window.
+        let rig = Rig::slowed(
+            Some((SUBSCRIPTIONS_URL, Duration::from_millis(50))),
+            Timing {
+                keepalive_slack: Duration::from_millis(200),
+                ..fast()
+            },
+        );
+        let conn = rig.welcome("synthetic-session");
+        rig.until_requests(SUBSCRIPTIONS_URL, 1);
+        // Arrives while subscribing, so it waits in the socket to be read.
+        conn.send(chat_line("chat-1", "2002"));
+        let state = rig.until("chat", |s| s.chat.len() == 1);
+        assert_eq!(state.auth, signed_in());
+        assert!(conn.is_open());
+        assert_eq!(rig.es.attempts(), 1);
+        assert_eq!(rig.http.count(SUBSCRIPTIONS_URL), SUBS);
+    }
+
+    #[test]
+    fn a_slow_reconnect_dial_does_not_lapse_the_keepalive() {
+        // The dial alone outlasts the 300 ms keepalive window.
+        let (es, connect) = FakeEventSub::new(POLL);
+        let slow: Connect = Box::new(move |url| {
+            if url.contains("moved") {
+                thread::sleep(Duration::from_millis(400));
+            }
+            connect(url)
+        });
+        let timing = Timing {
+            keepalive_slack: Duration::from_millis(200),
+            ..fast()
+        };
+        let rig = Rig::signed_in_on((es, slow), None, timing);
+        let old = rig.welcome("synthetic-session");
+        rig.until_requests(SUBSCRIPTIONS_URL, SUBS);
+        old.send(reconnect_to("wss://example.test/ws?moved=1"));
+        let moved = rig.es.accept();
+        // The welcome is not there yet when the dial returns.
+        thread::sleep(Duration::from_millis(50));
+        moved.send(welcome("synthetic-session"));
+        rig.until_closed(&old);
+        moved.send(chat_line("chat-1", "2002"));
+        rig.until("chat on the new socket", |s| s.chat.len() == 1);
+        assert_eq!(rig.es.attempts(), 2);
+        assert_eq!(rig.http.count(SUBSCRIPTIONS_URL), SUBS);
     }
 
     #[test]
@@ -1884,8 +1962,11 @@ mod tests {
 
     #[test]
     fn a_refused_socket_is_unavailable_then_retried() {
-        let rig = Rig::signed_in(fast());
-        rig.es.refuse(Some("synthetic refused"));
+        // Refused before the worker starts: refusing after let the first dial
+        // through under load, leaving its dead socket for `welcome` to accept.
+        let (es, connect) = FakeEventSub::new(POLL);
+        es.refuse(Some("synthetic refused"));
+        let rig = Rig::signed_in_on((es, connect), None, fast());
         rig.until_auth(&Auth::Unavailable {
             message: "synthetic refused".into(),
         });
@@ -2257,7 +2338,8 @@ mod tests {
 
     #[test]
     fn a_code_that_expires_while_tokens_are_saved_goes_back_to_them() {
-        let short = r#"{"device_code":"synthetic-device","expires_in":3,"interval":1,
+        // Long enough (1 s) that a stalled worker still polls before it expires.
+        let short = r#"{"device_code":"synthetic-device","expires_in":100,"interval":1,
             "user_code":"ABCDEFGH","verification_uri":"https://example.test/activate"}"#;
         // Refused by Twitch, and past its lifetime while Twitch is unreachable.
         for refused in [true, false] {
