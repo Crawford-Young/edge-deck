@@ -349,6 +349,28 @@ describe('ObsPanel', () => {
       expect(list().scrollTop).toBe(0)
     })
 
+    // A scroll event runs a frame after its write, by when the list may already be shorter.
+    it('does not take the event from its own reveal for a user scrolling away', () => {
+      show(on(10))
+      listHeight = 184
+      fireEvent.scroll(list())
+      resize(184)
+      expect(list().scrollTop).toBe(892)
+    })
+
+    // At 848 the scene has 4px to spare below it, and at 972 none above it is cut.
+    it.each([
+      ['1px cut off below', 843, 892],
+      ['2px cut off below', 842, 842],
+      ['1px cut off above', 977, 972],
+      ['2px cut off above', 978, 978],
+    ])('allows a late font one pixel and no more: %s', (_, dragged, after) => {
+      show(on(10))
+      drag(dragged)
+      resize(184)
+      expect(list().scrollTop).toBe(after)
+    })
+
     it('counts a partly visible live scene as scrolled away', () => {
       show(on(10))
       drag(800)

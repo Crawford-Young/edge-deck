@@ -76,6 +76,9 @@ function useLiveSceneInView(scenes: string[], programScene: string | null) {
   const ref = useRef<HTMLDivElement>(null)
   // As of the last scroll or reveal: a resize or a reorder is too late to ask.
   const inView = useRef(false)
+  // Where the list was then. A reveal's own scroll event runs a frame later, maybe after the
+  // list has shrunk, and must not read as the user scrolling away.
+  const seenTop = useRef(0)
 
   const settle = useCallback((reveal: 'always' | 'if-in-view' | 'never') => {
     const list = ref.current as HTMLDivElement
@@ -83,6 +86,7 @@ function useLiveSceneInView(scenes: string[], programScene: string | null) {
     if (!button) return
     if (reveal === 'always' || (reveal === 'if-in-view' && inView.current)) revealIn(list, button)
     inView.current = isWhole(list, button)
+    seenTop.current = list.scrollTop
   }, [])
 
   // Set once the program scene is in the list, and changed only by a switch.
@@ -99,7 +103,11 @@ function useLiveSceneInView(scenes: string[], programScene: string | null) {
     return () => observer.disconnect()
   }, [settle])
 
-  return { ref, onScroll: () => settle('never') }
+  const onScroll = () => {
+    if ((ref.current as HTMLDivElement).scrollTop !== seenTop.current) settle('never')
+  }
+
+  return { ref, onScroll }
 }
 
 /**
