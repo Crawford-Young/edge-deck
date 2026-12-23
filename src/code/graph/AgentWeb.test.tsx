@@ -276,6 +276,7 @@ describe('AgentWeb look flip', () => {
     const { rerender } = render(<AgentWeb islands={[island('a', 3)]} />)
     drag()
     rerender(<AgentWeb islands={[island('a', DENSE_NODE_COUNT + 1)]} />)
+    expect(layoutWeb).toHaveBeenCalledTimes(2)
     expect(vi.mocked(layoutWeb).mock.calls[1]?.[1]?.dense).toBe(true)
     expect(previousOfLast()?.size).toBe(0)
   })
