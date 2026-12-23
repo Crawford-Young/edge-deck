@@ -234,8 +234,7 @@ describe('dense island rows over a family of many-island webs', () => {
 describe.each([
   ['3 islands x 9', islands(3, 9, 3)],
   ['5 islands x 6', islands(5, 6, 3)],
-  ['six islands of 20 at branch 3', islands(6, 20, 3)],
-  ['six islands of 20 at branch 8', islands(6, 20, 8)],
+  ['three islands of 40 at branch 3', islands(3, 40, 3)],
 ])('a dense web of %s, which fits at or above the floor in one row', (_name, web) => {
   it('stays in one row, a gap apart', () => {
     const out = layoutWeb(web, { dense: true })
@@ -247,6 +246,14 @@ describe.each([
         6,
       )
     })
+  })
+})
+
+describe('six dense islands of 20, which only just fit in one row', () => {
+  it.each([3, 8])('wrap where that fits larger, at branch %i', (branch) => {
+    const out = layoutWeb(islands(6, 20, branch), { dense: true })
+    expect(rowsOf(out)).toHaveLength(2)
+    expect(fitZoom(out)).toBeGreaterThan(0.363)
   })
 })
 

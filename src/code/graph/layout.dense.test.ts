@@ -415,9 +415,9 @@ describe('an unlabelled leaf', () => {
 
 describe('dense fit floor over a perturbation family (#72)', () => {
   // The seed uses detCos/detSin, so the count is the same under JSC and V8: a change of it is a
-  // change of the layout, not of the engine. The floor is a target (#63): under half of the family
-  // reaches it, and this pins how much.
-  it('fits 39 of the 80 bushy islands (n 100-130 by 2, branch 6-10) at or above the floor', () => {
+  // change of the layout, not of the engine. Placing the agents instead of simulating them (#127)
+  // took it from 39 to all 80.
+  it('fits all 80 bushy islands (n 100-130 by 2, branch 6-10) at or above the floor', () => {
     let fit = 0
     let total = 0
     for (let n = 100; n <= 130; n += 2) {
@@ -428,6 +428,6 @@ describe('dense fit floor over a perturbation family (#72)', () => {
       }
     }
     expect(total).toBe(80)
-    expect(fit).toBe(39)
+    expect(fit).toBe(80)
   }, 120_000)
 })
