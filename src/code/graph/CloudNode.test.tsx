@@ -172,6 +172,7 @@ describe('CloudNode, normal look', () => {
     'holds a $status name at depth $depth to one line within the footprint width',
     ({ status, depth }) => {
       renderNode(node({ status, depth, title: LONG_TITLE, url: PAGE }))
+      expect(ring().querySelector('[data-slot=name]')).toHaveTextContent(LONG_TITLE)
       expect(ring()).toHaveClass(
         '[&_[data-slot=name]]:max-w-(--label-width)',
         '[&_[data-slot=name]]:truncate',
