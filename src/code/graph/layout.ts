@@ -82,12 +82,12 @@ export const SPIRAL_STEP_PX = 60
 /** Golden angle, radians; spreads start positions evenly. */
 export const GOLDEN_ANGLE = Math.PI * (3 - Math.sqrt(5))
 /** How finely a search for a clear spot spirals out, flow px. */
-const PLACE_STEP_PX = 8
+const PLACE_STEP_PX = 7
 /**
  * A newcomer may sit this many times as far from its parent as the nearest clear spot, to be
- * nearer the island's middle: without it a chain of agents grows into a line.
+ * nearer the island's middle (`fromMiddle`): without it a chain of agents grows into a line.
  */
-const PLACE_SLACK = 1.25
+const PLACE_SLACK = 2.25
 
 export interface Point {
   readonly x: number
@@ -219,7 +219,15 @@ const areClear = (a: SimNode, b: SimNode, dense: boolean): boolean => {
   )
 }
 
-const distance = (a: Point, b: Point): number => Math.hypot(a.x - b.x, a.y - b.y)
+/** How much wider than tall the Agents pane is. */
+const paneAspect = (): number => DENSE_FIT_VIEW_PX.width / DENSE_FIT_VIEW_PX.height
+
+/**
+ * How far a spot is from an island's middle, height counting `aspect` times as much as width: an
+ * island that grows by it becomes that much wider than tall.
+ */
+const fromMiddle = (spot: Point, middle: Point, aspect: number): number =>
+  Math.hypot(spot.x - middle.x, (spot.y - middle.y) * aspect)
 
 /** A dense root's or hub's label room for `agent`; null for a node the dense look never names. */
 const denseRoomOf = (agent: GraphAgent, childCount: number, tag: string): DenseLabelRoom | null =>
@@ -281,32 +289,55 @@ function* spiral(from: Point, reach: number): Generator<Point & { readonly out: 
   }
 }
 
+/** How far a spot is outside the box around some nodes' centres; 0 inside it. */
+const outsideOf = (nodes: readonly SimNode[]): ((spot: Point) => number) => {
+  const xs = nodes.map((n) => n.x)
+  const ys = nodes.map((n) => n.y)
+  const [left, right] = [Math.min(...xs), Math.max(...xs)]
+  const [top, bottom] = [Math.min(...ys), Math.max(...ys)]
+  return ({ x, y }) =>
+    Math.hypot(Math.max(left - x, 0, x - right), Math.max(top - y, 0, y - bottom))
+}
+
 /**
- * Survivors kept, either look: each new node takes the clear spot (`areClear`) nearest its parent
- * (the survivors' centroid with none), parents before children. Forces cannot do this: a node
- * starting inside a shell of pinned ones stays on top of them.
+ * Survivors kept, either look: each new node takes a clear spot (`areClear`) by its parent (the
+ * survivors' centroid with none), parents before children: of those up to PLACE_SLACK times as far
+ * as the nearest, the one closest to the middle, within 2 x LINK_DISTANCE_PX of the survivors so a
+ * burst of new nodes stays by them. Forces cannot do this: a node starting inside a shell of
+ * pinned ones stays on top of them.
  */
 const placeNewcomers = (
   nodes: readonly SimNode[],
   parentOf: ReadonlyMap<number, SimNode | undefined>,
   centroid: Point,
   dense: boolean,
+  aspect: number,
 ): void => {
-  const placed = nodes.filter((n) => n.fx !== undefined)
+  const survivors = nodes.filter((n) => n.fx !== undefined)
+  const outside = outsideOf(survivors)
+  const placed = [...survivors]
   const newcomers = nodes.filter((n) => n.fx === undefined).sort((a, b) => a.depth - b.depth)
   for (const node of newcomers) {
     const parent = parentOf.get(node.id)
     const from = parent !== undefined && placed.includes(parent) ? parent : centroid
-    let best: Point | null = null
+    // A spot near the survivors beats any that isn't; then the one closest to the middle wins.
+    let best: Point = from
+    let [bestFar, bestOff] = [Infinity, Infinity]
     let limit = Infinity
     for (const spot of spiral(from, Infinity)) {
       if (spot.out > limit) break
-      if (!placed.every((other) => areClear({ ...node, ...spot }, other, dense))) continue
-      if (best === null) limit = spot.out * PLACE_SLACK
-      if (best === null || distance(spot, centroid) < distance(best, centroid)) best = spot
+      const far = outside(spot) > 2 * LINK_DISTANCE_PX ? 1 : 0
+      const off = fromMiddle(spot, centroid, aspect)
+      if (far > bestFar || (far === bestFar && off >= bestOff)) continue
+      const there = { ...node, x: spot.x, y: spot.y }
+      if (!placed.every((other) => areClear(there, other, dense))) continue
+      if (limit === Infinity) limit = spot.out * PLACE_SLACK
+      best = spot
+      bestFar = far
+      bestOff = off
     }
-    node.x = (best as Point).x
-    node.y = (best as Point).y
+    node.x = best.x
+    node.y = best.y
     placed.push(node)
   }
 }
@@ -364,6 +395,7 @@ const settle = (
   dense: boolean,
   previous: ReadonlyMap<string, Point> | undefined,
   tag: string,
+  alone: boolean,
 ): { nodes: SimNode[]; positions: Map<string, Point>; survivors: number } => {
   const counts = childCounts(island)
   const nodes: SimNode[] = island.agents.map((agent, i) => {
@@ -399,7 +431,8 @@ const settle = (
       x: pinned.reduce((sum, n) => sum + n.x, 0) / survivors,
       y: pinned.reduce((sum, n) => sum + n.y, 0) / survivors,
     }
-    placeNewcomers(nodes, parentOf, centroid, dense)
+    // Dense islands that share the pane wrap into rows, so only one alone takes the pane's shape.
+    placeNewcomers(nodes, parentOf, centroid, dense, dense && !alone ? 1 : paneAspect())
     return { nodes, positions: positionsOf(nodes), survivors }
   }
 
@@ -624,7 +657,13 @@ export const layoutWeb = (
 ): IslandLayout[] => {
   const { previous, dense = false, tag = NEEDS_YOU_TAG } = options
   const entries: Entry[] = islands.map((island) => {
-    const { nodes, positions, survivors } = settle(island, dense, previous, tag)
+    const { nodes, positions, survivors } = settle(
+      island,
+      dense,
+      previous,
+      tag,
+      islands.length === 1,
+    )
     const layout: IslandLayout = {
       sessionId: island.sessionId,
       positions,

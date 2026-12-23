@@ -15,6 +15,7 @@ import {
   DENSE_NODE_COUNT,
   HALO_SCREEN_PX,
   MIN_DENSE_FIT_ZOOM,
+  MIN_TAP_PX,
   NEEDS_YOU_TAG,
   agentLabel,
   denseLabelRoom,
@@ -94,8 +95,8 @@ describe.each(['star', 'nested'] as const)(
       expect(Math.min(...gaps)).toBeGreaterThanOrEqual(DENSE_COLLIDE_GAP_PX - HALO_SCREEN_PX)
     })
 
-    it('still fits 60 agents at or above MIN_DENSE_FIT_ZOOM', () => {
-      expect(denseFitZoom([grow(60, shape)])).toBeGreaterThanOrEqual(MIN_DENSE_FIT_ZOOM)
+    it.each([60, 120])('still fits %i agents at or above MIN_DENSE_FIT_ZOOM', (n) => {
+      expect(denseFitZoom([grow(n, shape)])).toBeGreaterThanOrEqual(MIN_DENSE_FIT_ZOOM)
     })
 
     it('keeps every disc and label block apart in the normal look', () => {
@@ -305,4 +306,53 @@ it('gives a dense root that arrives late a spot where its name covers no survivo
   const previous = new Map([...whole].filter(([key]) => key !== nodeKey('s-1', 1)))
   const layout = only(layoutWeb([island], { dense: true, previous }))
   expect(underRootName(island, layout)).toEqual([])
+})
+
+describe.each<[string, ParentOf]>([
+  ['planner-shaped session', planners],
+  ['star', (id) => (id === 1 ? null : 1)],
+])('a %s grown one worker at a time in the normal look', (_name, parentOf) => {
+  // The Agents pane is far wider than tall: a web that grows tall draws small, and its nodes fall
+  // under MIN_TAP_PX, where a tap only zooms.
+  const grown = (n: number): IslandLayout => {
+    let layout = only(layoutWeb([treeOf(1, parentOf)]))
+    for (let size = 2; size <= n; size++)
+      layout = only(layoutWeb([treeOf(size, parentOf)], { previous: layout.positions }))
+    return layout
+  }
+
+  it.each([
+    [3, 1],
+    [5, 0.64],
+    [24, 0.33],
+  ])('fits the pane with %i agents at zoom %f or more', (n, zoom) => {
+    expect(denseFitZoom([grown(n)])).toBeGreaterThanOrEqual(zoom)
+  })
+
+  it.each([3, 4])('keeps a worker of %i big enough on screen to tap', (n) => {
+    expect(nodeSizePx(1, false) * denseFitZoom([grown(n)])).toBeGreaterThanOrEqual(MIN_TAP_PX)
+  })
+
+  it.each([8, 16, 24])('spreads %i agents wider than tall', (n) => {
+    const { width, height } = grown(n).bounds
+    expect(width).toBeGreaterThan(height)
+  })
+})
+
+it.each<[string, ParentOf]>([
+  ['planner-shaped sessions', planners],
+  ['stars', (id) => (id === 1 ? null : 1)],
+])('still fits four dense %s that grow side by side to 30 agents each', (_name, parentOf) => {
+  // Sharing the pane, they wrap into rows: four islands each as wide as the pane would not fit it.
+  let previous: ReadonlyMap<string, Point> = new Map()
+  let layouts: readonly IslandLayout[] = []
+  for (let n = 13; n <= 30; n++) {
+    const islands = ['s-1', 's-2', 's-3', 's-4'].map((sessionId) => ({
+      ...treeOf(n, parentOf),
+      sessionId,
+    }))
+    layouts = layoutWeb(islands, { dense: true, previous })
+    previous = new Map(layouts.flatMap((l) => [...l.positions]))
+  }
+  expect(denseFitZoom(layouts)).toBeGreaterThanOrEqual(MIN_DENSE_FIT_ZOOM)
 })
