@@ -13,7 +13,8 @@ use super::{Command, Connection, ObsState};
 /// Timeouts, backoff and the health sample interval for the worker.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Timing {
-    /// Socket read timeout: how often the worker checks for a stop request or a command.
+    /// Socket read timeout and handshake retry: how often the worker checks for
+    /// a stop request or a command.
     pub poll: Duration,
     /// TCP connect timeout.
     pub connect_timeout: Duration,
@@ -25,6 +26,9 @@ pub struct Timing {
     pub backoff_max: Duration,
     /// How often a connected worker samples `GetStats` and `GetStreamStatus`.
     pub stats_interval: Duration,
+    /// How long OBS may send nothing after a sample it owes an answer to before
+    /// the link counts as lost. Spans several samples.
+    pub silence_limit: Duration,
 }
 
 impl Default for Timing {
@@ -36,6 +40,7 @@ impl Default for Timing {
             backoff_base: Duration::from_millis(500),
             backoff_max: Duration::from_secs(10),
             stats_interval: Duration::from_secs(1),
+            silence_limit: Duration::from_secs(5),
         }
     }
 }
@@ -53,8 +58,13 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+type Sink = Box<dyn Fn(ObsState) + Send>;
+
 struct Shared {
     state: Mutex<ObsState>,
+    /// Held from a change to its delivery (taken before `state`), so the worker
+    /// and a dismissal can't deliver their states out of order.
+    sink: Mutex<Sink>,
     stopped: Mutex<bool>,
     wake: Condvar,
 }
@@ -89,15 +99,33 @@ impl Shared {
         }
     }
 
-    /// Store `next` and hand it to `sink`, only if it changed.
-    fn publish(&self, next: ObsState, sink: &dyn Fn(ObsState)) {
-        {
+    /// Store `next` and hand it to the sink, only if it changed. The "stream
+    /// dropped" alarm holds from one state to the next until a stream is live.
+    fn publish(&self, next: ObsState) {
+        self.change(|state| ObsState {
+            stream_dropped: !next.streaming && (state.stream_dropped || next.stream_dropped),
+            ..next
+        });
+    }
+
+    fn dismiss_drop(&self) {
+        self.change(|state| ObsState {
+            stream_dropped: false,
+            ..state.clone()
+        });
+    }
+
+    fn change(&self, next: impl FnOnce(&ObsState) -> ObsState) {
+        let sink = lock(&self.sink);
+        let next = {
             let mut state = lock(&self.state);
+            let next = next(&state);
             if *state == next {
                 return;
             }
             state.clone_from(&next);
-        }
+            next
+        };
         sink(next);
     }
 }
@@ -105,11 +133,11 @@ impl Shared {
 fn work(
     shared: &Shared,
     config: &dyn Fn() -> Option<Settings>,
-    sink: &dyn Fn(ObsState),
     timing: &Timing,
     commands: &Receiver<Command>,
 ) {
     let mut failures = 0u32;
+    let mut stop_under_way = None;
     while !shared.is_stopped() {
         let outcome = match config() {
             None => Outcome::Ended,
@@ -119,16 +147,18 @@ fn work(
                 &|| shared.is_stopped(),
                 commands,
                 shared.was_live(),
+                stop_under_way,
                 &mut |update| match update {
                     // A retry after a rejected password stays "auth-failed"
                     // until it resolves, instead of flickering.
                     Update::Connecting if shared.connection() == Connection::AuthFailed => {}
                     Update::Connecting => {
-                        shared.publish(shared.disconnected(Connection::Connecting), sink)
+                        shared.publish(shared.disconnected(Connection::Connecting))
                     }
-                    Update::State(state) => {
+                    Update::State(state, stop) => {
                         failures = 0;
-                        shared.publish(*state, sink);
+                        stop_under_way = stop;
+                        shared.publish(*state);
                     }
                 },
             ),
@@ -138,7 +168,7 @@ fn work(
             Outcome::AuthFailed => Connection::AuthFailed,
             Outcome::Ended => Connection::Off,
         };
-        shared.publish(shared.disconnected(connection), sink);
+        shared.publish(shared.disconnected(connection));
         shared.sleep(backoff(timing, failures));
         failures = failures.saturating_add(1);
     }
@@ -162,6 +192,7 @@ impl Watcher {
     {
         let shared = Arc::new(Shared {
             state: Mutex::new(ObsState::default()),
+            sink: Mutex::new(Box::new(sink)),
             stopped: Mutex::new(false),
             wake: Condvar::new(),
         });
@@ -169,7 +200,7 @@ impl Watcher {
         let worker_shared = Arc::clone(&shared);
         let worker = thread::Builder::new()
             .name("obs-watcher".into())
-            .spawn(move || work(&worker_shared, &config, &sink, &timing, &received))
+            .spawn(move || work(&worker_shared, &config, &timing, &received))
             .expect("spawn the OBS watcher thread");
         Self {
             shared,
@@ -193,6 +224,11 @@ impl Watcher {
             .map_err(|_| "the OBS watcher has stopped".into())
     }
 
+    /// Clear the "stream dropped" alarm, connected or not.
+    pub fn dismiss_drop(&self) {
+        self.shared.dismiss_drop();
+    }
+
     /// Ask the worker to stop and wait for it. Safe to call more than once.
     pub fn stop(&self) {
         *lock(&self.shared.stopped) = true;
@@ -200,6 +236,8 @@ impl Watcher {
         if let Some(worker) = lock(&self.worker).take() {
             let _ = worker.join();
         }
+        // Nothing is published any more, so whatever the sink holds is let go.
+        *lock(&self.shared.sink) = Box::new(|_| {});
     }
 }
 
@@ -235,7 +273,7 @@ mod tests {
         "GetRecordStatus",
     ];
 
-    /// Short retries, no health samples unless a test asks for them.
+    /// Short retries, no health samples or silence limit unless a test asks for them.
     fn fast() -> Timing {
         Timing {
             poll: Duration::from_millis(10),
@@ -244,6 +282,7 @@ mod tests {
             backoff_base: Duration::from_millis(10),
             backoff_max: Duration::from_millis(50),
             stats_interval: Duration::from_secs(3600),
+            silence_limit: Duration::from_secs(3600),
         }
     }
 
@@ -262,6 +301,14 @@ mod tests {
     fn was_live(connection: Connection) -> ObsState {
         ObsState {
             streaming: true,
+            ..only(connection)
+        }
+    }
+
+    /// `connection` with the "stream dropped" alarm up.
+    fn dropped(connection: Connection) -> ObsState {
+        ObsState {
+            stream_dropped: true,
             ..only(connection)
         }
     }
@@ -390,6 +437,13 @@ mod tests {
     }
 
     #[test]
+    fn default_silence_limit_spans_several_samples() {
+        let timing = Timing::default();
+        assert_eq!(timing.silence_limit, Duration::from_secs(5));
+        assert!(timing.silence_limit >= timing.stats_interval * 3);
+    }
+
+    #[test]
     fn hello_without_auth_then_follows_the_stream_and_reconnects_after_a_drop() {
         let obs = FakeObs::new();
         let (watcher, rx, _config) = start(Some(Settings::new(obs.port, None)), fast());
@@ -417,20 +471,21 @@ mod tests {
         c.send(Message::text("not json")).unwrap();
         fake::stream_changed(&mut c, true);
         fake::stream_changed(&mut c, false);
-        assert_eq!(next(&rx), streaming(false));
+        assert_eq!(next(&rx), dropped(Connection::Connected));
+        // A new stream clears the alarm.
         fake::stream_changed(&mut c, true);
         assert_eq!(next(&rx), streaming(true));
         assert_eq!(watcher.current(), streaming(true));
 
         fake::stream_changed(&mut c, false);
-        assert_eq!(next(&rx), streaming(false));
+        assert_eq!(next(&rx), dropped(Connection::Connected));
 
-        // OBS goes away after the stream ended: off, and not live.
+        // OBS goes away after the stream ended: off, not live, the alarm still up.
         drop(c);
-        assert_eq!(next(&rx), only(Connection::Off));
+        assert_eq!(next(&rx), dropped(Connection::Off));
 
         let mut c = obs.accept();
-        handshake(&mut c, &rx);
+        handshake_from(&mut c, &rx, dropped);
     }
 
     /// A watcher that saw the stream live, then lost the link to OBS.
@@ -473,9 +528,93 @@ mod tests {
         let mut c = obs.accept();
         let read = handshake_from(&mut c, &rx, was_live);
         fake::stream_status(&mut c, &read[2], false);
-        assert_eq!(next(&rx), streaming(false));
+        assert_eq!(next(&rx), dropped(Connection::Connected));
         drop(c);
+        assert_eq!(next(&rx), dropped(Connection::Off));
+    }
+
+    #[test]
+    fn a_dismissed_drop_stays_gone_and_the_next_one_shows() {
+        let obs = FakeObs::new();
+        let (watcher, rx, _config) = start(Some(Settings::new(obs.port, None)), fast());
+        // Nothing to dismiss: nothing published.
+        watcher.dismiss_drop();
+        let mut c = obs.accept();
+        let read = handshake(&mut c, &rx);
+        fake::stream_status(&mut c, &read[2], true);
+        assert_eq!(next(&rx), streaming(true));
+        fake::stream_changed(&mut c, false);
+        assert_eq!(next(&rx), dropped(Connection::Connected));
+        watcher.dismiss_drop();
+        assert_eq!(next(&rx), streaming(false));
+        assert_eq!(watcher.current(), streaming(false));
+
+        // Later news on the same connection does not bring it back, nor do
+        // samples that disagree about the output just after it ended.
+        fake::stream_status(&mut c, &read[2], true);
+        fake::stream_status(&mut c, &read[2], false);
+        assert_quiet(&rx);
+        fake::event(
+            &mut c,
+            "CurrentProgramSceneChanged",
+            json!({"sceneName":"Scene One"}),
+        );
+        let after = next(&rx);
+        assert_eq!(after.program_scene.as_deref(), Some("Scene One"));
+        assert!(!after.stream_dropped);
+
+        fake::stream_changed(&mut c, true);
+        assert!(next(&rx).streaming);
+        fake::stream_changed(&mut c, false);
+        assert!(next(&rx).stream_dropped);
+    }
+
+    #[test]
+    fn a_drop_can_be_dismissed_while_obs_is_gone() {
+        let obs = FakeObs::new();
+        let (watcher, rx, config) = start(Some(Settings::new(obs.port, None)), fast());
+        let mut c = obs.accept();
+        let read = handshake(&mut c, &rx);
+        fake::stream_status(&mut c, &read[2], true);
+        assert_eq!(next(&rx), streaming(true));
+        fake::stream_changed(&mut c, false);
+        assert_eq!(next(&rx), dropped(Connection::Connected));
+        *config.lock().unwrap() = None;
+        // OBS quitting after the drop leaves the alarm up.
+        fake::event(&mut c, "ExitStarted", Value::Null);
+        fake::close(&mut c, 1001);
+        assert_eq!(next(&rx), dropped(Connection::Off));
+        assert_quiet(&rx);
+        watcher.dismiss_drop();
         assert_eq!(next(&rx), only(Connection::Off));
+        assert_eq!(watcher.current(), only(Connection::Off));
+    }
+
+    #[test]
+    fn a_stop_that_lost_its_link_is_not_a_drop() {
+        let obs = FakeObs::new();
+        let (watcher, rx, _config) = start(Some(Settings::new(obs.port, None)), fast());
+        // Asked for in OBS on the first link, from here on the second.
+        for ask_here in [false, true] {
+            let mut c = obs.accept();
+            let read = handshake(&mut c, &rx);
+            fake::stream_status(&mut c, &read[2], true);
+            assert_eq!(next(&rx), streaming(true));
+            if ask_here {
+                watcher.send(Command::Stream(false)).unwrap();
+            } else {
+                fake::stream_state(&mut c, "STOPPING");
+            }
+            assert_eq!(next(&rx).stream_pending, Some(Pending::Stopping));
+            drop(c);
+            assert_eq!(next(&rx), was_live(Connection::Off));
+            let mut c = obs.accept();
+            let read = handshake_from(&mut c, &rx, was_live);
+            fake::stream_status(&mut c, &read[2], false);
+            assert_eq!(next(&rx), streaming(false));
+            drop(c);
+            assert_eq!(next(&rx), only(Connection::Off));
+        }
     }
 
     #[test]
@@ -508,8 +647,9 @@ mod tests {
         );
         fake::stream_state(&mut c, "RECONNECTED");
         assert_eq!(next(&rx), streaming(true));
+        // Out of retries: STOPPED, with no STOPPING before it.
         fake::stream_changed(&mut c, false);
-        assert_eq!(next(&rx), streaming(false));
+        assert_eq!(next(&rx), dropped(Connection::Connected));
     }
 
     #[test]
@@ -633,6 +773,151 @@ mod tests {
             .health
             .unwrap();
         assert!(health.bitrate_kbps > 0.0, "{health:?}");
+    }
+
+    /// Samples come often, and silence is noticed within a second.
+    fn watchful() -> Timing {
+        Timing {
+            stats_interval: Duration::from_millis(50),
+            silence_limit: Duration::from_secs(1),
+            ..fast()
+        }
+    }
+
+    #[test]
+    fn a_frozen_obs_with_an_open_socket_is_a_lost_link() {
+        let obs = FakeObs::new();
+        let (_watcher, rx, _config) = start(Some(Settings::new(obs.port, None)), watchful());
+        let mut frozen = obs.accept();
+        let read = handshake(&mut frozen, &rx);
+        fake::stream_status(&mut frozen, &read[2], true);
+        assert_eq!(next(&rx), streaming(true));
+
+        // The socket stays open and the samples go unanswered.
+        assert_eq!(next(&rx), was_live(Connection::Off));
+
+        let mut c = obs.accept();
+        handshake_from(&mut c, &rx, was_live);
+        drop(frozen);
+    }
+
+    #[test]
+    fn an_obs_that_only_answers_samples_is_not_silent() {
+        let obs = FakeObs::new();
+        let timing = watchful();
+        let (watcher, rx, _config) = start(Some(Settings::new(obs.port, None)), timing);
+        let mut c = obs.accept();
+        handshake(&mut c, &rx);
+        let until = Instant::now() + timing.silence_limit * 2;
+        while Instant::now() < until {
+            let request = fake::recv(&mut c);
+            fake::respond(&mut c, &request, json!({"outputActive":false}));
+        }
+        assert_eq!(watcher.current().connection, Connection::Connected);
+        let seen: Vec<_> = rx.try_iter().map(|s| s.connection).collect();
+        assert!(!seen.contains(&Connection::Off), "{seen:?}");
+    }
+
+    #[test]
+    fn a_read_that_outlasts_the_limit_is_not_silence_when_obs_owes_nothing() {
+        let obs = FakeObs::new();
+        // As after a system sleep: far more time passes in one read than OBS
+        // is allowed, with every request already answered.
+        let timing = Timing {
+            poll: Duration::from_secs(1),
+            silence_limit: Duration::from_millis(500),
+            stats_interval: Duration::from_millis(300),
+            ..watchful()
+        };
+        let (watcher, rx, _config) = start(Some(Settings::new(obs.port, None)), timing);
+        let mut c = obs.accept();
+        for request in handshake(&mut c, &rx) {
+            fake::respond(&mut c, &request, json!({"outputActive":false}));
+        }
+        for _ in 0..3 {
+            for request in fake::recv_n(&mut c, 2) {
+                fake::respond(&mut c, &request, json!({"outputActive":false}));
+            }
+        }
+        assert_eq!(watcher.current().connection, Connection::Connected);
+        let seen: Vec<_> = rx.try_iter().map(|s| s.connection).collect();
+        assert!(!seen.contains(&Connection::Off), "{seen:?}");
+    }
+
+    /// Answer any read as an OBS whose full read is `read_state`.
+    fn answer(c: &mut Client, request: &Value) {
+        let data = match request["d"]["requestType"].as_str().unwrap() {
+            "GetSceneList" => json!({"currentProgramSceneName":"Scene Two","scenes":[
+                {"sceneIndex":0,"sceneName":"Scene Two"},{"sceneIndex":1,"sceneName":"Scene One"}]}),
+            "GetSpecialInputs" => {
+                json!({"mic1":"Mic Placeholder","desktop1":"Desktop Placeholder"})
+            }
+            "GetInputMute" => {
+                json!({"inputMuted":request["d"]["requestData"]["inputName"] == "Mic Placeholder"})
+            }
+            _ => json!({"outputActive":false}),
+        };
+        fake::respond(c, request, data);
+    }
+
+    /// Serve requests with `reply` until the state, health aside, is `read_state`.
+    fn serve_until_read(
+        c: &mut Client,
+        rx: &Receiver<ObsState>,
+        mut reply: impl FnMut(&mut Client, &Value),
+    ) {
+        let deadline = Instant::now() + WAIT;
+        let is_read = |s: ObsState| ObsState { health: None, ..s } == read_state();
+        while !rx.try_iter().any(is_read) {
+            assert!(Instant::now() < deadline, "the full read never completed");
+            let request = fake::recv(c);
+            reply(c, &request);
+        }
+    }
+
+    #[test]
+    fn a_full_read_obs_is_not_ready_for_is_redone_until_it_answers() {
+        let obs = FakeObs::new();
+        let (_watcher, rx, _config) = start(Some(Settings::new(obs.port, None)), watchful());
+        let mut c = obs.accept();
+        for request in handshake(&mut c, &rx) {
+            fake::not_ready(&mut c, &request);
+        }
+        let mut refused = 0;
+        serve_until_read(&mut c, &rx, |c, request| {
+            if request["d"]["requestType"] == "GetSceneList" && refused < 2 {
+                refused += 1;
+                fake::not_ready(c, request);
+            } else {
+                answer(c, request);
+            }
+        });
+        assert_eq!(refused, 2);
+    }
+
+    #[test]
+    fn a_mute_read_obs_is_not_ready_for_is_redone_once() {
+        let obs = FakeObs::new();
+        let (_watcher, rx, _config) = start(Some(Settings::new(obs.port, None)), watchful());
+        let mut c = obs.accept();
+        for request in handshake(&mut c, &rx) {
+            answer(&mut c, &request);
+        }
+        let mut refused = false;
+        serve_until_read(&mut c, &rx, |c, request| {
+            if request["d"]["requestType"] == "GetInputMute" && !refused {
+                refused = true;
+                fake::not_ready(c, request);
+            } else {
+                answer(c, request);
+            }
+        });
+        // Read once more and no further: only samples follow.
+        for _ in 0..8 {
+            let request = fake::recv(&mut c);
+            assert_ne!(request["d"]["requestType"], "GetSceneList");
+            answer(&mut c, &request);
+        }
     }
 
     #[test]
@@ -898,6 +1183,44 @@ mod tests {
         // The worker is gone, so its sink is dropped and nothing more arrives.
         assert_eq!(rx.recv_timeout(WAIT), Err(RecvTimeoutError::Disconnected));
         watcher.stop();
+    }
+
+    #[test]
+    fn stop_interrupts_a_handshake_a_frozen_obs_never_answers() {
+        // Never accepted: the system opens the socket, OBS stays mute.
+        let obs = FakeObs::new();
+        let (watcher, rx, _config) = start(Some(Settings::new(obs.port, None)), Timing::default());
+        assert_eq!(next(&rx), only(Connection::Connecting));
+        let began = Instant::now();
+        watcher.stop();
+        assert!(
+            began.elapsed() < Duration::from_secs(2),
+            "{:?}",
+            began.elapsed()
+        );
+    }
+
+    #[test]
+    fn a_handshake_never_answered_times_out_then_retries() {
+        let obs = FakeObs::new();
+        let timing = Timing {
+            identify_timeout: Duration::from_millis(200),
+            ..fast()
+        };
+        let (_watcher, rx, _config) = start(Some(Settings::new(obs.port, None)), timing);
+        assert_eq!(next(&rx), only(Connection::Connecting));
+        assert_eq!(next(&rx), only(Connection::Off));
+        assert_eq!(next(&rx), only(Connection::Connecting));
+    }
+
+    #[test]
+    fn a_socket_dropped_in_the_handshake_is_off() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (_watcher, rx, _config) = start(Some(Settings::new(port, None)), fast());
+        drop(listener.accept().unwrap());
+        assert_eq!(next(&rx), only(Connection::Connecting));
+        assert_eq!(next(&rx), only(Connection::Off));
     }
 
     #[test]

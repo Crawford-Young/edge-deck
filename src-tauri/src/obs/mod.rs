@@ -97,7 +97,8 @@ pub struct Health {
 }
 
 /// What the webview sees: the `obs_state` command result and `obs-state` event
-/// payload. Everything but `connection` and `streaming` is empty unless connected.
+/// payload. Everything but `connection`, `streaming` and `stream_dropped` is empty
+/// unless connected.
 #[derive(Debug, Clone, PartialEq, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ObsState {
@@ -106,6 +107,9 @@ pub struct ObsState {
     /// drops this keeps its last value until OBS itself answers again, so a live
     /// stream is never reported as ended on a guess.
     pub streaming: bool,
+    /// The stream ended without a stop from the panel or from OBS itself. Holds,
+    /// whatever the connection does, until it is dismissed or a stream is live.
+    pub stream_dropped: bool,
     /// OBS lost the streaming server and is trying to get it back.
     pub reconnecting: bool,
     /// OBS's recording is running, paused included.
@@ -157,7 +161,7 @@ mod tests {
     fn starts_off_with_nothing_known() {
         assert_eq!(
             to_json(&ObsState::default()),
-            json!({"connection":"off","streaming":false,"reconnecting":false,
+            json!({"connection":"off","streaming":false,"streamDropped":false,"reconnecting":false,
                 "recording":false,"streamPending":null,
                 "recordPending":null,"refusal":null,"scenes":[],
                 "programScene":null,"mic":null,"desktop":null,"health":null})
@@ -185,6 +189,7 @@ mod tests {
         let state = ObsState {
             connection: Connection::Connected,
             streaming: true,
+            stream_dropped: false,
             reconnecting: true,
             recording: true,
             stream_pending: Some(Pending::Stopping),
@@ -210,7 +215,8 @@ mod tests {
         };
         assert_eq!(
             to_json(&state),
-            json!({"connection":"connected","streaming":true,"reconnecting":true,"recording":true,
+            json!({"connection":"connected","streaming":true,"streamDropped":false,
+                "reconnecting":true,"recording":true,
                 "streamPending":"stopping","recordPending":"starting","refusal":"synthetic refusal",
                 "scenes":["Synthetic A","Synthetic B"],"programScene":"Synthetic B",
                 "mic":{"name":"Mic Placeholder","muted":true},"desktop":null,

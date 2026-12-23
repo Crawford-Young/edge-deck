@@ -7,6 +7,7 @@ import { Rail } from './Rail'
 const idle: ObsState = {
   connection: 'connected',
   streaming: false,
+  streamDropped: false,
   reconnecting: false,
   recording: false,
   streamPending: null,
@@ -153,8 +154,21 @@ describe('Rail', () => {
       expect(status.querySelector('svg')).toHaveAttribute('aria-hidden', 'true')
     })
 
+    it('raises a destructive "Stream dropped" with an icon, on every setup and OBS or not', () => {
+      for (const connection of ['connected', 'off'] as const) {
+        for (const selected of ['code', 'stream'] as const) {
+          const dropped = live({ connection, streaming: false, streamDropped: true })
+          const { status, unmount } = show(dropped, selected)
+          expect(texts(status)).toEqual(['Stream dropped'])
+          expect(status.firstElementChild).toHaveClass('bg-destructive')
+          expect(status.querySelector('svg')).toHaveAttribute('aria-hidden', 'true')
+          unmount()
+        }
+      }
+    })
+
     it('adds no control to the rail', () => {
-      show(live({ mic: muted }))
+      show(live({ mic: muted, streamDropped: true }))
       expect(screen.queryAllByRole('button')).toEqual([])
       expect(screen.getAllByRole('radio')).toHaveLength(2)
     })

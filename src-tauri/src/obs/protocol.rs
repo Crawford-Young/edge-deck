@@ -26,6 +26,10 @@ const OUTPUT_PAUSED: &str = "OBS_WEBSOCKET_OUTPUT_PAUSED";
 /// `GetStreamStatus` answers `outputActive: true` for it.
 const OUTPUT_RECONNECTING: &str = "OBS_WEBSOCKET_OUTPUT_RECONNECTING";
 
+/// `RequestStatus::NotReady`: OBS is starting up, shutting down or swapping its
+/// scene collection.
+const NOT_READY: u64 = 207;
+
 /// Prefix of every request id the watcher sends.
 const ID_PREFIX: &str = "edge-deck:";
 /// Request id prefix of `GetInputMute`; the input name follows, since the
@@ -85,8 +89,10 @@ pub enum Incoming {
     Streaming(bool),
     /// `StreamStateChanged` with `OBS_WEBSOCKET_OUTPUT_RECONNECTING`.
     Reconnecting,
-    /// A `GetRecordStatus` response or a `RecordStateChanged` event.
+    /// `RecordStateChanged`.
     Recording(bool),
+    /// A `GetRecordStatus` response.
+    RecordStatus(bool),
     /// A `GetStreamStatus` response.
     StreamStatus(StreamStatus),
     /// A `GetStats` response.
@@ -108,7 +114,9 @@ pub enum Incoming {
         output: Option<Output>,
         message: String,
     },
-    /// Anything else, including failed reads and malformed text.
+    /// OBS answered one of the watcher's own reads with `NotReady`.
+    NotReady,
+    /// Anything else, including other failed reads and malformed text.
     Ignored,
 }
 
@@ -191,7 +199,7 @@ fn command_target(kind: &str) -> Option<(Option<Output>, &'static str)> {
 fn refusal_reason(status: &Value) -> String {
     match (status["comment"].as_str(), status["code"].as_u64()) {
         (Some(comment), _) if !comment.is_empty() => comment.to_owned(),
-        (_, Some(207)) => "OBS isn't ready, try again".into(),
+        (_, Some(NOT_READY)) => "OBS isn't ready, try again".into(),
         (_, Some(500)) => "it's already running".into(),
         (_, Some(501)) => "it isn't running".into(),
         (_, code) => format!("OBS error {}", code.unwrap_or(0)),
@@ -245,7 +253,7 @@ fn parse_response(kind: &str, id: &str, data: &Value) -> Incoming {
             }),
         "GetRecordStatus" => data["outputActive"]
             .as_bool()
-            .map_or(Incoming::Ignored, Incoming::Recording),
+            .map_or(Incoming::Ignored, Incoming::RecordStatus),
         "GetStats" => Incoming::Stats(Stats {
             cpu_pct: number(&data["cpuUsage"]),
             render_ms: number(&data["averageFrameRenderTime"]),
@@ -282,6 +290,7 @@ pub fn parse_incoming(text: &str) -> Incoming {
                     d["requestId"].as_str().unwrap_or(""),
                     &d["responseData"],
                 ),
+                None if status["code"] == NOT_READY => Incoming::NotReady,
                 None => Incoming::Ignored,
             }
         }
@@ -342,19 +351,34 @@ pub fn health_requests() -> Vec<String> {
     vec![request("GetStats"), request("GetStreamStatus")]
 }
 
+/// Everything the state is built from but health and the mute states, which
+/// follow the special inputs.
+fn full_read() -> Vec<String> {
+    [
+        "GetSceneList",
+        "GetSpecialInputs",
+        "GetStreamStatus",
+        "GetRecordStatus",
+    ]
+    .into_iter()
+    .map(request)
+    .collect()
+}
+
+/// The health sample that also redoes the full read. `GetStreamStatus` is in
+/// both and goes out once: a second sample in the same tick would measure the
+/// bitrate over no time.
+pub fn reread_requests() -> Vec<String> {
+    let mut requests = full_read();
+    requests.push(request("GetStats"));
+    requests
+}
+
 /// Requests a message calls for: the full read after Identified, mute states
 /// for the special inputs, and re-reads after OBS reports a structural change.
 pub fn follow_ups(incoming: &Incoming) -> Vec<String> {
     match incoming {
-        Incoming::Identified => [
-            "GetSceneList",
-            "GetSpecialInputs",
-            "GetStreamStatus",
-            "GetRecordStatus",
-        ]
-        .into_iter()
-        .map(request)
-        .collect(),
+        Incoming::Identified => full_read(),
         Incoming::SpecialInputs { mic, desktop } => [mic, desktop]
             .into_iter()
             .flatten()
@@ -755,7 +779,7 @@ mod tests {
                     "x",
                     json!({"outputActive":active,"outputPaused":false})
                 ),
-                Incoming::Recording(active)
+                Incoming::RecordStatus(active)
             );
         }
         assert_eq!(
@@ -790,6 +814,22 @@ mod tests {
         );
         let untyped = json!({"op":7,"d":{"requestStatus":{"result":true}}});
         assert_eq!(parse_incoming(&untyped.to_string()), Incoming::Ignored);
+    }
+
+    #[test]
+    fn a_read_obs_is_not_ready_for_is_told_apart_from_other_failures() {
+        for kind in [
+            "GetSceneList",
+            "GetSpecialInputs",
+            "GetInputMute",
+            "GetStreamStatus",
+            "GetRecordStatus",
+            "GetStats",
+        ] {
+            let failed = |code: u64| reply(kind, json!({"result":false,"code":code}));
+            assert_eq!(failed(207), Incoming::NotReady, "{kind}");
+            assert_eq!(failed(600), Incoming::Ignored, "{kind}");
+        }
     }
 
     #[test]
@@ -900,6 +940,21 @@ mod tests {
     }
 
     #[test]
+    fn a_reread_is_the_full_read_and_the_sample_with_one_stream_status() {
+        // Two stream samples in one tick would measure a bitrate over no time.
+        assert_eq!(
+            types(&reread_requests()),
+            [
+                "GetSceneList",
+                "GetSpecialInputs",
+                "GetStreamStatus",
+                "GetRecordStatus",
+                "GetStats"
+            ]
+        );
+    }
+
+    #[test]
     fn identified_reads_everything() {
         assert_eq!(
             types(&follow_ups(&Incoming::Identified)),
@@ -967,6 +1022,8 @@ mod tests {
             Incoming::Streaming(true),
             Incoming::Reconnecting,
             Incoming::Recording(true),
+            Incoming::RecordStatus(true),
+            Incoming::NotReady,
             Incoming::Muted {
                 input: "Mic Placeholder".into(),
                 muted: false,

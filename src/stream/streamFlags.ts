@@ -1,6 +1,6 @@
 import type { ObsState } from '../api'
 
-/** What is true of a live stream; every flag is false when not live. */
+/** What is true of the stream; every flag but `dropped` is false when not live. */
 export interface StreamFlags {
   /** Going out as far as OBS knows: connected, not reconnecting, not stalled. */
   live: boolean
@@ -13,12 +13,15 @@ export interface StreamFlags {
   /** Dropped frames are above the backend's threshold. */
   dropping: boolean
   micMuted: boolean
+  /** The last stream ended unasked and nobody has dismissed that, OBS connected or not. */
+  dropped: boolean
 }
 
 /** The one reading of the stream's state, shared by the rail and the Stream setup. */
 export function streamFlags({
   connection,
   streaming,
+  streamDropped,
   reconnecting,
   health,
   mic,
@@ -32,5 +35,6 @@ export function streamFlags({
     stalled,
     dropping: linked && health !== null && health.droppedPct > health.droppedWarnPct,
     micMuted: linked && (mic?.muted ?? false),
+    dropped: streamDropped,
   }
 }

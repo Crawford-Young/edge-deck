@@ -16,6 +16,9 @@ use super::socket::{Connect, Frame, Socket};
 use super::store::{TokenStore, Tokens};
 use super::{Auth, Refusal, TwitchState};
 
+/// Failed viewer polls in a row that clear the count; fewer keep the last one.
+const VIEWER_POLL_FAILURES: u32 = 3;
+
 /// Clocks for the worker.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Timing {
@@ -297,6 +300,8 @@ struct Worker<'a> {
     /// Consecutive errors, for the backoff; reset once a session has held for
     /// `Timing::stable_after`.
     failures: u32,
+    /// Consecutive failed viewer polls.
+    viewer_failures: u32,
     /// Rotated tokens the store refused; used (and saved) before the store's.
     unsaved: RefCell<Option<Tokens>>,
     /// The user signed out but the store kept the tokens: every path that would
@@ -379,6 +384,7 @@ fn work(shared: &Shared, deps: Deps, first: Option<Phase>, sink: &dyn Fn(TwitchS
         now_ms,
         timing,
         failures: 0,
+        viewer_failures: 0,
         unsaved: RefCell::new(None),
         forget,
     };
@@ -396,8 +402,17 @@ impl Worker<'_> {
             .saturating_mul(u32::try_from(n).unwrap_or(u32::MAX))
     }
 
+    /// Show `auth`; any but signed in also clears the viewer count.
     fn set_auth(&self, auth: Auth) {
-        self.shared.update(|state| state.auth = auth, self.sink);
+        self.shared.update(
+            |state| {
+                if !matches!(auth, Auth::SignedIn { .. }) {
+                    state.viewers = None;
+                }
+                state.auth = auth;
+            },
+            self.sink,
+        );
     }
 
     /// `auth` with the feeds and viewer count cleared.
@@ -591,15 +606,30 @@ impl Worker<'_> {
         }
     }
 
-    /// Read the viewer count; an unreadable answer keeps the last one.
-    fn viewers(&self, tokens: &mut Tokens, user_id: &str) -> Result<(), Fail> {
-        let response = self.authed(tokens, |access| {
-            helix::streams_request(&self.client_id, access, user_id)
-        })?;
-        if let Ok(viewers) = helix::parse_viewers(&response) {
-            self.shared
-                .update(|state| state.viewers = viewers, self.sink);
-        }
+    /// Read the viewer count; a failed poll keeps the last one until
+    /// `VIEWER_POLL_FAILURES` in a row clear it.
+    fn viewers(&mut self, tokens: &mut Tokens, user_id: &str) -> Result<(), Fail> {
+        let read = self
+            .authed(tokens, |access| {
+                helix::streams_request(&self.client_id, access, user_id)
+            })
+            .and_then(|response| helix::parse_viewers(&response).map_err(Fail::Error));
+        let viewers = match read {
+            Ok(viewers) => {
+                self.viewer_failures = 0;
+                viewers
+            }
+            Err(Fail::SignedOut) => return Err(Fail::SignedOut),
+            Err(Fail::Error(_)) => {
+                self.viewer_failures = self.viewer_failures.saturating_add(1);
+                if self.viewer_failures < VIEWER_POLL_FAILURES {
+                    return Ok(());
+                }
+                None
+            }
+        };
+        self.shared
+            .update(|state| state.viewers = viewers, self.sink);
         Ok(())
     }
 
@@ -836,6 +866,8 @@ impl Worker<'_> {
                     Wake::Command(Command::SignOut) => return Some(self.sign_out()),
                     Wake::Command(Command::SignIn) | Wake::Timeout => {}
                 }
+                // The count was cleared: don't wait out the poll interval.
+                next_viewers = Instant::now();
             }
         }
     }
@@ -1656,15 +1688,96 @@ mod tests {
 
         rig.http.set(STREAMS_URL, 200, OFFLINE);
         rig.until("offline", |s| s.viewers.is_none());
-        // A failed poll keeps the last count instead of blanking it.
-        rig.http
-            .set(STREAMS_URL, 200, r#"{"data":[{"viewer_count":5}]}"#);
-        rig.until("viewers again", |s| s.viewers == Some(5));
-        rig.http.fail(STREAMS_URL, "synthetic network down");
-        let polls = rig.http.count(STREAMS_URL);
-        rig.until_requests(STREAMS_URL, polls + 2);
-        assert_eq!(rig.twitch.current().viewers, Some(5));
-        assert_eq!(rig.twitch.current().auth, signed_in());
+    }
+
+    fn live(count: u64) -> String {
+        json!({"data":[{"viewer_count":count}]}).to_string()
+    }
+
+    #[test]
+    fn the_viewer_count_clears_after_three_failed_polls_in_a_row() {
+        let down = "synthetic network down";
+        let http = FakeHttp::new();
+        http.reply(VALIDATE_URL, 200, USER);
+        http.reply(STREAMS_URL, 200, &live(5));
+        // Two failures, then an answer, twice over: the count stays.
+        http.fail(STREAMS_URL, down);
+        http.reply(STREAMS_URL, 500, "");
+        http.reply(STREAMS_URL, 200, &live(6));
+        http.reply(STREAMS_URL, 200, "{}");
+        http.fail(STREAMS_URL, down);
+        http.reply(STREAMS_URL, 200, &live(7));
+        // Three in a row: it clears, until Twitch answers again.
+        http.fail(STREAMS_URL, down);
+        http.reply(STREAMS_URL, 500, "");
+        http.reply(STREAMS_URL, 200, "{}");
+        http.reply(STREAMS_URL, 200, &live(8));
+        let rig = Rig::with(
+            Some("synthetic-client"),
+            MemoryStore::with(Some(tokens(1))),
+            http,
+            // No welcome is sent: the polls run while it is awaited.
+            Timing {
+                viewers_every: Duration::from_millis(20),
+                welcome_timeout: WAIT,
+                ..fast()
+            },
+        );
+        let counts = RefCell::new(vec![None]);
+        rig.until("the last count", |s| {
+            assert!(matches!(s.auth, Auth::Checking | Auth::SignedIn { .. }));
+            let mut counts = counts.borrow_mut();
+            if counts.last() != Some(&s.viewers) {
+                counts.push(s.viewers);
+            }
+            s.viewers == Some(8)
+        });
+        assert_eq!(
+            counts.into_inner(),
+            [None, Some(5), Some(6), Some(7), None, Some(8)]
+        );
+    }
+
+    /// Signed in to a live stream, the count scripted before the first poll.
+    fn watched(timing: Timing) -> Rig {
+        let http = FakeHttp::new();
+        http.reply(VALIDATE_URL, 200, USER);
+        http.reply(STREAMS_URL, 200, &live(37));
+        http.reply(SUBSCRIPTIONS_URL, 202, "{}");
+        let store = MemoryStore::with(Some(tokens(1)));
+        Rig::with(Some("synthetic-client"), store, http, timing)
+    }
+
+    #[test]
+    fn the_viewer_count_is_read_again_at_once_after_a_session_ends_early() {
+        // Neither the next scheduled poll nor a held session comes in this test.
+        let rig = watched(Timing {
+            stable_after: Duration::from_secs(3600),
+            ..fast()
+        });
+        let conn = rig.welcome("synthetic-session");
+        rig.until_requests(SUBSCRIPTIONS_URL, SUBS);
+        rig.until("viewers", |s| s.viewers == Some(37));
+        drop(conn);
+        rig.until("cleared", |s| s.viewers.is_none());
+        let _again = rig.welcome("synthetic-session-2");
+        rig.until("signed in with viewers", |s| {
+            s.auth == signed_in() && s.viewers == Some(37)
+        });
+    }
+
+    #[test]
+    fn the_viewer_count_clears_when_twitch_auth_leaves_signed_in() {
+        let rig = watched(fast());
+        let conn = rig.welcome("synthetic-session");
+        rig.until_requests(SUBSCRIPTIONS_URL, SUBS);
+        rig.until("viewers", |s| s.viewers == Some(37));
+        rig.es.refuse(Some("synthetic network down"));
+        drop(conn);
+        let state = rig.until("unavailable", |s| {
+            matches!(s.auth, Auth::Unavailable { .. })
+        });
+        assert_eq!(state.viewers, None);
     }
 
     #[test]

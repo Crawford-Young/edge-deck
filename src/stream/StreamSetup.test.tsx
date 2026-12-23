@@ -20,6 +20,7 @@ vi.mock('../api', () => ({
 const obs: ObsState = {
   connection: 'connected',
   streaming: true,
+  streamDropped: false,
   reconnecting: false,
   recording: false,
   streamPending: null,
@@ -120,6 +121,23 @@ describe('StreamSetup', () => {
     expect(
       within(screen.getByRole('region', { name: 'Events' })).getByText('synthetic_streamer'),
     ).toBeInTheDocument()
+  })
+
+  it.each<TwitchState['auth']>([
+    { status: 'not-configured' },
+    { status: 'checking' },
+    { status: 'signed-out' },
+    { status: 'pending', userCode: 'ABCDEFGH', verificationUri: 'u', expiresAtMs: 0 },
+    { status: 'error', message: 'synthetic' },
+    { status: 'unavailable', message: 'synthetic' },
+    { status: 'sign-out-failed', message: 'synthetic' },
+  ])('shows no viewer count while Twitch auth is $status', async (auth) => {
+    await mount()
+    act(() => twitchEvent({ ...twitch, auth }))
+    const health = screen.getByRole('region', { name: 'Health' })
+    const tile = within(health).getByText('Viewers', { selector: 'dt' }).closest('dl')
+    expect(tile).toHaveTextContent('—')
+    expect(tile).not.toHaveTextContent('42')
   })
 
   it('follows OBS and Twitch events without a restart', async () => {
