@@ -20,7 +20,7 @@ import {
   type DenseLabelRoom,
 } from './rules'
 
-/** Normal look: synchronous simulation ticks per island. */
+/** Normal look: synchronous simulation ticks per new island that shares the pane. */
 export const SETTLE_TICKS = 300
 /** Minimum horizontal space between two islands' bounds, px. */
 export const ISLAND_GAP_PX = 160
@@ -478,7 +478,8 @@ const byFamily = (
 }
 
 /**
- * Every new node of an island with survivors, and of any dense one (all of it, on a first layout):
+ * Every new node of an island with survivors, of any dense one (all of it, on a first layout), and
+ * of a lone normal one, a call per node (slow past a few hundred; the webs are dense past 24):
  * each takes a clear spot (`areClear`) by its parent (the survivors' centroid with none), parents
  * before children, families together in the dense look (`byFamily`): of those up to PLACE_SLACK
  * (DENSE_PLACE_SLACK) times as far as the nearest, one within 2 x LINK_DISTANCE_PX of the
@@ -676,9 +677,17 @@ const nodesOf = (
     return node
   })
 
+/** The mean of some nodes' centres; (0, 0) with none. */
+const centroidOf = (nodes: readonly SimNode[]): Point => ({
+  x: nodes.reduce((sum, n) => sum + n.x, 0) / Math.max(nodes.length, 1),
+  y: nodes.reduce((sum, n) => sum + n.y, 0) / Math.max(nodes.length, 1),
+})
+
 /**
- * Settle one island's `nodes` where they are to be drawn; survivors stay pinned. Only a new island
- * in the normal look simulates: ticking hundreds of agents stalls the window, and packs them looser.
+ * Settle one island's `nodes` where they are to be drawn; survivors stay pinned. A new island alone
+ * in the normal look is placed as if its agents had come one at a time, so it takes the pane's shape
+ * as a grown one does. Only a new island that shares the row simulates: ticking hundreds of agents
+ * stalls the window, and packs them looser.
  */
 const settle = (
   island: Island,
@@ -686,19 +695,26 @@ const settle = (
   counts: ReadonlyMap<number, number>,
   placing: Placing,
 ): void => {
-  const { dense, aspect } = placing
+  const { dense, aspect, zoomWith } = placing
   const pinned = nodes.filter((n) => n.fx !== undefined)
-  const survivors = pinned.length
   const byId = new Map(nodes.map((n) => [n.id, n]))
+  const parentOf = new Map(island.edges.map((e) => [e.child, byId.get(e.parent)]))
 
-  if (dense || survivors > 0) {
+  if (dense || pinned.length > 0) {
     if (dense) uncover(pinned, counts, aspect)
-    const parentOf = new Map(island.edges.map((e) => [e.child, byId.get(e.parent)]))
-    const centroid = {
-      x: pinned.reduce((sum, n) => sum + n.x, 0) / Math.max(survivors, 1),
-      y: pinned.reduce((sum, n) => sum + n.y, 0) / Math.max(survivors, 1),
+    placeNewcomers(nodes, parentOf, centroidOf(pinned), placing)
+    return
+  }
+  if (zoomWith === null) {
+    const placed: SimNode[] = []
+    for (const node of byDepth(nodes)) {
+      // The first goes where the row puts a lone agent, so the rest find the spots growth would.
+      const middle = placed.length === 0 ? { x: node.halfWidth, y: 0 } : centroidOf(placed)
+      placeNewcomers([...placed, node], parentOf, middle, placing)
+      // Marks it a survivor for the next call, which reads only `fx`.
+      node.fx = node.x
+      placed.push(node)
     }
-    placeNewcomers(nodes, parentOf, centroid, placing)
     return
   }
 

@@ -49,9 +49,14 @@ describe('layoutWeb: settle ticks', () => {
     counter.ticks = 0
   })
 
-  it('ticks a fresh island (the spy sees the simulation)', () => {
-    layoutWeb([star('s-1', 4)])
+  it('ticks fresh islands that share the row (the spy sees the simulation)', () => {
+    layoutWeb([star('s-1', 4), star('s-2', 3)])
     expect(counter.ticks).toBeGreaterThan(0)
+  })
+
+  it('never ticks a fresh island alone in the pane, which is placed in its shape', () => {
+    layoutWeb([star('s-1', 24)])
+    expect(counter.ticks).toBe(0)
   })
 
   it('never ticks a dense island, where a simulation of hundreds stalls the window', () => {
