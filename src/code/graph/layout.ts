@@ -100,6 +100,15 @@ const PLACE_FIT_SLACK = 0.01
  * only move by growing it (`uncover`). A long side is what drops a many-island web below the floor.
  */
 const LONG_SIDE_WEIGHT = 10
+/**
+ * Dense look: how far out a covered disc searches spot by spot, flow px. An island whose diagonal
+ * is longer is then tried only along its edges, so a big one re-hung at once cannot stall the view.
+ */
+const UNCOVER_REACH_PX = 700
+/** Dense look: the side of a hit-test cell (`gridOf`): no two workers' discs clash further apart. */
+const GRID_CELL_PX = nodeSizePx(1, true) + DENSE_COLLIDE_GAP_PX
+/** A hit-test cell and its neighbours, itself first: that is where a hit is likeliest. */
+const NEIGHBOUR_CELLS = [0, -1, 1].flatMap((x) => [0, -1, 1].map((y) => ({ x, y })))
 
 export interface Point {
   readonly x: number
@@ -305,14 +314,30 @@ export const layoutKey = (
 const positionsOf = (nodes: readonly SimNode[]): Map<string, Point> =>
   new Map(nodes.map((n) => [n.key, { x: n.x, y: n.y }]))
 
+/** A point of the search spiral round (0, 0), and how far out it is. */
+interface SpiralStep extends Point {
+  readonly out: number
+}
+
+const spiralStep = (step: number): SpiralStep => {
+  const out = PLACE_STEP_PX * Math.sqrt(step)
+  const angle = step * GOLDEN_ANGLE
+  return { x: out * detCos(angle), y: out * detSin(angle), out }
+}
+
 /** Points spiralling out from `from` without end, nearest first, each with how far out it is. */
-function* spiral(from: Point): Generator<Point & { readonly out: number }> {
+function* spiral(from: Point): Generator<SpiralStep> {
   for (let step = 0; ; step++) {
-    const out = PLACE_STEP_PX * Math.sqrt(step)
-    const angle = step * GOLDEN_ANGLE
-    yield { x: from.x + out * detCos(angle), y: from.y + out * detSin(angle), out }
+    const { x, y, out } = spiralStep(step)
+    yield { x: from.x + x, y: from.y + y, out }
   }
 }
+
+/** The spiral as far as UNCOVER_REACH_PX, worked out once: every covered disc walks it. */
+const UNCOVER_STEPS: readonly SpiralStep[] = Array.from(
+  { length: Math.floor(squared(UNCOVER_REACH_PX / PLACE_STEP_PX)) + 1 },
+  (_, step) => spiralStep(step),
+)
 
 /** Whether a spot is within 2 x LINK_DISTANCE_PX of the box around some nodes' centres. */
 const isNear = (nodes: readonly SimNode[]): ((spot: Point) => boolean) => {
@@ -388,6 +413,60 @@ const isCoveredBy = (node: SimNode, other: SimNode): boolean => {
   )
 }
 
+/** An island's nodes by cell, so a hit test asks only a spot's neighbours and the roots. */
+interface Grid {
+  readonly add: (node: SimNode) => void
+  readonly remove: (node: SimNode) => void
+  /** Whether `test` holds for any node that could be near `at`. */
+  readonly some: (at: Point, test: (other: SimNode) => boolean) => boolean
+}
+
+const gridOf = (nodes: readonly SimNode[]): Grid => {
+  // A root's name reaches past any cell, so roots are always asked.
+  const roots = nodes.filter((n) => n.depth === 0)
+  const cells = new Map<number, SimNode[]>()
+  const cell = (at: number): number => Math.floor(at / GRID_CELL_PX)
+  // One number per cell; islands are far narrower than the 2 ** 20 cells a row holds.
+  const keyOf = (x: number, y: number): number => x * 2 ** 20 + y
+  const add = (node: SimNode): void => {
+    const key = keyOf(cell(node.x), cell(node.y))
+    cells.set(key, [...(cells.get(key) ?? []), node])
+  }
+  nodes.filter((n) => n.depth !== 0).forEach(add)
+  return {
+    add,
+    remove: (node) => {
+      const key = keyOf(cell(node.x), cell(node.y))
+      cells.set(
+        key,
+        (cells.get(key) as SimNode[]).filter((n) => n !== node),
+      )
+    },
+    some: (at, test) => {
+      const x = cell(at.x)
+      const y = cell(at.y)
+      return (
+        roots.some(test) ||
+        NEIGHBOUR_CELLS.some((by) => cells.get(keyOf(x + by.x, y + by.y))?.some(test) ?? false)
+      )
+    },
+  }
+}
+
+/**
+ * Spots for `node` along the right and bottom edges of `box`, inside them first, from beside it
+ * on; the last two, past each edge, are clear of everything in the box.
+ */
+function* edgeSpots(node: SimNode, box: Bounds): Generator<Point> {
+  const right = rightOf(box)
+  const bottom = bottomOf(box)
+  const inner = { x: right - node.halfWidth, y: bottom - node.radius - node.below }
+  for (let y = node.y; y <= inner.y; y += PLACE_STEP_PX) yield { x: inner.x, y }
+  for (let x = node.x; x <= inner.x; x += PLACE_STEP_PX) yield { x, y: inner.y }
+  yield { x: right + DENSE_COLLIDE_GAP_PX + node.halfWidth, y: node.y }
+  yield { x: node.x, y: bottom + DENSE_COLLIDE_GAP_PX + node.radius }
+}
+
 /**
  * Dense look: moves each of an island's `nodes` that is under the root's name or on another disc,
  * hubs first, to a clear spot. The simulation packs discs only, so a first layout leaves some under
@@ -396,7 +475,8 @@ const isCoveredBy = (node: SimNode, other: SimNode): boolean => {
  * survivor. The nearest clear spot that keeps the island's size wins; an island dense on its own
  * may also grow while it fits the Agents pane at MIN_DENSE_FIT_ZOOM. With no such spot, the one
  * that grows the island least does, its longer side (by `aspect`) first, so islands that share the
- * pane stay round and their rows still fit.
+ * pane stay round and their rows still fit. An island larger than UNCOVER_REACH_PX is searched that
+ * far, then along its edges (`edgeSpots`).
  */
 const uncover = (
   nodes: readonly SimNode[],
@@ -412,30 +492,52 @@ const uncover = (
         height: DENSE_FIT_VIEW_PX.height / MIN_DENSE_FIT_ZOOM - 2 * FIT_FRAME_PAD_PX,
       }
     : { width: 0, height: 0 }
+  const grid = gridOf(nodes)
   for (const node of movable) {
-    const others = nodes.filter((n) => n !== node)
-    if (!others.some((other) => isCoveredBy(node, other))) continue
-    const { width, height } = boundsOf(nodes)
-    const reach = Math.sqrt(squared(width) + squared(height))
+    if (!grid.some(node, (other) => other !== node && isCoveredBy(node, other))) continue
+    const box = boundsOf(nodes)
+    const others = boundsOf(nodes.filter((n) => n !== node))
+    const maxWidth = Math.max(box.width, pane.width)
+    const maxHeight = Math.max(box.height, pane.height)
+    grid.remove(node)
+    const there = { ...node }
     let best: Point = node
     let least = Infinity
-    for (const spot of spiral(node)) {
-      if (least === 0 || (least < Infinity && spot.out > reach)) break
-      if (forward && (spot.x < node.x || spot.y < node.y)) continue
-      const there = { ...node, x: spot.x, y: spot.y }
-      const size = boundsOf([...others, there])
-      const fits =
-        size.width <= Math.max(width, pane.width) && size.height <= Math.max(height, pane.height)
-      const across = size.width / aspect
-      const growth = fits
-        ? 0
-        : LONG_SIDE_WEIGHT * Math.max(across, size.height) + across + size.height
-      if (growth >= least || !others.every((other) => areClear(there, other, true))) continue
-      best = spot
+    const isHit = (other: SimNode): boolean => !areClear(there, other, true)
+    /** Takes the spot if it is clear and grows the island less than the best so far. */
+    const offer = (x: number, y: number): void => {
+      const width =
+        Math.max(rightOf(others), x + node.halfWidth) - Math.min(others.x, x - node.halfWidth)
+      const height =
+        Math.max(bottomOf(others), y + node.radius + node.below) -
+        Math.min(others.y, y - node.radius)
+      const across = width / aspect
+      const growth =
+        width <= maxWidth && height <= maxHeight
+          ? 0
+          : LONG_SIDE_WEIGHT * Math.max(across, height) + across + height
+      if (growth >= least) return
+      there.x = x
+      there.y = y
+      if (grid.some(there, isHit)) return
+      best = { x, y }
       least = growth
+    }
+    const reach = Math.sqrt(squared(box.width) + squared(box.height))
+    for (const { x, y, out } of UNCOVER_STEPS) {
+      if (least === 0 || out > reach) break
+      if (forward && (x < 0 || y < 0)) continue
+      offer(node.x + x, node.y + y)
+    }
+    if (reach > UNCOVER_REACH_PX) {
+      for (const { x, y } of edgeSpots(node, box)) {
+        if (least === 0) break
+        offer(x, y)
+      }
     }
     node.x = best.x
     node.y = best.y
+    grid.add(node)
   }
 }
 
