@@ -2,6 +2,7 @@ import type { NodeProps } from '@xyflow/react'
 import { render, screen } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { resetFlow, setZoom } from '../../../tests/xyflow-mock'
+import { expectColourHeld } from '../../../tests/badge'
 import type { CloudNode as CloudNodeT, CloudStatus } from '../types'
 import { MAX_ZOOM, MIN_ZOOM } from './AgentWeb'
 import { CloudNode, type CloudFlowNode, type CloudNodeData } from './CloudNode'
@@ -87,6 +88,11 @@ beforeEach(() => {
 })
 
 describe('CloudNode, normal look', () => {
+  it.each(STATUSES)('keeps the %s badge colour under the mouse', (status) => {
+    renderNode(node({ status, url: PAGE }))
+    expectColourHeld(screen.getByText(WORDS[status]))
+  })
+
   it('shows only its title and one status badge; "cloud" and the model are spoken, not drawn', () => {
     renderNode(node({ model: 'model-x', status: 'blocked', url: PAGE }))
     const words = visibleText(ring()).split(/\s+/).filter(Boolean).join(' ')

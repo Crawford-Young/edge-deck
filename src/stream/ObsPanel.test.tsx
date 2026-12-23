@@ -1,5 +1,6 @@
 import { badgeVariants } from '@crawfordyoung/ui'
 import { act, fireEvent, render, screen, within } from '@testing-library/react'
+import { expectColourHeld } from '../../tests/badge'
 import type { ReactElement } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ObsConnection, ObsHealth, ObsState } from '../api'
@@ -718,6 +719,19 @@ describe('ObsPanel', () => {
       rerender(<ObsPanel obs={live({ streaming: true, recording: true })} />)
       for (const label of ['Live', 'Recording'])
         expect(within(region).getByText(label)).toHaveClass('h-9', 'px-4', 'text-xl')
+    })
+  })
+
+  describe('label badges', () => {
+    it.each<[string, Partial<ObsState>]>([
+      ['Live', { streaming: true }],
+      ['Recording', { recording: true }],
+      ['Reconnecting', { streaming: true, reconnecting: true }],
+      ['Not sending', { streaming: true, health: health(true) }],
+      ['Muted', { mic: { name: 'Mic Placeholder', muted: true } }],
+    ])('keeps the "%s" colour under the mouse', (text, state) => {
+      const { region } = show(live(state))
+      expectColourHeld(within(region).getByText(text))
     })
   })
 

@@ -1,6 +1,7 @@
 import { Badge, type BadgeProps } from '@crawfordyoung/ui'
 import type { ReactNode } from 'react'
 import type { Checks, GithubIssue, GithubStatus, PullRequest } from '../api'
+import { LabelBadge } from '../LabelBadge'
 import { Panel } from './Panel'
 import { useGithub } from './useGithub'
 
@@ -14,24 +15,23 @@ const EMPTY: Record<GithubStatus, string> = {
 
 const BADGE = 'h-9 px-4 text-xl'
 
-type CheckStyle = { label: string; variant: BadgeProps['variant']; className: string }
+type CheckStyle = { label: string; variant: NonNullable<BadgeProps['variant']> }
 
-// Labels, not controls: each pins its colour under the mouse.
 const CHECKS: Record<Exclude<Checks, 'none'>, CheckStyle> = {
-  failing: { label: 'Checks failing', variant: 'destructive', className: 'hover:bg-destructive' },
-  passing: { label: 'Checks passing', variant: 'success', className: 'hover:bg-success' },
-  pending: { label: 'Checks pending', variant: 'secondary', className: 'hover:bg-secondary' },
+  failing: { label: 'Checks failing', variant: 'destructive' },
+  passing: { label: 'Checks passing', variant: 'success' },
+  pending: { label: 'Checks pending', variant: 'secondary' },
 }
 
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`
 
 function CheckBadge({ checks }: { checks: Checks }) {
   if (checks === 'none') return null
-  const { label, variant, className } = CHECKS[checks]
+  const { label, variant } = CHECKS[checks]
   return (
-    <Badge variant={variant} className={`${BADGE} ${className}`}>
+    <LabelBadge variant={variant} className={BADGE}>
       {label}
-    </Badge>
+    </LabelBadge>
   )
 }
 
