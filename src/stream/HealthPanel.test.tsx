@@ -1,6 +1,7 @@
 import { badgeVariants } from '@crawfordyoung/ui'
 import { render, screen, within } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
+import { expectColourHeld } from '../../tests/badge'
 import type { ObsConnection, ObsHealth, ObsState } from '../api'
 import { HealthPanel } from './HealthPanel'
 
@@ -50,6 +51,12 @@ const tokens = (variant: 'warning' | 'destructive') =>
     .filter((t) => t.includes(variant) && !t.startsWith('hover:'))
 
 describe('HealthPanel', () => {
+  it('keeps both warning badges their colour under the mouse', () => {
+    const region = show(obs({ health: health({ stalled: true, droppedPct: 5 }) }))
+    expectColourHeld(within(region).getByText('Not sending'))
+    expectColourHeld(within(region).getByText('Over 1%'))
+  })
+
   it('is the Health region with its heading', () => {
     const region = show(obs())
     expect(within(region).getByRole('heading', { name: 'Health' })).toBeInTheDocument()

@@ -1,5 +1,6 @@
 import { act, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { expectColourHeld } from '../../tests/badge'
 import { Header } from './Header'
 import type { HeaderData } from './types'
 
@@ -106,5 +107,10 @@ describe('Header type', () => {
   it('sets the "need you" chip in the mono face with tabular figures', () => {
     render(<Header data={data({ needYou: 2 })} />)
     expect(screen.getByText('2 need you')).toHaveClass('font-mono', 'tabular-nums')
+  })
+
+  it('keeps the "need you" chip\'s colour under the mouse', () => {
+    render(<Header data={data({ needYou: 2 })} />)
+    expectColourHeld(screen.getByText('2 need you'))
   })
 })

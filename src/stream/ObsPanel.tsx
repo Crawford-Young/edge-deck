@@ -1,4 +1,4 @@
-import { Badge, Button, Toggle } from '@crawfordyoung/ui'
+import { Button, Toggle } from '@crawfordyoung/ui'
 import { useCallback, useId, useLayoutEffect, useRef, type ReactNode, type RefObject } from 'react'
 import {
   obsRecord,
@@ -10,6 +10,7 @@ import {
   type ObsPending,
   type ObsState,
 } from '../api'
+import { LabelBadge } from '../LabelBadge'
 import { Panel } from '../code/Panel'
 import { CommandAlert } from './CommandAlert'
 import { ConfirmButton } from './ConfirmButton'
@@ -183,9 +184,9 @@ function MuteToggle({
     >
       <span>{label}</span>{' '}
       {input.muted ? (
-        <Badge asChild variant="warning" className="text-base">
+        <LabelBadge asChild variant="warning" className="text-base">
           <span>Muted</span>
-        </Badge>
+        </LabelBadge>
       ) : (
         <span className="text-base">On</span>
       )}
@@ -334,24 +335,24 @@ function Status({ obs }: { obs: ObsState }) {
   return (
     <span className="flex gap-2 normal-case">
       {reconnecting && (
-        <Badge variant="warning" className={BADGE}>
+        <LabelBadge variant="warning" className={BADGE}>
           Reconnecting
-        </Badge>
+        </LabelBadge>
       )}
       {stalled && (
-        <Badge variant="destructive" className={BADGE}>
+        <LabelBadge variant="destructive" className={BADGE}>
           Not sending
-        </Badge>
+        </LabelBadge>
       )}
       {live && (
-        <Badge variant="destructive" className={BADGE}>
+        <LabelBadge variant="destructive" className={BADGE}>
           Live
-        </Badge>
+        </LabelBadge>
       )}
       {obs.recording && (
-        <Badge variant="secondary" className={BADGE}>
+        <LabelBadge variant="secondary" className={BADGE}>
           Recording
-        </Badge>
+        </LabelBadge>
       )}
     </span>
   )

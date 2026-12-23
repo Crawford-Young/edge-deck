@@ -1,6 +1,7 @@
 import type { CSSProperties } from 'react'
-import { AgentNodeRing, Badge, type AgentNodeState, type BadgeProps } from '@crawfordyoung/ui'
+import { AgentNodeRing, type AgentNodeState, type BadgeProps } from '@crawfordyoung/ui'
 import { Handle, Position, useViewportStore, type Node, type NodeProps } from '@xyflow/react'
+import { LabelBadge } from '../../LabelBadge'
 import type { CloudNode as CloudSession, CloudStatus } from '../types'
 import { cloudState } from './cloudLayout'
 import {
@@ -32,13 +33,14 @@ const RING_STATE: Record<CloudStatus, AgentNodeState> = {
 }
 
 /** The status in words and its colour: each of the five reads apart at a glance. */
-const STATUS: Record<CloudStatus, { words: string; variant: BadgeProps['variant'] }> = {
-  working: { words: 'working', variant: 'success' },
-  blocked: { words: 'blocked', variant: 'warning' },
-  'review-ready': { words: 'review ready', variant: 'default' },
-  completed: { words: 'completed', variant: 'secondary' },
-  failed: { words: 'failed', variant: 'destructive' },
-}
+const STATUS: Record<CloudStatus, { words: string; variant: NonNullable<BadgeProps['variant']> }> =
+  {
+    working: { words: 'working', variant: 'success' },
+    blocked: { words: 'blocked', variant: 'warning' },
+    'review-ready': { words: 'review ready', variant: 'default' },
+    completed: { words: 'completed', variant: 'secondary' },
+    failed: { words: 'failed', variant: 'destructive' },
+  }
 
 // Both ends sit on the disc's centre, hidden, so a straight edge runs centre to centre.
 const HANDLE_STYLE = { top: '50%' }
@@ -78,9 +80,9 @@ export function CloudNode({ data }: NodeProps<CloudFlowNode>) {
     // badge stay legible at a whole-web fit.
     stateLabel: (
       <>
-        <Badge asChild variant={variant} className="text-[18px]">
+        <LabelBadge asChild variant={variant} className="text-[18px]">
           <span>{words}</span>
-        </Badge>
+        </LabelBadge>
         <span className="sr-only">, cloud{node.model === null ? '' : `, ${node.model}`}</span>
       </>
     ),
