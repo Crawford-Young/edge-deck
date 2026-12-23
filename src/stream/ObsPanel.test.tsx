@@ -620,6 +620,18 @@ describe('ObsPanel', () => {
       })
     })
 
+    // Forced colours replace the fill, which is all that draws a solid button.
+    it.each([
+      ['Start stream', false, 'Tap again to go live'],
+      ['End stream', true, 'Tap again to end'],
+    ])('keeps an edge on %s in forced colours, armed or not', (label, streaming, again) => {
+      show(live({ streaming }))
+      const button = screen.getByRole('button', { name: label })
+      expect(button).toHaveClass('forced-colors:border')
+      fireEvent.click(button)
+      expect(screen.getByRole('button', { name: again })).toHaveClass('forced-colors:border')
+    })
+
     it('never carries an armed Start stream over to End stream', () => {
       const { rerender } = show(live())
       fireEvent.click(screen.getByRole('button', { name: 'Start stream' }))
