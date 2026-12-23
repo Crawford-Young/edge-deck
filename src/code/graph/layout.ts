@@ -97,6 +97,11 @@ const DENSE_PLACE_SLACK = 3
  */
 const SHARED_ASPECTS = [0.8, 1.7]
 /**
+ * Normal look: the same, for new islands placed one agent at a time in the row. The simulation, which
+ * grows them round, is tried too: without it some webs fit up to a quarter smaller.
+ */
+const ROW_ASPECTS = [0.6, 0.9, 1.7]
+/**
  * Normal sessions sharing the row: a newcomer's spot may fit the web this much smaller than its best
  * spot would, to be nearer its island's middle.
  */
@@ -479,7 +484,7 @@ const byFamily = (
 
 /**
  * Every new node of an island with survivors, of any dense one (all of it, on a first layout), and
- * of a lone normal one, a call per node (slow past a few hundred; the webs are dense past 24):
+ * of a normal one, a call per node (slow past a few hundred; the webs are dense past 24):
  * each takes a clear spot (`areClear`) by its parent (the survivors' centroid with none), parents
  * before children, families together in the dense look (`byFamily`): of those up to PLACE_SLACK
  * (DENSE_PLACE_SLACK) times as far as the nearest, one within 2 x LINK_DISTANCE_PX of the
@@ -492,10 +497,11 @@ const placeNewcomers = (
   parentOf: ReadonlyMap<number, SimNode | undefined>,
   middle: Point,
   placing: Placing,
+  taken: Around['taken'] = new Map(),
 ): void => {
   const survivors = nodes.filter((n) => n.fx !== undefined)
   const placed = [...survivors]
-  const around: Around = { survivors, placed, grid: gridOf(placed), middle, taken: new Map() }
+  const around: Around = { survivors, placed, grid: gridOf(placed), middle, taken }
   const ordered = placing.dense ? byFamily(nodes, parentOf) : byDepth(nodes)
   for (const node of ordered.filter((n) => n.fx === undefined)) {
     const parent = parentOf.get(node.id)
@@ -684,18 +690,19 @@ const centroidOf = (nodes: readonly SimNode[]): Point => ({
 })
 
 /**
- * Settle one island's `nodes` where they are to be drawn; survivors stay pinned. A new island alone
- * in the normal look is placed as if its agents had come one at a time, so it takes the pane's shape
- * as a grown one does. Only a new island that shares the row simulates: ticking hundreds of agents
- * stalls the window, and packs them looser.
+ * Settle one island's `nodes` where they are to be drawn; survivors stay pinned. A new island in the
+ * normal look is placed as if its agents had come one at a time, so it takes the shape `placing`
+ * asks for as a grown one does, or is `simulated`, which grows it round. Dense ones never simulate:
+ * ticking hundreds of agents stalls the window, and packs them looser.
  */
 const settle = (
   island: Island,
   nodes: SimNode[],
   counts: ReadonlyMap<number, number>,
   placing: Placing,
+  simulated: boolean,
 ): void => {
-  const { dense, aspect, zoomWith } = placing
+  const { dense, aspect } = placing
   const pinned = nodes.filter((n) => n.fx !== undefined)
   const byId = new Map(nodes.map((n) => [n.id, n]))
   const parentOf = new Map(island.edges.map((e) => [e.child, byId.get(e.parent)]))
@@ -705,12 +712,14 @@ const settle = (
     placeNewcomers(nodes, parentOf, centroidOf(pinned), placing)
     return
   }
-  if (zoomWith === null) {
+  if (!simulated) {
     const placed: SimNode[] = []
+    // Every call adds one node, so what one finds taken stays taken for the next.
+    const taken: Around['taken'] = new Map()
     for (const node of byDepth(nodes)) {
       // The first goes where the row puts a lone agent, so the rest find the spots growth would.
       const middle = placed.length === 0 ? { x: node.halfWidth, y: 0 } : centroidOf(placed)
-      placeNewcomers([...placed, node], parentOf, middle, placing)
+      placeNewcomers([...placed, node], parentOf, middle, placing, taken)
       // Marks it a survivor for the next call, which reads only `fx`.
       node.fx = node.x
       placed.push(node)
@@ -926,11 +935,15 @@ const packRows = (entries: readonly Entry[]): IslandLayout[] => {
   return entries.map((e) => (e.anchor === null ? (best[next++] as IslandLayout) : e.layout))
 }
 
-/** The whole web, each island grown `aspect` times as wide as tall. */
+/**
+ * The whole web, each island grown `aspect` times as wide as tall. Normal look: a new island is
+ * placed so, or `simulated`; one with survivors that shares the row grows by how the row fits.
+ */
 const layAt = (
   islands: readonly Island[],
   { previous, dense = false, tag = NEEDS_YOU_TAG }: LayoutOptions,
   aspect: number,
+  simulated = false,
 ): IslandLayout[] => {
   const webs = islands.map((island) => {
     const counts = childCounts(island)
@@ -942,12 +955,12 @@ const layAt = (
   const entries: Entry[] = webs.map((web) => {
     const { island, counts, nodes, anchor } = web
     const others = webs.flatMap((w) => (w === web || w.anchor === null ? [] : [w.anchor]))
-    settle(island, nodes, counts, {
-      dense,
-      aspect,
-      // Normal sessions share one row, so there each spot counts by how the whole row fits.
-      zoomWith: dense || islands.length === 1 ? null : (box) => rowFitZoom(box, others),
-    })
+    // Normal sessions share one row, so there each spot counts by how the whole row fits.
+    const growsInRow = !dense && islands.length > 1 && anchor !== null
+    const placing: Placing = growsInRow
+      ? { dense, aspect: 1, zoomWith: (box) => rowFitZoom(box, others) }
+      : { dense, aspect, zoomWith: null }
+    settle(island, nodes, counts, placing, simulated)
     const layout: IslandLayout = {
       sessionId: island.sessionId,
       positions: positionsOf(nodes),
@@ -962,12 +975,16 @@ export const layoutWeb = (
   islands: readonly Island[],
   options: LayoutOptions = {},
 ): IslandLayout[] => {
-  // An island alone takes the pane's shape. Those that share it grow round in the normal look.
+  const { previous, dense = false } = options
+  // An island alone takes the pane's shape. Those that share it take whichever shape fits larger.
   if (islands.length === 1) return layAt(islands, options, paneAspect())
-  if (!options.dense) return layAt(islands, options, 1)
-  let best: IslandLayout[] = []
-  let bestZoom = 0
-  for (const aspect of SHARED_ASPECTS) {
+  let best: IslandLayout[] = dense ? [] : layAt(islands, options, 1, true)
+  let bestZoom = dense ? 0 : denseFitZoom(best)
+  const isNew = ({ sessionId, agents }: Island): boolean =>
+    !agents.some((a) => previous?.has(nodeKey(sessionId, a.id)))
+  // In the normal look only a new island has a shape to choose.
+  const rowAspects = islands.some(isNew) ? ROW_ASPECTS : []
+  for (const aspect of dense ? SHARED_ASPECTS : rowAspects) {
     const layouts = layAt(islands, options, aspect)
     const zoom = denseFitZoom(layouts)
     if (zoom > bestZoom) [best, bestZoom] = [layouts, zoom]
