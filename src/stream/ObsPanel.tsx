@@ -1,5 +1,5 @@
 import { Badge, Button, Toggle } from '@crawfordyoung/ui'
-import { useId, useLayoutEffect, useRef, type ReactNode, type Ref } from 'react'
+import { useCallback, useId, useLayoutEffect, useRef, type ReactNode, type RefObject } from 'react'
 import {
   obsRecord,
   obsSetMute,
@@ -60,6 +60,48 @@ function revealIn(list: Element, item: Element) {
   else if (below > 0) list.scrollTop += below
 }
 
+/** Whether all of `item` shows in `list`, give or take the pixel a late font moves it. */
+function isWhole(list: Element, item: Element) {
+  const view = list.getBoundingClientRect()
+  const { top, bottom } = item.getBoundingClientRect()
+  return top >= view.top - 1 && bottom <= view.bottom + 1
+}
+
+/**
+ * Keeps the live scene in view in the scene list: always on a switch, and when the list is
+ * resized or its scenes change only if it was in view before, so a list the user scrolled
+ * away is never pulled back. `ref` and `onScroll` go on the list.
+ */
+function useLiveSceneInView(scenes: string[], programScene: string | null) {
+  const ref = useRef<HTMLDivElement>(null)
+  // As of the last scroll or reveal: a resize or a reorder is too late to ask.
+  const inView = useRef(false)
+
+  const settle = useCallback((reveal: 'always' | 'if-in-view' | 'never') => {
+    const list = ref.current as HTMLDivElement
+    const button = list.querySelector('[aria-pressed="true"]')
+    if (!button) return
+    if (reveal === 'always' || (reveal === 'if-in-view' && inView.current)) revealIn(list, button)
+    inView.current = isWhole(list, button)
+  }, [])
+
+  // Set once the program scene is in the list, and changed only by a switch.
+  const liveScene = scenes.find((scene) => scene === programScene)
+  useLayoutEffect(() => settle('always'), [settle, liveScene])
+
+  const names = JSON.stringify(scenes)
+  useLayoutEffect(() => settle('if-in-view'), [settle, names])
+
+  // Audio arriving and the alert take their height from the list.
+  useLayoutEffect(() => {
+    const observer = new ResizeObserver(() => settle('if-in-view'))
+    observer.observe(ref.current as HTMLDivElement)
+    return () => observer.disconnect()
+  }, [settle])
+
+  return { ref, onScroll: () => settle('never') }
+}
+
 /**
  * A titled set of controls. A `scroll` one gives up height to the others and scrolls inside
  * itself, down to the heading and one row (132px).
@@ -68,12 +110,14 @@ function Group({
   title,
   scroll = false,
   ref,
+  onScroll,
   children,
 }: {
   title: string
   scroll?: boolean
   /** The box holding the controls, which is what scrolls. */
-  ref?: Ref<HTMLDivElement>
+  ref?: RefObject<HTMLDivElement | null>
+  onScroll?: () => void
   children: ReactNode
 }) {
   const id = useId()
@@ -84,6 +128,7 @@ function Group({
       </h3>
       <div
         ref={ref}
+        onScroll={onScroll}
         role="group"
         aria-labelledby={id}
         // The scroller's padding keeps the 4px focus rings unclipped, its scroll padding does so
@@ -210,19 +255,12 @@ function RecordButton({ obs, run }: { obs: ObsState; run: Run }) {
 /** The controls of a connected OBS; `run` sends a command. */
 function Controls({ obs, run }: { obs: ObsState; run: Run }) {
   const mute = (input: string, muted: boolean) => run(obsSetMute(input, muted))
-  const scenes = useRef<HTMLDivElement>(null)
-  // Set once the program scene is in the list, and changed only by a switch.
-  const liveScene = obs.scenes.find((scene) => scene === obs.programScene)
-  useLayoutEffect(() => {
-    const list = scenes.current as HTMLDivElement
-    const button = list.querySelector('[aria-pressed="true"]')
-    if (button) revealIn(list, button)
-  }, [liveScene])
+  const scenes = useLiveSceneInView(obs.scenes, obs.programScene)
   return (
     // As tall as the panel's body, so the scenes scroll and audio and output stay in view.
     // The padding keeps the buttons' 4px focus rings inside the body, which clips.
     <div className="flex h-full flex-col gap-5 p-1">
-      <Group title="Scenes" scroll={obs.scenes.length > 0} ref={scenes}>
+      <Group title="Scenes" scroll={obs.scenes.length > 0} {...scenes}>
         {obs.scenes.length === 0 && <Empty>OBS has no scenes yet</Empty>}
         {obs.scenes.map((scene) => (
           <Button
