@@ -1,6 +1,7 @@
-//! The sign-out the credential store refused, remembered across restarts: a
-//! marker file in the app data dir that holds no tokens. The worker sees only
-//! the `SignOutMark` trait, so tests hand it an in-memory fake.
+//! A sign-out the credential store refused (the user's, or one forced by Twitch
+//! refusing the tokens), remembered across restarts: a marker file in the app
+//! data dir that holds no tokens. The worker sees only the `SignOutMark` trait,
+//! so tests hand it an in-memory fake.
 
 use std::fs;
 use std::io::ErrorKind;
@@ -10,8 +11,8 @@ use std::path::PathBuf;
 pub const FILE_NAME: &str = "twitch-sign-out-pending";
 
 /// What the marker says. Never the tokens.
-const CONTENT: &str = "The credential store kept the Twitch tokens on sign-out; \
-    edge-deck deletes them at the next start.\n";
+const CONTENT: &str = "The credential store kept the Twitch tokens after a sign-out, \
+    or after Twitch refused them; edge-deck deletes them at the next start.\n";
 
 pub trait SignOutMark: Send {
     /// Whether a refused sign-out is still to be finished.
