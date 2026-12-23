@@ -32,9 +32,9 @@ function Row({ wait, now }: { wait: Wait; now: number }) {
   return (
     <div className="flex min-w-0 flex-1 flex-col gap-2">
       <div className="flex items-baseline justify-between gap-3">
-        {/* A long name with no spaces wraps here, so the wait time keeps its place. */}
+        {/* A long name is cut to one line with an ellipsis; a screen reader still gets all of it. */}
         <span className="flex min-w-0 items-baseline gap-3">
-          <span className="min-w-0 text-[26px] font-semibold wrap-anywhere">{wait.label}</span>
+          <span className="min-w-0 truncate text-[26px] font-semibold">{wait.label}</span>
           {wait.source === 'cloud' && (
             <Badge asChild variant="outline" className="text-lg">
               <span>cloud</span>

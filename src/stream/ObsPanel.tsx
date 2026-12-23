@@ -44,14 +44,31 @@ const LOST_LIVE: [string, string] = [
   'The stream may still be running. This reconnects on its own once OBS answers.',
 ]
 
-function Group({ title, children }: { title: string; children: ReactNode }) {
+/**
+ * A titled set of controls. A `scroll` one gives up height to the others and scrolls inside
+ * itself, down to the heading and one row (132px).
+ */
+function Group({
+  title,
+  scroll = false,
+  children,
+}: {
+  title: string
+  scroll?: boolean
+  children: ReactNode
+}) {
   const id = useId()
   return (
-    <div className="flex flex-col gap-2">
+    <div className={`flex flex-col gap-2 ${scroll ? 'min-h-33' : 'shrink-0'}`}>
       <h3 id={id} className="text-xl text-muted-foreground">
         {title}
       </h3>
-      <div role="group" aria-labelledby={id} className="flex flex-wrap gap-3">
+      <div
+        role="group"
+        aria-labelledby={id}
+        // The scroller's padding keeps the 4px focus rings unclipped; its margin takes it back.
+        className={`flex flex-wrap gap-3 ${scroll ? '-m-1 min-h-0 touch-pan-y content-start overflow-y-auto overscroll-contain p-1' : ''}`}
+      >
         {children}
       </div>
     </div>
@@ -172,9 +189,10 @@ function RecordButton({ obs, run }: { obs: ObsState; run: Run }) {
 function Controls({ obs, run }: { obs: ObsState; run: Run }) {
   const mute = (input: string, muted: boolean) => run(obsSetMute(input, muted))
   return (
-    // The padding keeps the buttons' 4px focus rings inside the scroller, which clips.
-    <div className="flex flex-col gap-5 p-1">
-      <Group title="Scenes">
+    // As tall as the panel's body, so the scenes scroll and audio and output stay in view.
+    // The padding keeps the buttons' 4px focus rings inside the body, which clips.
+    <div className="flex h-full flex-col gap-5 p-1">
+      <Group title="Scenes" scroll={obs.scenes.length > 0}>
         {obs.scenes.length === 0 && <Empty>OBS has no scenes yet</Empty>}
         {obs.scenes.map((scene) => (
           <Button
