@@ -1,5 +1,5 @@
 import { Badge, Button, Toggle } from '@crawfordyoung/ui'
-import { useId, type ReactNode } from 'react'
+import { useId, useLayoutEffect, useRef, type ReactNode, type Ref } from 'react'
 import {
   obsRecord,
   obsSetMute,
@@ -44,6 +44,22 @@ const LOST_LIVE: [string, string] = [
   'The stream may still be running. This reconnects on its own once OBS answers.',
 ]
 
+/** The room a 4px focus ring takes, as the scroller's `p-1` and `scroll-py-1` leave it. */
+const RING_PX = 4
+
+/**
+ * Scrolls `list` the least that shows `item` whole. Not `scrollIntoView`, which would scroll
+ * the panel body and the page along.
+ */
+function revealIn(list: Element, item: Element) {
+  const view = list.getBoundingClientRect()
+  const { top, bottom } = item.getBoundingClientRect()
+  const above = top - RING_PX - view.top
+  const below = bottom + RING_PX - view.bottom
+  if (above < 0) list.scrollTop += above
+  else if (below > 0) list.scrollTop += below
+}
+
 /**
  * A titled set of controls. A `scroll` one gives up height to the others and scrolls inside
  * itself, down to the heading and one row (132px).
@@ -51,10 +67,13 @@ const LOST_LIVE: [string, string] = [
 function Group({
   title,
   scroll = false,
+  ref,
   children,
 }: {
   title: string
   scroll?: boolean
+  /** The box holding the controls, which is what scrolls. */
+  ref?: Ref<HTMLDivElement>
   children: ReactNode
 }) {
   const id = useId()
@@ -64,6 +83,7 @@ function Group({
         {title}
       </h3>
       <div
+        ref={ref}
         role="group"
         aria-labelledby={id}
         // The scroller's padding keeps the 4px focus rings unclipped, its scroll padding does so
@@ -190,11 +210,19 @@ function RecordButton({ obs, run }: { obs: ObsState; run: Run }) {
 /** The controls of a connected OBS; `run` sends a command. */
 function Controls({ obs, run }: { obs: ObsState; run: Run }) {
   const mute = (input: string, muted: boolean) => run(obsSetMute(input, muted))
+  const scenes = useRef<HTMLDivElement>(null)
+  // Set once the program scene is in the list, and changed only by a switch.
+  const liveScene = obs.scenes.find((scene) => scene === obs.programScene)
+  useLayoutEffect(() => {
+    const list = scenes.current as HTMLDivElement
+    const button = list.querySelector('[aria-pressed="true"]')
+    if (button) revealIn(list, button)
+  }, [liveScene])
   return (
     // As tall as the panel's body, so the scenes scroll and audio and output stay in view.
     // The padding keeps the buttons' 4px focus rings inside the body, which clips.
     <div className="flex h-full flex-col gap-5 p-1">
-      <Group title="Scenes" scroll={obs.scenes.length > 0}>
+      <Group title="Scenes" scroll={obs.scenes.length > 0} ref={scenes}>
         {obs.scenes.length === 0 && <Empty>OBS has no scenes yet</Empty>}
         {obs.scenes.map((scene) => (
           <Button
