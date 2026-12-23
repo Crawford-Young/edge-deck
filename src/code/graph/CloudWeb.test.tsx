@@ -149,13 +149,21 @@ describe('CloudWeb surface', () => {
     expect(nodeRing('a', 2)).toHaveAttribute('data-size', 'dense')
   })
 
-  it('lifts a dense root and hub over other nodes, so their hanging names stay on top', () => {
-    render(<CloudWeb islands={[island('a', DENSE_NODE_COUNT + 1)]} />)
+  it('stacks a dense root over a hub over the rest, so no hub disc covers its hanging name', () => {
+    const base = island('a', DENSE_NODE_COUNT + 1)
+    const under2 = new Set([3, 4, 5])
+    const hubbed: CloudIsland = {
+      ...base,
+      nodes: base.nodes.map((n) => (under2.has(n.id) ? { ...n, depth: 2 } : n)),
+      edges: base.edges.map((e) => (under2.has(e.child) ? { ...e, parent: 2 } : e)),
+    }
+    render(<CloudWeb islands={[hubbed]} />)
     const z = new Map(
-      (flowProps().nodes ?? []).filter((n) => n.type === 'cloud').map((n) => [n.id, n.zIndex]),
+      (flowProps().nodes ?? []).filter((n) => n.type === 'cloud').map((n) => [n.id, n.zIndex ?? 0]),
     )
-    expect(z.get(nodeKey('a', 1))).toBe(1)
-    expect(z.get(nodeKey('a', 2))).toBe(0)
+    const [root, hub, leaf] = [1, 2, 3].map((id) => z.get(nodeKey('a', id)) as number)
+    expect(root).toBeGreaterThan(hub as number)
+    expect(hub).toBeGreaterThan(leaf as number)
   })
 
   it('lifts nothing in the normal look', () => {

@@ -15,6 +15,9 @@ import {
   DENSE_NODE_COUNT,
   HALO_SCREEN_PX,
   MIN_DENSE_FIT_ZOOM,
+  NEEDS_YOU_TAG,
+  agentLabel,
+  denseLabelRoom,
   isDense,
   nodeKey,
   nodeSizePx,
@@ -120,4 +123,186 @@ it('puts a dense newcomer with no parent among the survivors, clear of them', ()
   expect(Math.min(...gaps)).toBeGreaterThanOrEqual(DENSE_COLLIDE_GAP_PX - HALO_SCREEN_PX)
   // Beside the web, not off at the world's origin or beyond it.
   expect(Math.min(...gaps)).toBeLessThan(nodeSizePx(0, true))
+})
+
+/** Agent id -> parent id, for one session's tree. */
+type ParentOf = (id: number) => number | null
+
+/** A seeded 0..1 generator, so every "random" tree is the same on every run. */
+const seeded = (seed: number): (() => number) => {
+  let state = seed
+  return () => {
+    state = (1664525 * state + 1013904223) % 2 ** 32
+    return state / 2 ** 32
+  }
+}
+
+/** The director's planners, each of which dispatches the next four agents. */
+const planners: ParentOf = (id) => {
+  if (id === 1) return null
+  const nth = (id - 2) % 5
+  return nth === 0 ? 1 : id - nth
+}
+
+/** A tree of depth 2: planners arrive at random and later workers join a random one. */
+const depthTwo = (seed: number): ParentOf => {
+  const random = seeded(seed)
+  const known: number[] = []
+  const parents = Array.from({ length: 120 }, (_, i) => {
+    if (i === 0) return null
+    if (known.length === 0 || random() < 0.25) {
+      known.push(i + 1)
+      return 1
+    }
+    return known[Math.floor(random() * known.length)] as number
+  })
+  return (id) => parents[id - 1] ?? null
+}
+
+/** Every agent joins a random earlier one, at any depth. */
+const anyTree = (seed: number): ParentOf => {
+  const random = seeded(seed)
+  const parents = Array.from({ length: 120 }, (_, i) =>
+    i === 0 ? null : 1 + Math.floor(random() * i),
+  )
+  return (id) => parents[id - 1] ?? null
+}
+
+/** The first n agents of a tree, as one session. */
+const treeOf = (n: number, parentOf: ParentOf): Island => {
+  const depths = new Map<number, number>()
+  const base = session(n, 'star')
+  const agents = base.agents.map((a) => {
+    const parent = parentOf(a.id)
+    const depth = parent === null ? 0 : (depths.get(parent) as number) + 1
+    depths.set(a.id, depth)
+    return { ...a, parent, depth }
+  })
+  return {
+    ...base,
+    agents,
+    edges: agents.flatMap((a) =>
+      a.parent === null ? [] : [{ parent: a.parent, child: a.id, kind: 'dispatch' as const }],
+    ),
+  }
+}
+
+interface Disc extends Point {
+  readonly id: number
+  readonly depth: number
+  readonly radius: number
+}
+
+const discsOf = (island: Island, layout: IslandLayout): Disc[] =>
+  island.agents.map((a) => {
+    const at = layout.positions.get(nodeKey(island.sessionId, a.id)) as Point
+    const dense = isDense(island.agents.length)
+    return { ...at, id: a.id, depth: a.depth, radius: nodeSizePx(a.depth, dense) / 2 }
+  })
+
+/** Pairs whose disc-plus-label blocks intersect in the normal look, as "a/b". */
+const stacked = (discs: readonly Disc[]): string[] =>
+  pairs(discs)
+    .filter(([a, b]) => {
+      const besides = Math.abs(a.x - b.x) >= a.radius + b.radius + 2 * LABEL_SIDE_PX
+      const [upper, lower] = a.y - a.radius <= b.y - b.radius ? [a, b] : [b, a]
+      return !besides && lower.y - lower.radius < upper.y + upper.radius + LABEL_BELOW_PX
+    })
+    .map(([a, b]) => `${a.id}/${b.id}`)
+
+const SEEDS = Array.from({ length: 20 }, (_, i) => (i + 1) * 7919)
+
+describe.each<[string, ParentOf[]]>([
+  ['planner-shaped session', [planners]],
+  ['depth-2 trees', SEEDS.map(depthTwo)],
+  ['random trees', SEEDS.map(anyTree)],
+])('%s grown one worker at a time in the normal look', (_name, trees) => {
+  it('stack no disc or label at any size from 1 to 24, and move no survivor', () => {
+    const bad: string[] = []
+    trees.forEach((parentOf, tree) => {
+      let previous: ReadonlyMap<string, Point> = new Map()
+      for (let n = 1; n <= DENSE_NODE_COUNT; n++) {
+        const island = treeOf(n, parentOf)
+        const layout = only(layoutWeb([island], { previous }))
+        for (const [key, point] of previous) expect(layout.positions.get(key)).toEqual(point)
+        for (const pair of stacked(discsOf(island, layout)))
+          bad.push(`tree ${tree} at ${n}: ${pair}`)
+        previous = layout.positions
+      }
+    })
+    expect(bad).toEqual([])
+  })
+})
+
+it.each<[string, ParentOf]>([
+  ['planner-shaped', planners],
+  ['depth-2', depthTwo(7919)],
+  ['random', anyTree(7919)],
+])('a %s session mounted at any size from 1 to 24 stacks no disc or label', (_name, parentOf) => {
+  for (let n = 1; n <= DENSE_NODE_COUNT; n++) {
+    const island = treeOf(n, parentOf)
+    expect(stacked(discsOf(island, only(layoutWeb([island]))))).toEqual([])
+  }
+})
+
+/** Discs that reach into the dense root's label room, by agent id. */
+const underRootName = (island: Island, layout: IslandLayout): number[] => {
+  const discs = discsOf(island, layout)
+  const root = discs[0] as Disc
+  const name = agentLabel(island.agents[0] as GraphAgent)
+  const room = denseLabelRoom(name, 0, NEEDS_YOU_TAG)
+  const top = root.y + root.radius
+  return discs
+    .slice(1)
+    .filter((d) => {
+      const x = Math.min(Math.max(d.x, root.x - room.width / 2), root.x + room.width / 2)
+      const y = Math.min(Math.max(d.y, top), top + room.below)
+      return Math.hypot(d.x - x, d.y - y) < d.radius - 1e-6
+    })
+    .map((d) => d.id)
+}
+
+describe.each<[string, ParentOf]>([
+  ['planner-shaped', planners],
+  ['depth-2', depthTwo(7919)],
+  ['random', anyTree(7919)],
+])("the root's name in a dense %s session", (_name, parentOf) => {
+  it.each([25, 30, 60, 120])('has no disc under it when %i agents are laid out at once', (n) => {
+    const island = treeOf(n, parentOf)
+    const layout = only(layoutWeb([island], { dense: true }))
+    expect(underRootName(island, layout)).toEqual([])
+    const gaps = pairs(discsOf(island, layout)).map(
+      ([a, b]) => Math.hypot(a.x - b.x, a.y - b.y) - a.radius - b.radius,
+    )
+    expect(Math.min(...gaps)).toBeGreaterThanOrEqual(DENSE_COLLIDE_GAP_PX - HALO_SCREEN_PX)
+  })
+
+  it('has no disc under it as the session grows from 25 to 120, and no survivor moves', () => {
+    let previous: ReadonlyMap<string, Point> = new Map()
+    for (let n = 25; n <= 120; n++) {
+      const island = treeOf(n, parentOf)
+      const layout = only(layoutWeb([island], { dense: true, previous }))
+      for (const [key, point] of previous) expect(layout.positions.get(key)).toEqual(point)
+      expect(underRootName(island, layout)).toEqual([])
+      previous = layout.positions
+    }
+  })
+})
+
+it('curls a chain of 120 agents, grown one at a time, inside the fit floor', () => {
+  // Each agent dispatches the next: placed only by nearness to its parent, it is one long line.
+  let layout = only(layoutWeb([treeOf(25, (id) => (id === 1 ? null : id - 1))], { dense: true }))
+  for (let n = 26; n <= 120; n++) {
+    const island = treeOf(n, (id) => (id === 1 ? null : id - 1))
+    layout = only(layoutWeb([island], { dense: true, previous: layout.positions }))
+  }
+  expect(denseFitZoom([layout])).toBeGreaterThanOrEqual(MIN_DENSE_FIT_ZOOM)
+})
+
+it('gives a dense root that arrives late a spot where its name covers no survivor', () => {
+  const island = treeOf(30, planners)
+  const whole = only(layoutWeb([island], { dense: true })).positions
+  const previous = new Map([...whole].filter(([key]) => key !== nodeKey('s-1', 1)))
+  const layout = only(layoutWeb([island], { dense: true, previous }))
+  expect(underRootName(island, layout)).toEqual([])
 })

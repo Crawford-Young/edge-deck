@@ -203,6 +203,17 @@ export const isHub = (childCount: number): boolean => childCount >= HUB_CHILD_CO
 export const isRootOrHub = (depth: number, childCount: number): boolean =>
   depth === 0 || isHub(childCount)
 
+/**
+ * How a node stacks. In the dense look names hang over neighbouring discs, so a root (the one
+ * node named at every zoom) sits above hubs, and hubs above the rest; the normal look keeps
+ * labels apart and stacks every node alike.
+ */
+export const nodeZIndex = (depth: number, childCount: number, dense: boolean): number => {
+  if (!dense) return 0
+  if (depth === 0) return 2
+  return isHub(childCount) ? 1 : 0
+}
+
 /** What a dense node draws under its disc: nothing, its name, or its name and "needs you". */
 export type DenseLabel = 'none' | 'name' | 'name-and-tag'
 

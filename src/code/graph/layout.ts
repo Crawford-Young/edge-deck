@@ -12,6 +12,8 @@ import {
   childCounts,
   denseLabelRoom,
   haloReachPx,
+  isDense,
+  isHub,
   isRootOrHub,
   nodeKey,
   nodeSizePx,
@@ -79,16 +81,13 @@ export const FOOTPRINT_ITERATIONS = 2
 export const SPIRAL_STEP_PX = 60
 /** Golden angle, radians; spreads start positions evenly. */
 export const GOLDEN_ANGLE = Math.PI * (3 - Math.sqrt(5))
-/** Offset of a new node from its seed (surviving parent or survivors' centroid), px. */
-export const SEED_OFFSET_PX = LINK_DISTANCE_PX / 2
-/** Seeded generator constants (LCG, Numerical Recipes). */
-/** How finely a dense newcomer's search for a clear spot spirals out, flow px. */
+/** How finely a search for a clear spot spirals out, flow px. */
 const PLACE_STEP_PX = 8
-
-const LCG_MULTIPLIER = 1664525
-const LCG_INCREMENT = 1013904223
-const LCG_MODULUS = 2 ** 32
-const RANDOM_SEED = 1
+/**
+ * A newcomer may sit this many times as far from its parent as the nearest clear spot, to be
+ * nearer the island's middle: without it a chain of agents grows into a line.
+ */
+const PLACE_SLACK = 1.25
 
 export interface Point {
   readonly x: number
@@ -118,6 +117,7 @@ export interface LayoutOptions {
 
 interface SimNode extends SimulationNodeDatum {
   id: number
+  depth: number
   radius: number
   /** How far the node's label reaches below its disc, flow px. */
   below: number
@@ -126,14 +126,6 @@ interface SimNode extends SimulationNodeDatum {
   key: string
   x: number
   y: number
-}
-
-const seededRandom = (): (() => number) => {
-  let state = RANDOM_SEED
-  return () => {
-    state = (LCG_MULTIPLIER * state + LCG_INCREMENT) % LCG_MODULUS
-    return state / LCG_MODULUS
-  }
 }
 
 /**
@@ -156,42 +148,78 @@ const boundsOf = (nodes: readonly SimNode[]): Bounds => {
 }
 
 /**
- * Normal look: a force that keeps every pair of nodes' footprints (disc plus label block, padded
- * by half COLLIDE_GAP_PX) from intersecting. It pushes along the axis of smaller overlap, and a
- * pinned node never moves.
+ * Normal look: how far two footprints (disc plus label block, padded by half COLLIDE_GAP_PX)
+ * overlap on each axis, and `b`'s offset from `a`; they intersect only when both overlaps are
+ * positive.
+ */
+const footprintOverlap = (
+  a: SimNode,
+  b: SimNode,
+): { readonly ox: number; readonly oy: number; readonly dx: number; readonly dy: number } => {
+  const dx = b.x - a.x
+  // Each footprint's centre sits half a label block below its disc's, so the offset is the discs'.
+  const dy = b.y - a.y
+  const radii = a.radius + b.radius + COLLIDE_GAP_PX
+  return {
+    ox: radii + 2 * LABEL_SIDE_PX - Math.abs(dx),
+    oy: radii + LABEL_BELOW_PX - Math.abs(dy),
+    dx,
+    dy,
+  }
+}
+
+/**
+ * Normal look: a force that keeps every pair of nodes' footprints from intersecting. It pushes
+ * both along the axis of smaller overlap.
  */
 const footprintForce = (nodes: readonly SimNode[]): (() => void) => {
-  const pad = COLLIDE_GAP_PX / 2
-  const halfW = (n: SimNode) => n.radius + LABEL_SIDE_PX + pad
-  const halfH = (n: SimNode) => n.radius + LABEL_BELOW_PX / 2 + pad
-  const centreY = (n: SimNode) => n.y + LABEL_BELOW_PX / 2
   return () => {
     for (let i = 0; i < FOOTPRINT_ITERATIONS; i++) {
       nodes.forEach((a, ai) => {
         for (const b of nodes.slice(ai + 1)) {
-          const dx = b.x - a.x
-          const dy = centreY(b) - centreY(a)
-          const ox = halfW(a) + halfW(b) - Math.abs(dx)
-          const oy = halfH(a) + halfH(b) - Math.abs(dy)
+          const { ox, oy, dx, dy } = footprintOverlap(a, b)
           if (ox <= 0 || oy <= 0) continue
-          const wa = a.fx === undefined ? 1 : 0
-          const wb = b.fx === undefined ? 1 : 0
-          if (wa + wb === 0) continue
           const alongX = ox < oy
-          const shift = (alongX ? ox : oy) / (wa + wb)
+          const shift = (alongX ? ox : oy) / 2
           const sign = (alongX ? dx : dy) >= 0 ? 1 : -1
           if (alongX) {
-            a.x -= sign * shift * wa
-            b.x += sign * shift * wb
+            a.x -= sign * shift
+            b.x += sign * shift
           } else {
-            a.y -= sign * shift * wa
-            b.y += sign * shift * wb
+            a.y -= sign * shift
+            b.y += sign * shift
           }
         }
       })
     }
   }
 }
+
+/** Dense look: whether `node`'s disc reaches into the label room of `root`, a depth-0 node. */
+const isUnderName = (node: SimNode, root: SimNode): boolean => {
+  if (root.depth !== 0) return false
+  const top = root.y + root.radius
+  const x = Math.min(Math.max(node.x, root.x - root.halfWidth), root.x + root.halfWidth)
+  const y = Math.min(Math.max(node.y, top), top + root.below)
+  return (node.x - x) ** 2 + (node.y - y) ** 2 < node.radius ** 2
+}
+
+/**
+ * Whether two nodes keep clear of each other. Normal look: their footprints don't intersect.
+ * Dense look: their discs keep DENSE_COLLIDE_GAP_PX and neither is under a root's name.
+ */
+const areClear = (a: SimNode, b: SimNode, dense: boolean): boolean => {
+  if (!dense) {
+    const { ox, oy } = footprintOverlap(a, b)
+    return ox <= 0 || oy <= 0
+  }
+  const apart = a.radius + b.radius + DENSE_COLLIDE_GAP_PX
+  return (
+    (a.x - b.x) ** 2 + (a.y - b.y) ** 2 >= apart ** 2 && !isUnderName(a, b) && !isUnderName(b, a)
+  )
+}
+
+const distance = (a: Point, b: Point): number => Math.hypot(a.x - b.x, a.y - b.y)
 
 /** A dense root's or hub's label room for `agent`; null for a node the dense look never names. */
 const denseRoomOf = (agent: GraphAgent, childCount: number, tag: string): DenseLabelRoom | null =>
@@ -241,38 +269,92 @@ const positionsOf = (nodes: readonly SimNode[]): Map<string, Point> =>
   new Map(nodes.map((n) => [n.key, { x: n.x, y: n.y }]))
 
 /**
- * Dense look, survivors kept: each new node takes the clear spot nearest its parent (the
- * survivors' centroid with none), spiralling outward, parents before children. Forces cannot do
- * this: a node starting inside a shell of pinned ones stays on top of them.
+ * Points spiralling out from `from` to `reach`, nearest first, PLACE_STEP_PX apart, each with how
+ * far out it is.
+ */
+function* spiral(from: Point, reach: number): Generator<Point & { readonly out: number }> {
+  for (let step = 0; ; step++) {
+    const out = PLACE_STEP_PX * Math.sqrt(step)
+    if (out > reach) return
+    const angle = step * GOLDEN_ANGLE
+    yield { x: from.x + out * detCos(angle), y: from.y + out * detSin(angle), out }
+  }
+}
+
+/**
+ * Survivors kept, either look: each new node takes the clear spot (`areClear`) nearest its parent
+ * (the survivors' centroid with none), parents before children. Forces cannot do this: a node
+ * starting inside a shell of pinned ones stays on top of them.
  */
 const placeNewcomers = (
   nodes: readonly SimNode[],
   parentOf: ReadonlyMap<number, SimNode | undefined>,
-  depthOf: ReadonlyMap<number, number>,
   centroid: Point,
+  dense: boolean,
 ): void => {
   const placed = nodes.filter((n) => n.fx !== undefined)
-  const newcomers = nodes
-    .filter((n) => n.fx === undefined)
-    .sort((a, b) => (depthOf.get(a.id) as number) - (depthOf.get(b.id) as number))
+  const newcomers = nodes.filter((n) => n.fx === undefined).sort((a, b) => a.depth - b.depth)
   for (const node of newcomers) {
     const parent = parentOf.get(node.id)
-    const anchor = parent !== undefined && placed.includes(parent) ? parent : centroid
-    const { x, y } = anchor
-    const isClear = () =>
-      placed.every(
-        (other) =>
-          (node.x - other.x) ** 2 + (node.y - other.y) ** 2 >=
-          (node.radius + other.radius + DENSE_COLLIDE_GAP_PX) ** 2,
-      )
-    let step = 0
-    do {
-      const reach = PLACE_STEP_PX * Math.sqrt(step)
-      node.x = x + reach * detCos(step * GOLDEN_ANGLE)
-      node.y = y + reach * detSin(step * GOLDEN_ANGLE)
-      step += 1
-    } while (!isClear())
+    const from = parent !== undefined && placed.includes(parent) ? parent : centroid
+    let best: Point | null = null
+    let limit = Infinity
+    for (const spot of spiral(from, Infinity)) {
+      if (spot.out > limit) break
+      if (!placed.every((other) => areClear({ ...node, ...spot }, other, dense))) continue
+      if (best === null) limit = spot.out * PLACE_SLACK
+      if (best === null || distance(spot, centroid) < distance(best, centroid)) best = spot
+    }
+    node.x = (best as Point).x
+    node.y = (best as Point).y
     placed.push(node)
+  }
+}
+
+/**
+ * Dense look, laid out at once: the simulation packs discs only, so some land under a root's name.
+ * Each moves, hubs first, to the nearest clear spot that keeps the island's size; an island dense
+ * on its own may also grow while it fits the Agents pane at MIN_DENSE_FIT_ZOOM (many small ones
+ * share the pane, so they may not). No fit is pushed below the floor. A disc with no such spot
+ * stays, and the root is drawn over it (`nodeZIndex`).
+ */
+const clearRootNames = (
+  nodes: readonly SimNode[],
+  childCount: ReadonlyMap<number, number>,
+): void => {
+  const roots = nodes.filter((n) => n.depth === 0)
+  const isUnderAnyName = (n: SimNode): boolean => roots.some((root) => isUnderName(n, root))
+  const rank = (n: SimNode): number => (isHub(childCount.get(n.id) as number) ? 0 : 1)
+  const under = nodes
+    .filter((n) => n.depth !== 0 && isUnderAnyName(n))
+    .sort((a, b) => rank(a) - rank(b))
+  const { width, height } = boundsOf(nodes)
+  const room = isDense(nodes.length)
+    ? {
+        width: Math.max(width, DENSE_FIT_VIEW_PX.width / MIN_DENSE_FIT_ZOOM - 2 * FIT_FRAME_PAD_PX),
+        height: Math.max(
+          height,
+          DENSE_FIT_VIEW_PX.height / MIN_DENSE_FIT_ZOOM - 2 * FIT_FRAME_PAD_PX,
+        ),
+      }
+    : { width, height }
+  // A disc that moves can free a spot for one that had none, so go round until none moves.
+  let moved = true
+  while (moved) {
+    moved = false
+    for (const node of under.filter(isUnderAnyName)) {
+      const others = nodes.filter((n) => n !== node)
+      for (const spot of spiral({ x: node.x, y: node.y }, Math.hypot(width, height))) {
+        const there = { ...node, x: spot.x, y: spot.y }
+        if (!others.every((other) => areClear(there, other, true))) continue
+        const size = boundsOf([...others, there])
+        if (size.width > room.width || size.height > room.height) continue
+        node.x = spot.x
+        node.y = spot.y
+        moved = true
+        break
+      }
+    }
   }
 }
 
@@ -290,6 +372,7 @@ const settle = (
     const radius = nodeSizePx(agent.depth, dense) / 2
     const node: SimNode = {
       id: agent.id,
+      depth: agent.depth,
       key,
       radius,
       ...labelRoom(agent, radius, dense, counts.get(agent.id) as number, tag),
@@ -309,59 +392,44 @@ const settle = (
   const survivors = pinned.length
   const byId = new Map(nodes.map((n) => [n.id, n]))
 
-  // New nodes in an island with survivors start beside their surviving parent,
-  // else beside the survivors' centroid, never near world (0,0).
+  // An island with survivors never simulates: new nodes take clear spots around them.
   if (survivors > 0) {
     const parentOf = new Map(island.edges.map((e) => [e.child, byId.get(e.parent)]))
     const centroid = {
       x: pinned.reduce((sum, n) => sum + n.x, 0) / survivors,
       y: pinned.reduce((sum, n) => sum + n.y, 0) / survivors,
     }
-    if (dense) {
-      placeNewcomers(nodes, parentOf, new Map(island.agents.map((a) => [a.id, a.depth])), centroid)
-      return { nodes, positions: positionsOf(nodes), survivors }
-    }
-    let seeded = 0
-    for (const node of nodes) {
-      if (node.fx !== undefined) continue
-      const parent = parentOf.get(node.id)
-      const anchor = parent?.fx === undefined ? centroid : parent
-      const angle = seeded * GOLDEN_ANGLE
-      node.x = anchor.x + SEED_OFFSET_PX * detCos(angle)
-      node.y = anchor.y + SEED_OFFSET_PX * detSin(angle)
-      seeded += 1
-    }
+    placeNewcomers(nodes, parentOf, centroid, dense)
+    return { nodes, positions: positionsOf(nodes), survivors }
   }
 
-  // Nothing can move when every node is pinned.
-  if (survivors < nodes.length) {
-    const links: SimulationLinkDatum<SimNode>[] = island.edges
-      .filter((e) => byId.has(e.parent) && byId.has(e.child))
-      .map((e) => ({ source: e.parent, target: e.child }))
-    const simulation = forceSimulation<SimNode>(nodes)
-    simulation
-      .alphaDecay(ALPHA_DECAY)
-      .randomSource(seededRandom())
-      .force(
-        'link',
-        forceLink<SimNode, SimulationLinkDatum<SimNode>>(links)
-          .id((n) => n.id)
-          .distance(dense ? DENSE_LINK_DISTANCE_PX : LINK_DISTANCE_PX),
-      )
-      .force(
-        'charge',
-        forceManyBody<SimNode>().strength(dense ? DENSE_CHARGE_STRENGTH : CHARGE_STRENGTH),
-      )
-      .force(
-        'collide',
-        forceCollide<SimNode>(
-          (n) => n.radius + (dense ? DENSE_COLLIDE_GAP_PX : COLLIDE_GAP_PX) / 2,
-        ).iterations(COLLIDE_ITERATIONS),
-      )
-      .stop()
-    if (!dense) simulation.force('footprint', footprintForce(nodes))
-    simulation.tick(SETTLE_TICKS)
-  }
+  const links: SimulationLinkDatum<SimNode>[] = island.edges
+    .filter((e) => byId.has(e.parent) && byId.has(e.child))
+    .map((e) => ({ source: e.parent, target: e.child }))
+  // d3-force's own random source is seeded, so the same agents always settle the same way.
+  const simulation = forceSimulation<SimNode>(nodes)
+  simulation
+    .alphaDecay(ALPHA_DECAY)
+    .force(
+      'link',
+      forceLink<SimNode, SimulationLinkDatum<SimNode>>(links)
+        .id((n) => n.id)
+        .distance(dense ? DENSE_LINK_DISTANCE_PX : LINK_DISTANCE_PX),
+    )
+    .force(
+      'charge',
+      forceManyBody<SimNode>().strength(dense ? DENSE_CHARGE_STRENGTH : CHARGE_STRENGTH),
+    )
+    .force(
+      'collide',
+      forceCollide<SimNode>(
+        (n) => n.radius + (dense ? DENSE_COLLIDE_GAP_PX : COLLIDE_GAP_PX) / 2,
+      ).iterations(COLLIDE_ITERATIONS),
+    )
+    .stop()
+  if (!dense) simulation.force('footprint', footprintForce(nodes))
+  simulation.tick(SETTLE_TICKS)
+  if (dense) clearRootNames(nodes, counts)
 
   return { nodes, positions: positionsOf(nodes), survivors }
 }
