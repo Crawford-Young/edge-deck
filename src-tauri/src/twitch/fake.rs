@@ -221,14 +221,17 @@ impl FakeEventSub {
     }
 }
 
+/// Told when a held call starts, and what lets it finish.
+type Hold = (Sender<()>, Receiver<()>);
+
 #[derive(Default)]
 struct StoreInner {
     tokens: Option<Tokens>,
     fail: Option<String>,
     fail_saves: Option<String>,
     fail_clears: Option<String>,
-    /// Told when the next save starts, and what lets it finish.
-    held_save: Option<(Sender<()>, Receiver<()>)>,
+    held_save: Option<Hold>,
+    held_clear: Option<Hold>,
     calls: usize,
 }
 
@@ -268,6 +271,14 @@ impl MemoryStore {
         (starts, release)
     }
 
+    /// `hold_save`, for the next `clear`.
+    pub fn hold_clear(&self) -> (Receiver<()>, Sender<()>) {
+        let (started, starts) = mpsc::channel();
+        let (release, held) = mpsc::channel();
+        self.inner.lock().unwrap().held_clear = Some((started, held));
+        (starts, release)
+    }
+
     /// Fail only `clear` with `message` (or stop failing with `None`).
     pub fn fail_clears(&self, message: Option<&str>) {
         self.inner.lock().unwrap().fail_clears = message.map(String::from);
@@ -287,6 +298,14 @@ impl MemoryStore {
     }
 }
 
+/// Say a held call has started, and wait for its release.
+fn wait_out(hold: Option<Hold>) {
+    if let Some((started, held)) = hold {
+        let _ = started.send(());
+        let _ = held.recv_timeout(WAIT);
+    }
+}
+
 impl TokenStore for MemoryStore {
     fn load(&self) -> Result<Option<Tokens>, String> {
         self.call(|tokens| tokens.clone())
@@ -294,10 +313,7 @@ impl TokenStore for MemoryStore {
 
     fn save(&self, tokens: &Tokens) -> Result<(), String> {
         let held = self.inner.lock().unwrap().held_save.take();
-        if let Some((started, held)) = held {
-            let _ = started.send(());
-            let _ = held.recv_timeout(WAIT);
-        }
+        wait_out(held);
         if let Some(message) = self.inner.lock().unwrap().fail_saves.clone() {
             return Err(message);
         }
@@ -305,6 +321,8 @@ impl TokenStore for MemoryStore {
     }
 
     fn clear(&self) -> Result<(), String> {
+        let held = self.inner.lock().unwrap().held_clear.take();
+        wait_out(held);
         if let Some(message) = self.inner.lock().unwrap().fail_clears.clone() {
             return Err(message);
         }

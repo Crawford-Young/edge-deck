@@ -2,6 +2,7 @@
 //! shared state it publishes.
 
 use std::cell::{Cell, RefCell};
+use std::mem;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -96,7 +97,21 @@ enum Command {
 #[derive(Default)]
 struct Control {
     stopped: bool,
-    command: Option<Command>,
+    sign_out: bool,
+    /// Sent after any waiting sign-out, so taken after it.
+    sign_in: bool,
+}
+
+impl Control {
+    /// The next command: a sign-out goes first, so a sign-in sent after it
+    /// can't drop it.
+    fn take(&mut self) -> Option<Command> {
+        if mem::take(&mut self.sign_out) {
+            Some(Command::SignOut)
+        } else {
+            mem::take(&mut self.sign_in).then_some(Command::SignIn)
+        }
+    }
 }
 
 struct Shared {
@@ -106,8 +121,13 @@ struct Shared {
 }
 
 impl Shared {
+    /// Leave `command` for the worker. A sign-out cancels a waiting sign-in.
     fn command(&self, command: Command) {
-        lock(&self.control).command = Some(command);
+        {
+            let mut control = lock(&self.control);
+            control.sign_in = command == Command::SignIn;
+            control.sign_out |= command == Command::SignOut;
+        }
         self.wake.notify_all();
     }
 }
@@ -180,17 +200,17 @@ impl Twitch {
     }
 
     /// Ask the worker to stop and wait for it. Safe to call more than once.
-    /// An HTTP call in flight finishes (or times out) first; then a waiting
-    /// sign-out is carried out, or rotated tokens the store refused get one
-    /// last save. The sign-out is marked before the wait, so the next start
-    /// finishes it if the app is killed meanwhile.
+    /// A Twitch call in flight finishes (or times out) first, and no other
+    /// starts; then a waiting sign-out is carried out, or rotated tokens the
+    /// store refused get one last save. The sign-out is marked before the wait,
+    /// so the next start finishes it if the app is killed meanwhile.
     pub fn stop(&self) {
         {
             // Marked under the lock: the worker can't take the sign-out, and
             // clear the mark, before it is set.
             let mut control = lock(&self.shared.control);
             control.stopped = true;
-            if control.command == Some(Command::SignOut)
+            if control.sign_out
                 && let Some(mark) = &self.mark
             {
                 let _ = mark.set();
@@ -225,7 +245,7 @@ impl Shared {
             if control.stopped {
                 return Wake::Stop;
             }
-            if let Some(command) = control.command.take() {
+            if let Some(command) = control.take() {
                 return Wake::Command(command);
             }
             control = match deadline {
@@ -250,15 +270,17 @@ impl Shared {
     /// Whether a stop or a sign-out is waiting; takes neither.
     fn leaving(&self) -> bool {
         let control = lock(&self.control);
-        control.stopped || control.command == Some(Command::SignOut)
+        control.stopped || control.sign_out
     }
 
     /// Take a waiting sign-out, even once stopped; whether there was one.
     fn take_sign_out(&self) -> bool {
-        lock(&self.control)
-            .command
-            .take_if(|command| *command == Command::SignOut)
-            .is_some()
+        mem::take(&mut lock(&self.control).sign_out)
+    }
+
+    /// Whether the app is exiting.
+    fn stopped(&self) -> bool {
+        lock(&self.control).stopped
     }
 
     /// A stop or command already waiting, without blocking.
@@ -452,8 +474,24 @@ impl Worker<'_> {
             .update(|state| *state = TwitchState::empty(auth), self.sink);
     }
 
+    /// Every request to Twitch goes through here: none starts once stopped.
     fn call(&self, request: &Request) -> Result<Response, String> {
+        self.unless_stopped()?;
         (self.http)(request)
+    }
+
+    /// `call`, for a socket.
+    fn dial(&self, url: &str) -> Result<Box<dyn Socket>, String> {
+        self.unless_stopped()?;
+        (self.connect)(url)
+    }
+
+    /// An error once stopped; never shown, as `step` runs no phase then.
+    fn unless_stopped(&self) -> Result<(), String> {
+        if self.shared.stopped() {
+            return Err("edge-deck is closing".into());
+        }
+        Ok(())
     }
 
     /// Where the tokens put us: rotated ones the store could not take (saved
@@ -489,7 +527,7 @@ impl Worker<'_> {
     /// lock, so a stop can't set it between the check and the clear.
     fn clear_mark(&self) {
         let control = lock(&self.shared.control);
-        if control.command != Some(Command::SignOut) {
+        if !control.sign_out {
             let _ = self.mark.clear();
         }
     }
@@ -507,6 +545,9 @@ impl Worker<'_> {
 
     /// Run `phase`; the next one, or `None` once stopped.
     fn step(&mut self, phase: Phase) -> Option<Phase> {
+        if self.shared.stopped() {
+            return None;
+        }
         match phase {
             Phase::SignedOut => {
                 self.reset(Auth::SignedOut);
@@ -744,7 +785,7 @@ impl Worker<'_> {
         let mut next_viewers = Instant::now();
         let mut next_validate = Instant::now() + self.timing.validate_every;
         loop {
-            let mut socket = match (self.connect)(EVENTSUB_URL) {
+            let mut socket = match self.dial(EVENTSUB_URL) {
                 Ok(socket) => socket,
                 Err(message) => return Some(Phase::Unavailable(message)),
             };
@@ -892,7 +933,7 @@ impl Worker<'_> {
                     EventSub::Reconnect { .. } if arrived.is_some() => {}
                     EventSub::Reconnect { url } => {
                         let dialled = Instant::now();
-                        match (self.connect)(&url) {
+                        match self.dial(&url) {
                             Ok(next) => {
                                 deadline += dialled.elapsed();
                                 moving = Some((next, Instant::now() + self.timing.welcome_timeout));
@@ -1542,7 +1583,7 @@ mod tests {
     fn sign_out_and_stop(rig: &Rig) {
         {
             let mut control = lock(&rig.twitch.shared.control);
-            control.command = Some(Command::SignOut);
+            control.sign_out = true;
             control.stopped = true;
         }
         rig.twitch.stop();
@@ -1577,6 +1618,16 @@ mod tests {
     /// it go on once the stop is waiting for it.
     fn sign_out_and_stop_while_held(rig: &Rig, resume: impl FnOnce()) {
         rig.twitch.sign_out();
+        stop_while_held(rig, || {
+            // Killed here, the next start still finishes it.
+            assert!(rig.mark.is_set());
+            resume();
+        });
+    }
+
+    /// Stop while the test holds the worker up; `resume` lets it go on once the
+    /// stop is waiting for it.
+    fn stop_while_held(rig: &Rig, resume: impl FnOnce()) {
         let twitch = &rig.twitch;
         thread::scope(|scope| {
             scope.spawn(|| twitch.stop());
@@ -1585,10 +1636,93 @@ mod tests {
                 assert!(Instant::now() < deadline, "never asked to stop");
                 thread::sleep(POLL);
             }
-            // Killed here, the next start still finishes it.
-            assert!(rig.mark.is_set());
             resume();
         });
+    }
+
+    #[test]
+    fn a_sign_in_sent_after_a_waiting_sign_out_follows_it() {
+        let (rig, release) = held_subscribe(1, patient());
+        rig.http.reply(DEVICE_URL, 200, DEVICE);
+        rig.http
+            .reply(DEVICE_GRANT, 400, r#"{"message":"authorization_pending"}"#);
+        let _conn = rig.welcome("synthetic-session");
+        rig.until_requests(SUBSCRIPTIONS_URL, 1);
+        rig.twitch.sign_out();
+        rig.twitch.sign_in();
+        release.send(()).unwrap();
+        rig.until_auth(&Auth::SignedOut);
+        rig.until_auth(&pending());
+        assert_eq!(rig.store.tokens(), None);
+    }
+
+    #[test]
+    fn a_sign_out_waiting_at_stop_behind_a_later_sign_in_still_happens() {
+        let (rig, release) = held_subscribe(1, patient());
+        let _conn = rig.welcome("synthetic-session");
+        rig.until_requests(SUBSCRIPTIONS_URL, 1);
+        rig.twitch.sign_out();
+        rig.twitch.sign_in();
+        stop_while_held(&rig, || release.send(()).unwrap());
+        assert_eq!(rig.store.tokens(), None);
+        assert_eq!(rig.http.count(DEVICE_URL), 0);
+    }
+
+    #[test]
+    fn a_sign_out_cancels_a_waiting_sign_in() {
+        let (rig, release) = held_subscribe(1, patient());
+        let _conn = rig.welcome("synthetic-session");
+        rig.until_requests(SUBSCRIPTIONS_URL, 1);
+        rig.twitch.sign_in();
+        rig.twitch.sign_out();
+        release.send(()).unwrap();
+        rig.until_auth(&Auth::SignedOut);
+        rig.assert_quiet();
+        assert_eq!(rig.http.count(DEVICE_URL), 0);
+    }
+
+    #[test]
+    fn a_rejected_token_is_not_refreshed_once_stopping() {
+        let http = FakeHttp::new();
+        http.reply(VALIDATE_URL, 401, "");
+        http.reply(REFRESH, 200, &token_body(2));
+        let store = MemoryStore::with(Some(tokens(1)));
+        let (rig, release) = held(VALIDATE_URL, 1, store, http, stalled());
+        rig.until_requests(VALIDATE_URL, 1);
+        stop_while_held(&rig, || release.send(()).unwrap());
+        assert_eq!(rig.http.total(), 1);
+        assert_eq!(rig.es.attempts(), 0);
+        // Nor is the skipped call shown as a failure.
+        assert_eq!(rig.twitch.current().auth, Auth::Checking);
+        // The refresh token is unspent: the next start uses it.
+        assert_eq!(rig.store.tokens(), Some(tokens(1)));
+    }
+
+    #[test]
+    fn eventsub_is_not_dialled_once_stopping() {
+        let http = FakeHttp::new();
+        http.reply(VALIDATE_URL, 200, USER);
+        let store = MemoryStore::with(Some(tokens(1)));
+        let (rig, release) = held(VALIDATE_URL, 1, store, http, stalled());
+        rig.until_requests(VALIDATE_URL, 1);
+        stop_while_held(&rig, || release.send(()).unwrap());
+        assert_eq!(rig.es.attempts(), 0);
+        assert_eq!(rig.http.total(), 1);
+    }
+
+    #[test]
+    fn a_grant_that_answers_once_stopping_is_saved_but_not_used() {
+        let http = FakeHttp::new();
+        http.reply(DEVICE_URL, 200, DEVICE);
+        http.reply(DEVICE_GRANT, 200, &token_body(1));
+        http.reply(VALIDATE_URL, 200, USER);
+        let (rig, release) = held(DEVICE_GRANT, 1, MemoryStore::default(), http, stalled());
+        rig.twitch.sign_in();
+        rig.until_requests(DEVICE_GRANT, 1);
+        stop_while_held(&rig, || release.send(()).unwrap());
+        assert_eq!(rig.store.tokens(), Some(tokens(1)));
+        assert_eq!(rig.http.total(), 2);
+        assert_eq!(rig.es.attempts(), 0);
     }
 
     #[test]
@@ -1658,19 +1792,19 @@ mod tests {
         let http = FakeHttp::new();
         http.reply(DEVICE_URL, 200, DEVICE);
         http.reply(DEVICE_GRANT, 200, &token_body(1));
-        http.reply(VALIDATE_URL, 200, USER);
         let store = MemoryStore::default();
         let (save_starts, release_save) = store.hold_save();
-        let (rig, release_validate) = held(VALIDATE_URL, 1, store, http, stalled());
+        let (clear_starts, release_clear) = store.hold_clear();
+        let rig = Rig::with(Some("synthetic-client"), store, http, stalled());
         rig.twitch.sign_in();
         save_starts.recv_timeout(WAIT).expect("no save");
         sign_out_and_stop_while_held(&rig, || {
             release_save.send(()).unwrap();
-            rig.until_requests(VALIDATE_URL, 1);
+            clear_starts.recv_timeout(WAIT).expect("no delete");
             // The new tokens are saved: killed here, only the mark deletes them.
             assert_eq!(rig.store.tokens(), Some(tokens(1)));
             assert!(rig.mark.is_set());
-            release_validate.send(()).unwrap();
+            release_clear.send(()).unwrap();
         });
         assert_eq!(rig.store.tokens(), None);
         assert!(!rig.mark.is_set());
