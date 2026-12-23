@@ -193,6 +193,7 @@ impl Model {
             | Incoming::Reconnecting
             | Incoming::StreamStatus(_)
             | Incoming::Recording(_)
+            | Incoming::RecordStatus(_)
             | Incoming::Pending(..)
                 if self.exiting => {}
             Incoming::SceneList { scenes, program } => {
@@ -227,6 +228,13 @@ impl Model {
             Incoming::Recording(active) => {
                 let was = std::mem::replace(&mut state.recording, *active);
                 self.confirm(Output::Record, was, *active);
+            }
+            Incoming::RecordStatus(active) => {
+                let was = std::mem::replace(&mut state.recording, *active);
+                // A read taken while the recording is still starting settles nothing.
+                if *active || state.record_pending != Some(Pending::Starting) {
+                    self.confirm(Output::Record, was, *active);
+                }
             }
             Incoming::StreamStatus(status) => {
                 let was = state.streaming;
@@ -947,5 +955,32 @@ mod tests {
             ],
         );
         assert_eq!(model, before);
+    }
+
+    #[test]
+    fn a_record_read_follows_obs_but_never_fails_a_start_still_on_its_way() {
+        let mut model = Model::connected(false);
+        model.apply(&Incoming::RecordStatus(true), 0);
+        assert!(model.state().recording);
+        model.apply(&Incoming::RecordStatus(false), 0);
+        assert!(!model.state().recording);
+
+        assert!(model.begin(&Command::Record(true), 0));
+        model.apply(&Incoming::RecordStatus(false), 0);
+        assert_eq!(model.state().record_pending, Some(Pending::Starting));
+        assert_eq!(model.state().refusal, None);
+        model.apply(&Incoming::RecordStatus(true), 0);
+        assert_eq!(model.state().record_pending, None);
+        assert!(model.state().recording);
+
+        assert!(model.begin(&Command::Record(false), 0));
+        model.apply(&Incoming::RecordStatus(false), 0);
+        assert_eq!(model.state().record_pending, None);
+        assert_eq!(model.state().refusal, None);
+
+        // A late answer after OBS began shutting down changes nothing.
+        model.apply(&Incoming::Exiting, 0);
+        model.apply(&Incoming::RecordStatus(true), 0);
+        assert!(!model.state().recording);
     }
 }

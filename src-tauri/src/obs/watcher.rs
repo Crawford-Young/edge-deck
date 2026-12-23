@@ -25,6 +25,9 @@ pub struct Timing {
     pub backoff_max: Duration,
     /// How often a connected worker samples `GetStats` and `GetStreamStatus`.
     pub stats_interval: Duration,
+    /// How long an identified OBS may send nothing before the link counts as
+    /// lost. It owes an answer to every sample, so this spans several of them.
+    pub silence_limit: Duration,
 }
 
 impl Default for Timing {
@@ -36,6 +39,7 @@ impl Default for Timing {
             backoff_base: Duration::from_millis(500),
             backoff_max: Duration::from_secs(10),
             stats_interval: Duration::from_secs(1),
+            silence_limit: Duration::from_secs(5),
         }
     }
 }
@@ -235,7 +239,7 @@ mod tests {
         "GetRecordStatus",
     ];
 
-    /// Short retries, no health samples unless a test asks for them.
+    /// Short retries, no health samples or silence limit unless a test asks for them.
     fn fast() -> Timing {
         Timing {
             poll: Duration::from_millis(10),
@@ -244,6 +248,7 @@ mod tests {
             backoff_base: Duration::from_millis(10),
             backoff_max: Duration::from_millis(50),
             stats_interval: Duration::from_secs(3600),
+            silence_limit: Duration::from_secs(3600),
         }
     }
 
@@ -387,6 +392,13 @@ mod tests {
     #[test]
     fn default_timing_samples_health_once_a_second() {
         assert_eq!(Timing::default().stats_interval, Duration::from_secs(1));
+    }
+
+    #[test]
+    fn default_silence_limit_spans_several_samples() {
+        let timing = Timing::default();
+        assert_eq!(timing.silence_limit, Duration::from_secs(5));
+        assert!(timing.silence_limit >= timing.stats_interval * 3);
     }
 
     #[test]
@@ -633,6 +645,125 @@ mod tests {
             .health
             .unwrap();
         assert!(health.bitrate_kbps > 0.0, "{health:?}");
+    }
+
+    /// Samples come often, and silence is noticed within a second.
+    fn watchful() -> Timing {
+        Timing {
+            stats_interval: Duration::from_millis(50),
+            silence_limit: Duration::from_secs(1),
+            ..fast()
+        }
+    }
+
+    #[test]
+    fn a_frozen_obs_with_an_open_socket_is_a_lost_link() {
+        let obs = FakeObs::new();
+        let (_watcher, rx, _config) = start(Some(Settings::new(obs.port, None)), watchful());
+        let mut frozen = obs.accept();
+        let read = handshake(&mut frozen, &rx);
+        fake::stream_status(&mut frozen, &read[2], true);
+        assert_eq!(next(&rx), streaming(true));
+
+        // The socket stays open and the samples go unanswered.
+        assert_eq!(next(&rx), was_live(Connection::Off));
+
+        let mut c = obs.accept();
+        handshake_from(&mut c, &rx, was_live);
+        drop(frozen);
+    }
+
+    #[test]
+    fn an_obs_that_only_answers_samples_is_not_silent() {
+        let obs = FakeObs::new();
+        let timing = watchful();
+        let (watcher, rx, _config) = start(Some(Settings::new(obs.port, None)), timing);
+        let mut c = obs.accept();
+        handshake(&mut c, &rx);
+        let until = Instant::now() + timing.silence_limit * 2;
+        while Instant::now() < until {
+            let request = fake::recv(&mut c);
+            fake::respond(&mut c, &request, json!({"outputActive":false}));
+        }
+        assert_eq!(watcher.current().connection, Connection::Connected);
+        let seen: Vec<_> = rx.try_iter().map(|s| s.connection).collect();
+        assert!(!seen.contains(&Connection::Off), "{seen:?}");
+    }
+
+    /// Answer any read as an OBS whose full read is `read_state`.
+    fn answer(c: &mut Client, request: &Value) {
+        let data = match request["d"]["requestType"].as_str().unwrap() {
+            "GetSceneList" => json!({"currentProgramSceneName":"Scene Two","scenes":[
+                {"sceneIndex":0,"sceneName":"Scene Two"},{"sceneIndex":1,"sceneName":"Scene One"}]}),
+            "GetSpecialInputs" => {
+                json!({"mic1":"Mic Placeholder","desktop1":"Desktop Placeholder"})
+            }
+            "GetInputMute" => {
+                json!({"inputMuted":request["d"]["requestData"]["inputName"] == "Mic Placeholder"})
+            }
+            _ => json!({"outputActive":false}),
+        };
+        fake::respond(c, request, data);
+    }
+
+    /// Serve requests with `reply` until the state, health aside, is `read_state`.
+    fn serve_until_read(
+        c: &mut Client,
+        rx: &Receiver<ObsState>,
+        mut reply: impl FnMut(&mut Client, &Value),
+    ) {
+        let deadline = Instant::now() + WAIT;
+        let is_read = |s: ObsState| ObsState { health: None, ..s } == read_state();
+        while !rx.try_iter().any(is_read) {
+            assert!(Instant::now() < deadline, "the full read never completed");
+            let request = fake::recv(c);
+            reply(c, &request);
+        }
+    }
+
+    #[test]
+    fn a_full_read_obs_is_not_ready_for_is_redone_until_it_answers() {
+        let obs = FakeObs::new();
+        let (_watcher, rx, _config) = start(Some(Settings::new(obs.port, None)), watchful());
+        let mut c = obs.accept();
+        for request in handshake(&mut c, &rx) {
+            fake::not_ready(&mut c, &request);
+        }
+        let mut refused = 0;
+        serve_until_read(&mut c, &rx, |c, request| {
+            if request["d"]["requestType"] == "GetSceneList" && refused < 2 {
+                refused += 1;
+                fake::not_ready(c, request);
+            } else {
+                answer(c, request);
+            }
+        });
+        assert_eq!(refused, 2);
+    }
+
+    #[test]
+    fn a_mute_read_obs_is_not_ready_for_is_redone_once() {
+        let obs = FakeObs::new();
+        let (_watcher, rx, _config) = start(Some(Settings::new(obs.port, None)), watchful());
+        let mut c = obs.accept();
+        for request in handshake(&mut c, &rx) {
+            answer(&mut c, &request);
+        }
+        let mut refused = false;
+        serve_until_read(&mut c, &rx, |c, request| {
+            if request["d"]["requestType"] == "GetInputMute" && !refused {
+                refused = true;
+                fake::not_ready(c, request);
+            } else {
+                answer(c, request);
+            }
+        });
+        // Read once more and no further: only samples follow.
+        for _ in 0..8 {
+            let request = fake::recv(&mut c);
+            assert_ne!(request["d"]["requestType"], "GetSceneList");
+            answer(&mut c, &request);
+        }
     }
 
     #[test]
