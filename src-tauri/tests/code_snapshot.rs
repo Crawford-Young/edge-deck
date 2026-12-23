@@ -33,7 +33,8 @@
 //! `{ graphs, needsYou, header, cloud }`.
 //! - `graphs[]`: `{ sessionId, startedAtMs, sessionCostUsd, agents[], edges[] }`,
 //!   one per live root session on this PC (never a cloud one), oldest root
-//!   (smallest `startedAtMs`, null last, then sessionId) first.
+//!   (smallest `startedAtMs`, null last, then sessionId) first. Finished
+//!   workers stay, `state` `done`; `header.liveAgents` never counts them.
 //! - `agents[]`: `{ id, parent, kind, role, chargeKey, name, state, costUsd,
 //!   contextPct, depth, focus }`; `depth` is 0 on the root orchestrator.
 //! - `edges[]`: `{ parent, child, kind }`.
@@ -394,7 +395,7 @@ fn every_agent_field_matches_the_live_graph_view_in_camel_case() {
         .iter()
         .find(|w| w.session_id.as_deref() == Some("s-alpha"))
         .expect("alpha tab");
-    let view = views::live_graph(&conn, alpha_tab.id)
+    let view = views::live_graph_with_done(&conn, alpha_tab.id)
         .expect("query")
         .expect("graph");
     let graph = graph_of(&snap, "s-alpha");
@@ -418,6 +419,89 @@ fn every_agent_field_matches_the_live_graph_view_in_camel_case() {
             "snake_case key {key} leaked into the JSON"
         );
     }
+}
+
+// ---- finished workers ----
+
+/// A foreground dispatch's answer: its subagent has finished.
+fn answered(uuid: &str, at: &str, tool_use_id: &str) -> Value {
+    json!({"type": "user", "uuid": uuid, "timestamp": at,
+           "message": {"role": "user", "content": [
+               {"type": "tool_result", "tool_use_id": tool_use_id, "content": "Lorem."}]},
+           "toolUseResult": {"status": "completed", "content": [{"type": "text", "text": "Lorem."}]}})
+}
+
+/// The [`fill`] store after alpha's a1 finished, having dispatched a3, which
+/// still runs; a2 still waits.
+fn finished_fixture(tag: &str) -> (Value, Scratch) {
+    let dir = scratch(tag);
+    let db = dir.join("finished.db");
+    let mut store = Store::open(&db).expect("store");
+    fill(&mut store);
+    store
+        .ingest(&batch(
+            "s-alpha/subagents/agent-a3.jsonl",
+            &[reply("u7", "2026-10-08T10:00:25.000Z", 2000, 0, &[])],
+        ))
+        .expect("a3");
+    let mut a3 = dispatched("s-alpha", "a3", "toolu_3");
+    a3.link = Link::Dispatch {
+        parent: AgentRef::Subagent {
+            session_id: "s-alpha".into(),
+            agent_id: "a1".into(),
+        },
+        tool_use_id: "toolu_3".into(),
+    };
+    store
+        .ingest_graph(&Graph {
+            subagents: vec![a3],
+            ..Graph::default()
+        })
+        .expect("graph");
+    let mut answer = batch(
+        "s-alpha.jsonl",
+        &[answered("u8", "2026-10-08T10:00:40.000Z", "toolu_1")],
+    );
+    // Past the records `fill` gave this transcript.
+    for event in &mut answer.events {
+        if let TailEvent::Record { offset, .. } = event {
+            *offset += 10_000;
+        }
+    }
+    store.ingest(&answer).expect("answer");
+    let conn = Store::open_reader(&db).expect("reader");
+    let snap = agents::snapshot(&conn, NOW_MS).expect("snapshot");
+    (serde_json::to_value(snap).expect("json"), dir)
+}
+
+#[test]
+fn a_finished_worker_stays_in_its_island_as_done_over_what_it_dispatched() {
+    let (snap, _dir) = finished_fixture("finished");
+    let alpha = graph_of(&snap, "s-alpha");
+    assert_eq!(agents_of(alpha).len(), 4, "root, a1, a2, a3: {alpha}");
+    let root = root_of(alpha);
+    let done: Vec<&Value> = agents_of(alpha)
+        .iter()
+        .filter(|a| a["state"] == "done")
+        .collect();
+    assert_eq!(done.len(), 1, "{alpha}");
+    let a1 = done[0];
+    assert_eq!(a1["depth"], 1);
+    assert_eq!(a1["parent"], root["id"]);
+    assert_eq!(a1["focus"], root["focus"]);
+    let a3 = agent_where(alpha, "subagent", 2);
+    assert_eq!(a3["parent"], a1["id"]);
+    assert_eq!(a3["state"], "working");
+}
+
+#[test]
+fn a_finished_worker_is_neither_live_nor_a_wait() {
+    let (snap, _dir) = finished_fixture("finished-counts");
+    // alpha 3 (root and a3 working, a2 waiting; never a1) + beta 1 + gamma 1.
+    assert_eq!(snap["header"]["liveAgents"], 5);
+    // beta and a2, as before a1 finished.
+    assert_eq!(snap["header"]["needYou"], 2);
+    assert_eq!(snap["needsYou"].as_array().expect("needsYou").len(), 2);
 }
 
 // ---- needs you ----

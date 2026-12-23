@@ -57,7 +57,7 @@ export interface GraphEdge {
   kind: string
 }
 
-/** One live root session's running tree. */
+/** One live root session's tree: running agents and finished (`done`) workers. */
 export interface Island {
   sessionId: string
   startedAtMs: number | null

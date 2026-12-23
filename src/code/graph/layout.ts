@@ -82,6 +82,9 @@ export const GOLDEN_ANGLE = Math.PI * (3 - Math.sqrt(5))
 /** Offset of a new node from its seed (surviving parent or survivors' centroid), px. */
 export const SEED_OFFSET_PX = LINK_DISTANCE_PX / 2
 /** Seeded generator constants (LCG, Numerical Recipes). */
+/** How finely a dense newcomer's search for a clear spot spirals out, flow px. */
+const PLACE_STEP_PX = 8
+
 const LCG_MULTIPLIER = 1664525
 const LCG_INCREMENT = 1013904223
 const LCG_MODULUS = 2 ** 32
@@ -234,6 +237,45 @@ export const layoutKey = (
     }),
   ])
 
+const positionsOf = (nodes: readonly SimNode[]): Map<string, Point> =>
+  new Map(nodes.map((n) => [n.key, { x: n.x, y: n.y }]))
+
+/**
+ * Dense look, survivors kept: each new node takes the clear spot nearest its parent (the
+ * survivors' centroid with none), spiralling outward, parents before children. Forces cannot do
+ * this: a node starting inside a shell of pinned ones stays on top of them.
+ */
+const placeNewcomers = (
+  nodes: readonly SimNode[],
+  parentOf: ReadonlyMap<number, SimNode | undefined>,
+  depthOf: ReadonlyMap<number, number>,
+  centroid: Point,
+): void => {
+  const placed = nodes.filter((n) => n.fx !== undefined)
+  const newcomers = nodes
+    .filter((n) => n.fx === undefined)
+    .sort((a, b) => (depthOf.get(a.id) as number) - (depthOf.get(b.id) as number))
+  for (const node of newcomers) {
+    const parent = parentOf.get(node.id)
+    const anchor = parent !== undefined && placed.includes(parent) ? parent : centroid
+    const { x, y } = anchor
+    const isClear = () =>
+      placed.every(
+        (other) =>
+          (node.x - other.x) ** 2 + (node.y - other.y) ** 2 >=
+          (node.radius + other.radius + DENSE_COLLIDE_GAP_PX) ** 2,
+      )
+    let step = 0
+    do {
+      const reach = PLACE_STEP_PX * Math.sqrt(step)
+      node.x = x + reach * detCos(step * GOLDEN_ANGLE)
+      node.y = y + reach * detSin(step * GOLDEN_ANGLE)
+      step += 1
+    } while (!isClear())
+    placed.push(node)
+  }
+}
+
 /** Settle one island; survivors in `previous` are pinned at their old point. */
 const settle = (
   island: Island,
@@ -274,6 +316,10 @@ const settle = (
     const centroid = {
       x: pinned.reduce((sum, n) => sum + n.x, 0) / survivors,
       y: pinned.reduce((sum, n) => sum + n.y, 0) / survivors,
+    }
+    if (dense) {
+      placeNewcomers(nodes, parentOf, new Map(island.agents.map((a) => [a.id, a.depth])), centroid)
+      return { nodes, positions: positionsOf(nodes), survivors }
     }
     let seeded = 0
     for (const node of nodes) {
@@ -317,9 +363,7 @@ const settle = (
     simulation.tick(SETTLE_TICKS)
   }
 
-  const positions = new Map<string, Point>()
-  for (const n of nodes) positions.set(n.key, { x: n.x, y: n.y })
-  return { nodes, positions, survivors }
+  return { nodes, positions: positionsOf(nodes), survivors }
 }
 
 /** A gap short of the look's island gap by no more than this is float noise, not overlap, px. */
