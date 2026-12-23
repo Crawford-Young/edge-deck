@@ -484,6 +484,16 @@ impl Worker<'_> {
         phase
     }
 
+    /// Lift the mark once a new sign-in's tokens are saved, unless a sign-out is
+    /// waiting: `Twitch::stop` may have just set it for that one. Under the
+    /// lock, so a stop can't set it between the check and the clear.
+    fn clear_mark(&self) {
+        let control = lock(&self.shared.control);
+        if control.command != Some(Command::SignOut) {
+            let _ = self.mark.clear();
+        }
+    }
+
     /// On the way out: carry out a sign-out still waiting, else try one last
     /// time to save a rotated pair the store refused, which dies with this
     /// thread while the store's is spent. Neither calls Twitch.
@@ -583,7 +593,7 @@ impl Worker<'_> {
                     return Some(match self.store.save(&tokens) {
                         Ok(()) => {
                             self.forget.set(false);
-                            let _ = self.mark.clear();
+                            self.clear_mark();
                             Phase::SignedIn(tokens)
                         }
                         Err(message) => Phase::Error(message),
@@ -1541,8 +1551,11 @@ mod tests {
     #[test]
     fn stop_drops_a_refused_pair_for_a_waiting_sign_out() {
         let rig = unsaved_pair();
+        let calls = rig.store.calls();
         sign_out_and_stop(&rig);
         assert_eq!(rig.store.tokens(), None);
+        // The delete alone: the pair was not saved first.
+        assert_eq!(rig.store.calls(), calls + 1);
         assert!(!rig.mark.is_set());
     }
 
@@ -1557,6 +1570,12 @@ mod tests {
     /// Sign out, then stop, while a call is in flight; `release` lets the call
     /// answer once the stop is waiting for it.
     fn sign_out_and_stop_mid_call(rig: &Rig, release: &Sender<()>) {
+        sign_out_and_stop_while_held(rig, || release.send(()).unwrap());
+    }
+
+    /// Sign out, then stop, while the test holds the worker up; `resume` lets
+    /// it go on once the stop is waiting for it.
+    fn sign_out_and_stop_while_held(rig: &Rig, resume: impl FnOnce()) {
         rig.twitch.sign_out();
         let twitch = &rig.twitch;
         thread::scope(|scope| {
@@ -1566,9 +1585,9 @@ mod tests {
                 assert!(Instant::now() < deadline, "never asked to stop");
                 thread::sleep(POLL);
             }
-            // Killed here, before the call answers, the next start still finishes it.
+            // Killed here, the next start still finishes it.
             assert!(rig.mark.is_set());
-            release.send(()).unwrap();
+            resume();
         });
     }
 
@@ -1632,6 +1651,29 @@ mod tests {
         assert_eq!(rig.store.calls(), 2);
         assert_eq!(rig.http.total(), 2);
         assert_eq!(rig.es.attempts(), 0);
+    }
+
+    #[test]
+    fn a_sign_out_during_the_save_of_a_grant_keeps_its_mark_until_the_delete() {
+        let http = FakeHttp::new();
+        http.reply(DEVICE_URL, 200, DEVICE);
+        http.reply(DEVICE_GRANT, 200, &token_body(1));
+        http.reply(VALIDATE_URL, 200, USER);
+        let store = MemoryStore::default();
+        let (save_starts, release_save) = store.hold_save();
+        let (rig, release_validate) = held(VALIDATE_URL, 1, store, http, stalled());
+        rig.twitch.sign_in();
+        save_starts.recv_timeout(WAIT).expect("no save");
+        sign_out_and_stop_while_held(&rig, || {
+            release_save.send(()).unwrap();
+            rig.until_requests(VALIDATE_URL, 1);
+            // The new tokens are saved: killed here, only the mark deletes them.
+            assert_eq!(rig.store.tokens(), Some(tokens(1)));
+            assert!(rig.mark.is_set());
+            release_validate.send(()).unwrap();
+        });
+        assert_eq!(rig.store.tokens(), None);
+        assert!(!rig.mark.is_set());
     }
 
     #[test]

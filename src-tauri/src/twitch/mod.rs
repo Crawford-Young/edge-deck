@@ -43,8 +43,9 @@ const READ_POLL: Duration = Duration::from_millis(200);
 pub use mark::FILE_NAME as SIGN_OUT_MARK;
 
 /// Start the worker on the real transports, the OS credential store and the
-/// compiled-in client ID. `mark_path` is where a refused sign-out is
-/// remembered (`SIGN_OUT_MARK` in the app data dir). `sink` gets each new state.
+/// compiled-in client ID. `mark_path` is where a sign-out the store refused, or
+/// one unfinished at exit, is remembered (`SIGN_OUT_MARK` in the app data dir).
+/// `sink` gets each new state.
 pub fn start(
     now_ms: fn() -> i64,
     mark_path: Result<PathBuf, String>,

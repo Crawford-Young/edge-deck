@@ -227,6 +227,8 @@ struct StoreInner {
     fail: Option<String>,
     fail_saves: Option<String>,
     fail_clears: Option<String>,
+    /// Told when the next save starts, and what lets it finish.
+    held_save: Option<(Sender<()>, Receiver<()>)>,
     calls: usize,
 }
 
@@ -257,6 +259,15 @@ impl MemoryStore {
         self.inner.lock().unwrap().fail_saves = message.map(String::from);
     }
 
+    /// Hold the next `save`: the receiver hears it start, and it finishes once
+    /// the sender is used.
+    pub fn hold_save(&self) -> (Receiver<()>, Sender<()>) {
+        let (started, starts) = mpsc::channel();
+        let (release, held) = mpsc::channel();
+        self.inner.lock().unwrap().held_save = Some((started, held));
+        (starts, release)
+    }
+
     /// Fail only `clear` with `message` (or stop failing with `None`).
     pub fn fail_clears(&self, message: Option<&str>) {
         self.inner.lock().unwrap().fail_clears = message.map(String::from);
@@ -282,6 +293,11 @@ impl TokenStore for MemoryStore {
     }
 
     fn save(&self, tokens: &Tokens) -> Result<(), String> {
+        let held = self.inner.lock().unwrap().held_save.take();
+        if let Some((started, held)) = held {
+            let _ = started.send(());
+            let _ = held.recv_timeout(WAIT);
+        }
         if let Some(message) = self.inner.lock().unwrap().fail_saves.clone() {
             return Err(message);
         }
