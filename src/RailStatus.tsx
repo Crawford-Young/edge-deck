@@ -1,6 +1,6 @@
 import { MicOff, TriangleAlert, type LucideIcon } from 'lucide-react'
+import { Badge } from '@crawfordyoung/ui'
 import type { ObsState } from './api'
-import { LabelBadge } from './LabelBadge'
 import { streamFlags, type StreamFlags } from './stream/streamFlags'
 
 interface Tile {
@@ -29,7 +29,7 @@ export function RailStatus({ obs }: { obs: ObsState }) {
     // Bleeds over the rail's padding: "Reconnecting" needs the full width.
     <div role="status" aria-label="Stream status" className="-mx-2 mt-4 flex flex-1 flex-col gap-1">
       {TILES.filter(({ flag }) => flags[flag]).map(({ flag, text, variant, Icon }) => (
-        <LabelBadge
+        <Badge
           key={flag}
           variant={variant}
           className={`${
@@ -38,7 +38,7 @@ export function RailStatus({ obs }: { obs: ObsState }) {
         >
           {Icon && <Icon aria-hidden className="size-6" />}
           {text}
-        </LabelBadge>
+        </Badge>
       ))}
     </div>
   )

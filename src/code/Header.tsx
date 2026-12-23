@@ -1,5 +1,5 @@
+import { Badge } from '@crawfordyoung/ui'
 import type { ReactNode } from 'react'
-import { LabelBadge } from '../LabelBadge'
 import { runningTime } from './format'
 import type { HeaderData } from './types'
 import { useNow } from './useNow'
@@ -41,9 +41,9 @@ export function Header({ data, loading = false }: HeaderProps) {
           <Stat label="Live">{`${data.liveAgents} ${data.liveAgents === 1 ? 'agent' : 'agents'}`}</Stat>
           <div className="flex-1" />
           {data.needYou > 0 && (
-            <LabelBadge variant="warning" className="h-9 px-4 font-mono text-xl tabular-nums">
+            <Badge variant="warning" className="h-9 px-4 font-mono text-xl tabular-nums">
               {`${data.needYou} need you`}
-            </LabelBadge>
+            </Badge>
           )}
         </>
       )}

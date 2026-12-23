@@ -53,7 +53,7 @@ const TOUCH = /\b(min-)?h-24\b/
 const tokens = (variant: 'warning' | 'destructive') =>
   badgeVariants({ variant })
     .split(' ')
-    .filter((t) => t.includes(variant) && !t.startsWith('hover:'))
+    .filter((t) => t.includes(variant) && !t.includes('hover:'))
 
 const health = (stalled: boolean): ObsHealth => ({
   cpuPct: 3,
