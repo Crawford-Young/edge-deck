@@ -20,6 +20,7 @@ mod worker;
 mod fake;
 
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
 use serde::Serialize;
@@ -55,7 +56,7 @@ pub fn start(
             http: http::ureq_http(HTTP_TIMEOUT),
             connect: socket::connect(CONNECT_TIMEOUT, READ_POLL),
             store: Box::new(store::KeyringStore::platform()),
-            mark: Box::new(mark::FileMark::new(mark_path)),
+            mark: Arc::new(mark::FileMark::new(mark_path)),
             now_ms: Box::new(now_ms),
             timing: Timing::default(),
         },
