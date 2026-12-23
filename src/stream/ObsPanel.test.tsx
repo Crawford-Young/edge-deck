@@ -161,7 +161,6 @@ describe('ObsPanel', () => {
       expect(active).toHaveClass(
         'border',
         'border-accent',
-        'forced-colors:border-[color:Highlight]',
         'bg-accent-subtle',
         'text-accent-subtle-foreground',
       )
@@ -170,6 +169,25 @@ describe('ObsPanel', () => {
       expect(other).not.toHaveClass('bg-accent-subtle')
       for (const scene of [active, other]) expect(scene.className).not.toMatch(solid)
       expect(screen.getByRole('button', { name: 'Start stream' }).className).toMatch(solid)
+    })
+
+    // Forced colours repaint the tint and the text, so the live scene is filled there, as the
+    // library fills a selected toggle. Hover too, for the pointer a tap leaves behind.
+    it('fills the program scene with Highlight in forced colours, and no other scene', () => {
+      show(live())
+      const fill = [
+        'forced-colors:forced-color-adjust-none',
+        'forced-colors:border-[color:Highlight]',
+        'forced-colors:bg-[color:Highlight]',
+        'forced-colors:text-[color:HighlightText]',
+        'forced-colors:hover:bg-[color:Highlight]',
+        'forced-colors:hover:text-[color:HighlightText]',
+        'forced-colors:focus-visible:outline-[color:CanvasText]',
+      ]
+      expect(screen.getByRole('button', { name: 'Scene Beta' })).toHaveClass(...fill)
+      for (const name of ['Scene Alpha', 'Scene Gamma']) {
+        expect(screen.getByRole('button', { name }).className).not.toContain('forced-colors:')
+      }
     })
 
     it('switches scene on a tap', () => {
