@@ -308,6 +308,29 @@ it('gives a dense root that arrives late a spot where its name covers no survivo
   expect(underRootName(island, layout)).toEqual([])
 })
 
+it.each<[string, ParentOf]>([
+  ['star', (id) => (id === 1 ? null : 1)],
+  ['planner-shaped session', planners],
+])(
+  'places 370 agents that join a dense %s at once without freezing the window',
+  (_name, parentOf) => {
+    const { positions: previous } = only(layoutWeb([treeOf(30, parentOf)], { dense: true }))
+    const island = treeOf(400, parentOf)
+    const start = performance.now()
+    const layout = only(layoutWeb([island], { dense: true, previous }))
+    // About 0.1 s, or 1 s under coverage (`bun run test`), where hit-testing every spot against every
+    // node took 65 s (star) and 20 s (planners). The bound leaves a slow machine room.
+    expect(performance.now() - start).toBeLessThan(8000)
+    for (const [key, point] of previous) expect(layout.positions.get(key)).toEqual(point)
+    expect(underRootName(island, layout)).toEqual([])
+    const gaps = pairs(discsOf(island, layout)).map(
+      ([a, b]) => Math.hypot(a.x - b.x, a.y - b.y) - a.radius - b.radius,
+    )
+    expect(Math.min(...gaps)).toBeGreaterThanOrEqual(DENSE_COLLIDE_GAP_PX - HALO_SCREEN_PX)
+  },
+  60_000,
+)
+
 describe.each<[string, ParentOf]>([
   ['planner-shaped session', planners],
   ['star', (id) => (id === 1 ? null : 1)],

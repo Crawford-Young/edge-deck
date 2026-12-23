@@ -107,8 +107,10 @@ const LONG_SIDE_WEIGHT = 10
 const UNCOVER_REACH_PX = 700
 /** Dense look: the side of a hit-test cell (`gridOf`): no two workers' discs clash further apart. */
 const GRID_CELL_PX = nodeSizePx(1, true) + DENSE_COLLIDE_GAP_PX
-/** A hit-test cell and its neighbours, itself first: that is where a hit is likeliest. */
-const NEIGHBOUR_CELLS = [0, -1, 1].flatMap((x) => [0, -1, 1].map((y) => ({ x, y })))
+/** Hit-test cells per row of keys (`cellKey`); islands are far narrower than that. */
+const GRID_ROW = 2 ** 20
+/** From a cell's key to its own and its neighbours', itself first: a hit is likeliest there. */
+const NEIGHBOUR_KEYS = [0, -1, 1].flatMap((x) => [0, -1, 1].map((y) => x * GRID_ROW + y))
 
 export interface Point {
   readonly x: number
@@ -325,19 +327,11 @@ const spiralStep = (step: number): SpiralStep => {
   return { x: out * detCos(angle), y: out * detSin(angle), out }
 }
 
-/** Points spiralling out from `from` without end, nearest first, each with how far out it is. */
-function* spiral(from: Point): Generator<SpiralStep> {
-  for (let step = 0; ; step++) {
-    const { x, y, out } = spiralStep(step)
-    yield { x: from.x + x, y: from.y + y, out }
-  }
-}
+/** The spiral as far out as a search has walked it, nearest first. */
+const SPIRAL: SpiralStep[] = []
 
-/** The spiral as far as UNCOVER_REACH_PX, worked out once: every covered disc walks it. */
-const UNCOVER_STEPS: readonly SpiralStep[] = Array.from(
-  { length: Math.floor(squared(UNCOVER_REACH_PX / PLACE_STEP_PX)) + 1 },
-  (_, step) => spiralStep(step),
-)
+/** The spiral's nth point, worked out once: every search walks the same spiral. */
+const spiralAt = (step: number): SpiralStep => (SPIRAL[step] ??= spiralStep(step))
 
 /** Whether a spot is within 2 x LINK_DISTANCE_PX of the box around some nodes' centres. */
 const isNear = (nodes: readonly SimNode[]): ((spot: Point) => boolean) => {
@@ -359,6 +353,86 @@ interface Placing {
   readonly zoomWith: ((box: Bounds) => number) | null
 }
 
+/** The nodes a newcomer keeps clear of, and what its search has learned of them. */
+interface Around {
+  readonly survivors: readonly SimNode[]
+  /** Everything placed so far, survivors first. */
+  readonly placed: SimNode[]
+  /** `placed` again, by cell. */
+  readonly grid: Grid
+  /** The survivors' centroid. */
+  readonly middle: Point
+  /**
+   * By where a search starts and what for: which spiral steps are taken. Nodes only join, so a
+   * taken spot stays taken, and a burst of workers under one parent tests each spot once.
+   */
+  readonly taken: Map<string, boolean[]>
+}
+
+/** A clear spot, how large the web fits with it (0: far from the survivors), how far off middle. */
+interface ClearSpot {
+  readonly spot: Point
+  readonly zoom: number
+  readonly off: number
+}
+
+/**
+ * Whether one of `clear` fits as large and is as near the middle. Kept out of `spotBy`'s loop,
+ * where V8 would allocate for the closure on every step.
+ */
+const isBeaten = (clear: readonly ClearSpot[], zoom: number, off: number): boolean =>
+  clear.some((c) => c.zoom >= zoom && c.off <= off)
+
+/** The clear spot for `node`, spiralling out from `from` (`placeNewcomers` has the ranking). */
+const spotBy = (
+  node: SimNode,
+  from: Point,
+  { survivors, placed, grid, middle, taken }: Around,
+  { dense, aspect, zoomWith }: Placing,
+): Point => {
+  const near = isNear(survivors)
+  const search = [from.x, from.y, node.depth, node.halfWidth, node.below].join()
+  const isTaken = taken.get(search) ?? []
+  taken.set(search, isTaken)
+  const there = { ...node }
+  const isHit = (other: SimNode): boolean => !areClear(there, other, dense)
+  // Footprints, and the name of a root that arrives late, reach past a cell's neighbours.
+  const byCell = dense && node.depth !== 0
+  // Clear spots none of which beats another on both counts; `zoom` is 0 far from the survivors.
+  const clear: ClearSpot[] = []
+  const bestZoom = zoomWith === null ? 1 : Infinity
+  let floor = 0
+  let limit = Infinity
+  // How near the middle the clear spots get, and how near those no spot can out-zoom do.
+  let least = Infinity
+  let leastAtBest = Infinity
+  for (let step = 0; ; step++) {
+    const { x, y, out } = spiralAt(step)
+    if (out > limit) break
+    // Written on every step: an array with holes is far slower to read.
+    if ((isTaken[step] ??= false)) continue
+    there.x = from.x + x
+    there.y = from.y + y
+    const off = fromMiddle(there, middle, aspect)
+    if (off >= leastAtBest) continue
+    const isBeside = near(there)
+    if (!isBeside && off >= least) continue
+    const zoom = isBeside ? (zoomWith?.(boundsOf([...placed, there])) ?? 1) : 0
+    if (zoom < floor || isBeaten(clear, zoom, off)) continue
+    if (byCell ? grid.some(there, isHit) : placed.some(isHit)) {
+      isTaken[step] = true
+      continue
+    }
+    if (limit === Infinity) limit = out * PLACE_SLACK
+    floor = Math.max(floor, zoom * (1 - PLACE_FIT_SLACK))
+    least = Math.min(least, off)
+    if (zoom >= bestZoom) leastAtBest = off
+    clear.push({ spot: { x: there.x, y: there.y }, zoom, off })
+  }
+  return clear.filter((c) => c.zoom >= floor).reduce((best, c) => (c.off < best.off ? c : best))
+    .spot
+}
+
 /**
  * Survivors kept, either look: each new node takes a clear spot (`areClear`) by its parent (the
  * survivors' centroid with none), parents before children: of those up to PLACE_SLACK times as far
@@ -370,37 +444,21 @@ interface Placing {
 const placeNewcomers = (
   nodes: readonly SimNode[],
   parentOf: ReadonlyMap<number, SimNode | undefined>,
-  centroid: Point,
-  { dense, aspect, zoomWith }: Placing,
+  middle: Point,
+  placing: Placing,
 ): void => {
   const survivors = nodes.filter((n) => n.fx !== undefined)
-  const near = isNear(survivors)
   const placed = [...survivors]
+  const around: Around = { survivors, placed, grid: gridOf(placed), middle, taken: new Map() }
   const newcomers = nodes.filter((n) => n.fx === undefined).sort((a, b) => a.depth - b.depth)
   for (const node of newcomers) {
     const parent = parentOf.get(node.id)
-    const from = parent !== undefined && placed.includes(parent) ? parent : centroid
-    // Clear spots none of which beats another on both counts; `zoom` is 0 far from the survivors.
-    const clear: { readonly spot: Point; readonly zoom: number; readonly off: number }[] = []
-    let floor = 0
-    let limit = Infinity
-    for (const spot of spiral(from)) {
-      if (spot.out > limit) break
-      const there = { ...node, x: spot.x, y: spot.y }
-      const zoom = near(spot) ? (zoomWith?.(boundsOf([...placed, there])) ?? 1) : 0
-      const off = fromMiddle(spot, centroid, aspect)
-      if (zoom < floor || clear.some((c) => c.zoom >= zoom && c.off <= off)) continue
-      if (!placed.every((other) => areClear(there, other, dense))) continue
-      if (limit === Infinity) limit = spot.out * PLACE_SLACK
-      floor = Math.max(floor, zoom * (1 - PLACE_FIT_SLACK))
-      clear.push({ spot, zoom, off })
-    }
-    const { spot } = clear
-      .filter((c) => c.zoom >= floor)
-      .reduce((best, c) => (c.off < best.off ? c : best))
+    const from = parent !== undefined && placed.includes(parent) ? parent : middle
+    const spot = spotBy(node, from, around, placing)
     node.x = spot.x
     node.y = spot.y
     placed.push(node)
+    around.grid.add(node)
   }
 }
 
@@ -421,34 +479,36 @@ interface Grid {
   readonly some: (at: Point, test: (other: SimNode) => boolean) => boolean
 }
 
+/** The key of the hit-test cell a spot is in. */
+const cellKey = ({ x, y }: Point): number =>
+  Math.floor(x / GRID_CELL_PX) * GRID_ROW + Math.floor(y / GRID_CELL_PX)
+
 const gridOf = (nodes: readonly SimNode[]): Grid => {
   // A root's name reaches past any cell, so roots are always asked.
-  const roots = nodes.filter((n) => n.depth === 0)
+  const roots: SimNode[] = []
   const cells = new Map<number, SimNode[]>()
-  const cell = (at: number): number => Math.floor(at / GRID_CELL_PX)
-  // One number per cell; islands are far narrower than the 2 ** 20 cells a row holds.
-  const keyOf = (x: number, y: number): number => x * 2 ** 20 + y
   const add = (node: SimNode): void => {
-    const key = keyOf(cell(node.x), cell(node.y))
+    if (node.depth === 0) {
+      roots.push(node)
+      return
+    }
+    const key = cellKey(node)
     cells.set(key, [...(cells.get(key) ?? []), node])
   }
-  nodes.filter((n) => n.depth !== 0).forEach(add)
+  nodes.forEach(add)
   return {
     add,
     remove: (node) => {
-      const key = keyOf(cell(node.x), cell(node.y))
+      const key = cellKey(node)
       cells.set(
         key,
         (cells.get(key) as SimNode[]).filter((n) => n !== node),
       )
     },
     some: (at, test) => {
-      const x = cell(at.x)
-      const y = cell(at.y)
-      return (
-        roots.some(test) ||
-        NEIGHBOUR_CELLS.some((by) => cells.get(keyOf(x + by.x, y + by.y))?.some(test) ?? false)
-      )
+      if (roots.some(test)) return true
+      const key = cellKey(at)
+      return NEIGHBOUR_KEYS.some((by) => cells.get(key + by)?.some(test) ?? false)
     },
   }
 }
@@ -524,8 +584,9 @@ const uncover = (
       least = growth
     }
     const reach = Math.sqrt(squared(box.width) + squared(box.height))
-    for (const { x, y, out } of UNCOVER_STEPS) {
-      if (least === 0 || out > reach) break
+    const far = Math.min(reach, UNCOVER_REACH_PX)
+    for (let step = 0; least > 0 && spiralAt(step).out <= far; step++) {
+      const { x, y } = spiralAt(step)
       if (forward && (x < 0 || y < 0)) continue
       offer(node.x + x, node.y + y)
     }
