@@ -275,6 +275,9 @@ enum Phase {
 enum Fail {
     /// Twitch no longer accepts them: where forgetting them put us.
     Revoked(Phase),
+    /// The store refused the rotated pair, now in `Worker::unsaved`. It ends
+    /// the session on every path, so the failure shows and the save is retried.
+    Unsaved(String),
     Error(String),
 }
 
@@ -282,7 +285,7 @@ impl From<Fail> for Phase {
     fn from(fail: Fail) -> Self {
         match fail {
             Fail::Revoked(phase) => phase,
-            Fail::Error(message) => Phase::Unavailable(message),
+            Fail::Unsaved(message) | Fail::Error(message) => Phase::Unavailable(message),
         }
     }
 }
@@ -558,8 +561,7 @@ impl Worker<'_> {
 
     /// Swap `tokens` for fresh ones and save them. The refresh token is one-time,
     /// so the fresh pair is taken first: a save that fails keeps it in `unsaved`
-    /// for the retry instead of falling back to the spent one in the store, and
-    /// one that succeeds drops an older pair still kept there.
+    /// for the retry instead of falling back to the spent one in the store.
     fn refresh(&self, tokens: &mut Tokens) -> Result<(), Fail> {
         let request = auth::refresh_request(&self.client_id, &tokens.refresh);
         match self.call(&request).and_then(|r| auth::parse_refresh(&r)) {
@@ -567,7 +569,7 @@ impl Worker<'_> {
                 *tokens = fresh;
                 let saved = self.store.save(tokens);
                 *self.unsaved.borrow_mut() = saved.is_err().then(|| tokens.clone());
-                saved.map_err(Fail::Error)
+                saved.map_err(Fail::Unsaved)
             }
             Ok(Refreshed::Revoked) => Err(self.revoked()),
             Err(message) => Err(Fail::Error(message)),
@@ -603,7 +605,8 @@ impl Worker<'_> {
     }
 
     /// Read the viewer count; a failed poll keeps the last one until
-    /// `VIEWER_POLL_FAILURES` in a row clear it.
+    /// `VIEWER_POLL_FAILURES` in a row clear it. Only revoked tokens or a
+    /// refused save are an error.
     fn viewers(&mut self, tokens: &mut Tokens, user_id: &str) -> Result<(), Fail> {
         let read = self
             .authed(tokens, |access| {
@@ -615,7 +618,7 @@ impl Worker<'_> {
                 self.viewer_failures = 0;
                 viewers
             }
-            Err(fail @ Fail::Revoked(_)) => return Err(fail),
+            Err(fail @ (Fail::Revoked(_) | Fail::Unsaved(_))) => return Err(fail),
             Err(Fail::Error(_)) => {
                 self.viewer_failures = self.viewer_failures.saturating_add(1);
                 if self.viewer_failures < VIEWER_POLL_FAILURES {
@@ -708,14 +711,16 @@ impl Worker<'_> {
                 let now = Instant::now();
                 if now >= next_viewers {
                     next_viewers = now + self.timing.viewers_every;
-                    if let Err(Fail::Revoked(phase)) = self.viewers(&mut tokens, &user.user_id) {
-                        return Some(phase);
+                    if let Err(fail) = self.viewers(&mut tokens, &user.user_id) {
+                        return Some(fail.into());
                     }
                 }
                 if now >= next_validate {
                     next_validate = now + self.timing.validate_every;
-                    if let Err(Fail::Revoked(phase)) = self.validate(&mut tokens) {
-                        return Some(phase);
+                    match self.validate(&mut tokens) {
+                        // One that got no answer waits for the next.
+                        Ok(_) | Err(Fail::Error(_)) => {}
+                        Err(fail) => return Some(fail.into()),
                     }
                 }
                 let spent = now.elapsed();
@@ -1449,6 +1454,55 @@ mod tests {
         );
     }
 
+    /// Reject the access token on `route`, which the worker calls on a timer
+    /// during a live session, while the store refuses the rotated pair: the
+    /// failure is shown, and the pair is saved on the retry with the session
+    /// never having failed. `ok` is the route's reply once refreshed.
+    fn assert_a_failed_save_is_shown_and_retried(rig: &Rig, route: &str, ok: &str) {
+        let conn = rig.welcome("synthetic-session");
+        rig.until_requests(SUBSCRIPTIONS_URL, SUBS);
+        rig.until_auth(&signed_in());
+        rig.store.fail_saves(Some("synthetic store full"));
+        rig.http.set(REFRESH, 200, &token_body(2));
+        rig.http.set(route, 401, "");
+        rig.until_auth(&Auth::Unavailable {
+            message: "synthetic store full".into(),
+        });
+        rig.until_closed(&conn);
+        assert_eq!(rig.store.tokens(), Some(tokens(1)));
+
+        rig.http.set(route, 200, ok);
+        rig.store.fail_saves(None);
+        let _next = rig.welcome("synthetic-session-2");
+        rig.until_auth(&signed_in());
+        assert_eq!(rig.store.tokens(), Some(tokens(2)));
+        // The spent refresh token is never sent again.
+        assert_eq!(rig.http.count(REFRESH), 1);
+        let validate = rig.http.requests(VALIDATE_URL).pop().unwrap();
+        assert_eq!(
+            validate.header_value("Authorization"),
+            Some("OAuth synthetic-access-2")
+        );
+    }
+
+    #[test]
+    fn a_failed_save_during_a_viewer_poll_is_shown_and_retried() {
+        let rig = Rig::signed_in(Timing {
+            viewers_every: Duration::from_millis(30),
+            ..patient()
+        });
+        assert_a_failed_save_is_shown_and_retried(&rig, STREAMS_URL, OFFLINE);
+    }
+
+    #[test]
+    fn a_failed_save_during_the_hourly_validate_is_shown_and_retried() {
+        let rig = Rig::signed_in(Timing {
+            validate_every: Duration::from_millis(30),
+            ..patient()
+        });
+        assert_a_failed_save_is_shown_and_retried(&rig, VALIDATE_URL, USER);
+    }
+
     #[test]
     fn a_pair_whose_save_failed_never_replaces_a_newer_saved_one() {
         let http = FakeHttp::new();
@@ -1462,13 +1516,19 @@ mod tests {
         store.fail_saves(Some("synthetic store full"));
         let rig = Rig::with(Some("synthetic-client"), store, http, patient());
         // The first viewer poll, before the welcome is read, refreshes to pair 2,
-        // which the store refuses; the session goes on with it.
-        let conn = rig.welcome("synthetic-session");
-        rig.until_requests(SUBSCRIPTIONS_URL, SUBS);
+        // which the store refuses; the retry saves it.
+        let dropped = rig.es.accept();
+        rig.until_auth(&Auth::Unavailable {
+            message: "synthetic store full".into(),
+        });
+        rig.until_closed(&dropped);
         assert_eq!(rig.http.count(REFRESH), 1);
         assert_eq!(rig.store.tokens(), Some(tokens(1)));
-        // The revocation refreshes to pair 3, which is saved; then the session fails.
         rig.store.fail_saves(None);
+        let conn = rig.welcome("synthetic-session");
+        rig.until_auth(&signed_in());
+        assert_eq!(rig.store.tokens(), Some(tokens(2)));
+        // The revocation refreshes to pair 3, which is saved; then the session fails.
         rig.es.refuse(Some("synthetic refused"));
         conn.send(
             json!({"metadata":{"message_type":"revocation"},
