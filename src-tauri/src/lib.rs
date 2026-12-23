@@ -284,14 +284,16 @@ pub fn run() {
         .expect("error while building edge-deck")
         .run(|app, event| {
             if let tauri::RunEvent::Exit = event {
+                // First: it may still have tokens to save, and a Windows shutdown
+                // can kill the app while a later stop waits out a `gh` run.
+                if let Some(twitch) = app.try_state::<twitch::Twitch>() {
+                    twitch.stop();
+                }
                 if let Some(watcher) = app.try_state::<Watcher>() {
                     watcher.stop();
                 }
                 if let Some(refresher) = app.try_state::<Refresher>() {
                     refresher.stop();
-                }
-                if let Some(twitch) = app.try_state::<twitch::Twitch>() {
-                    twitch.stop();
                 }
                 if let Some(restorer) = app.try_state::<cursor::Restorer>() {
                     restorer.stop();
