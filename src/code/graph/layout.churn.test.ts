@@ -254,6 +254,25 @@ describe('a survivor that would now be covered', () => {
     expect(movesOf(roomy, layout?.positions ?? new Map())).toEqual([])
   })
 
+  it('re-hangs a whole session of 400 at once without freezing the window', () => {
+    // Every worker comes to hang under the root, so most discs grow onto a neighbour.
+    const nested = tree('s-1', 400, 2)
+    const previous = positionsOf(layoutWeb([islandOf(nested)], { dense: true }))
+    const flat = nested.members.map((m) => (m.parent === null ? m : { ...m, parent: 1 }))
+    const island = islandOf({ id: 's-1', members: flat })
+    const start = performance.now()
+    const layouts = layoutWeb([island], { dense: true, previous })
+    // About 0.1 s; a search of the whole island by each covered disc took 29 s. The bound is loose
+    // so that a slow machine under coverage still passes.
+    expect(performance.now() - start).toBeLessThan(3000)
+    expect(covered([island], layouts)).toEqual([])
+    const moves = movesOf(previous, positionsOf(layouts))
+    expect(moves.length).toBeGreaterThan(200)
+    expect(Math.min(...moves.flatMap((m) => [m.dx, m.dy]))).toBeGreaterThanOrEqual(0)
+    // The moved discs fill the island's edges: a line of them would fit far smaller.
+    expect(denseFitZoom(layouts)).toBeGreaterThanOrEqual(0.23)
+  }, 60_000)
+
   it("moves out from under a root's name that got longer, right or down", () => {
     // A cloud root named "ab" is as wide as its "blocked" tag, 240; a longer title takes 288.
     const session = tree('s-1', 26, 25)
