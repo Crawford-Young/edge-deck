@@ -75,8 +75,8 @@ pub struct Deps {
     pub http: Http,
     pub connect: Connect,
     pub store: Box<dyn TokenStore>,
-    /// Remembers a sign-out the store refused across restarts.
-    pub mark: Box<dyn SignOutMark>,
+    /// Remembers an unfinished sign-out across restarts.
+    pub mark: Arc<dyn SignOutMark>,
     /// Wall-clock milliseconds, for timestamps the webview shows.
     pub now_ms: Box<dyn Fn() -> i64 + Send>,
     pub timing: Timing,
@@ -116,6 +116,9 @@ impl Shared {
 pub struct Twitch {
     shared: Arc<Shared>,
     worker: Mutex<Option<JoinHandle<()>>>,
+    /// The worker's, for a stop with a sign-out waiting; `None` when not
+    /// configured.
+    mark: Option<Arc<dyn SignOutMark>>,
 }
 
 impl Twitch {
@@ -127,7 +130,7 @@ impl Twitch {
     {
         // Read the store before the thread starts, so no saved tokens reads
         // signed-out at once and saved ones read checking until they validate.
-        // A sign-out the store refused before a restart is retried instead.
+        // A sign-out left unfinished before a restart is finished instead.
         let first = deps.client_id.as_ref().map(|_| {
             if deps.mark.is_set() {
                 forget(deps.store.as_ref(), deps.mark.as_ref())
@@ -148,6 +151,7 @@ impl Twitch {
             control: Mutex::new(Control::default()),
             wake: Condvar::new(),
         });
+        let mark = first.is_some().then(|| Arc::clone(&deps.mark));
         let worker_shared = Arc::clone(&shared);
         let worker = thread::Builder::new()
             .name("twitch".into())
@@ -156,6 +160,7 @@ impl Twitch {
         Self {
             shared,
             worker: Mutex::new(Some(worker)),
+            mark,
         }
     }
 
@@ -175,10 +180,22 @@ impl Twitch {
     }
 
     /// Ask the worker to stop and wait for it. Safe to call more than once.
-    /// An HTTP call in flight finishes (or times out) first, and rotated tokens
-    /// the store refused get one last save.
+    /// An HTTP call in flight finishes (or times out) first; then a waiting
+    /// sign-out is carried out, or rotated tokens the store refused get one
+    /// last save. The sign-out is marked before the wait, so the next start
+    /// finishes it if the app is killed meanwhile.
     pub fn stop(&self) {
-        lock(&self.shared.control).stopped = true;
+        {
+            // Marked under the lock: the worker can't take the sign-out, and
+            // clear the mark, before it is set.
+            let mut control = lock(&self.shared.control);
+            control.stopped = true;
+            if control.command == Some(Command::SignOut)
+                && let Some(mark) = &self.mark
+            {
+                let _ = mark.set();
+            }
+        }
         self.shared.wake.notify_all();
         if let Some(worker) = lock(&self.worker).take() {
             let _ = worker.join();
@@ -236,6 +253,14 @@ impl Shared {
         control.stopped || control.command == Some(Command::SignOut)
     }
 
+    /// Take a waiting sign-out, even once stopped; whether there was one.
+    fn take_sign_out(&self) -> bool {
+        lock(&self.control)
+            .command
+            .take_if(|command| *command == Command::SignOut)
+            .is_some()
+    }
+
     /// A stop or command already waiting, without blocking.
     fn poll(&self) -> Wake {
         self.wait(Some(Duration::ZERO))
@@ -274,7 +299,8 @@ enum Phase {
 
 /// Why a call that needs the tokens gave up.
 enum Fail {
-    /// Twitch no longer accepts them: where forgetting them put us.
+    /// Twitch no longer accepts them, or the user signed out during the call:
+    /// where forgetting them put us.
     Revoked(Phase),
     /// The store refused the rotated pair, now in `Worker::unsaved`. It ends
     /// the session on every path, so the failure shows and the save is retried.
@@ -298,7 +324,7 @@ struct Worker<'a> {
     http: Http,
     connect: Connect,
     store: Box<dyn TokenStore>,
-    mark: Box<dyn SignOutMark>,
+    mark: Arc<dyn SignOutMark>,
     now_ms: Box<dyn Fn() -> i64 + Send>,
     timing: Timing,
     /// Consecutive errors, for the backoff; reset once a session has held for
@@ -396,7 +422,7 @@ fn work(shared: &Shared, deps: Deps, first: Option<Phase>, sink: &dyn Fn(TwitchS
     while let Some(next) = worker.step(phase) {
         phase = next;
     }
-    worker.save_unsaved();
+    worker.finish();
 }
 
 impl Worker<'_> {
@@ -458,14 +484,13 @@ impl Worker<'_> {
         phase
     }
 
-    /// The last try, on the way out, to save a rotated pair the store refused:
-    /// the pair dies with this thread, and the store's is spent. Not over a
-    /// sign-out still waiting, which would have dropped it.
-    fn save_unsaved(&self) {
-        if lock(&self.shared.control).command == Some(Command::SignOut) {
-            return;
-        }
-        if let Some(tokens) = self.unsaved.take() {
+    /// On the way out: carry out a sign-out still waiting, else try one last
+    /// time to save a rotated pair the store refused, which dies with this
+    /// thread while the store's is spent. Neither calls Twitch.
+    fn finish(&self) {
+        if self.shared.take_sign_out() {
+            self.sign_out();
+        } else if let Some(tokens) = self.unsaved.take() {
             let _ = self.store.save(&tokens);
         }
     }
@@ -549,6 +574,10 @@ impl Worker<'_> {
             }
             let poll = auth::poll_request(&self.client_id, &device.device_code);
             match self.call(&poll).and_then(|r| auth::parse_poll(&r)) {
+                // Signed out while Twitch answered: the new tokens are dropped.
+                Ok(Poll::Granted(_)) if self.shared.take_sign_out() => {
+                    return Some(self.sign_out());
+                }
                 Ok(Poll::Granted(tokens)) => {
                     self.unsaved.take();
                     return Some(match self.store.save(&tokens) {
@@ -575,10 +604,14 @@ impl Worker<'_> {
 
     /// Swap `tokens` for fresh ones and save them. The refresh token is one-time,
     /// so the fresh pair is taken first: a save that fails keeps it in `unsaved`
-    /// for the retry instead of falling back to the spent one in the store.
+    /// for the retry instead of falling back to the spent one in the store. A
+    /// sign-out that arrived during the call drops the pair instead.
     fn refresh(&self, tokens: &mut Tokens) -> Result<(), Fail> {
         let request = auth::refresh_request(&self.client_id, &tokens.refresh);
         match self.call(&request).and_then(|r| auth::parse_refresh(&r)) {
+            Ok(Refreshed::Tokens(_)) if self.shared.take_sign_out() => {
+                Err(Fail::Revoked(self.sign_out()))
+            }
             Ok(Refreshed::Tokens(fresh)) => {
                 *tokens = fresh;
                 let saved = self.store.save(tokens);
@@ -1031,7 +1064,7 @@ mod tests {
                     http: wrap(http.transport()),
                     connect,
                     store: Box::new(store.clone()),
-                    mark: Box::new(mark.clone()),
+                    mark: Arc::new(mark.clone()),
                     now_ms: Box::new(|| NOW_MS),
                     timing,
                 },
@@ -1366,7 +1399,7 @@ mod tests {
                 }),
                 connect,
                 store: Box::new(MemoryStore::with(Some(tokens(1)))),
-                mark: Box::new(MemoryMark::default()),
+                mark: Arc::new(MemoryMark::default()),
                 now_ms: Box::new(|| NOW_MS),
                 timing: fast(),
             },
@@ -1495,17 +1528,110 @@ mod tests {
         assert_eq!(rig.store.tokens(), Some(tokens(2)));
     }
 
-    #[test]
-    fn stop_never_saves_a_refused_pair_over_a_waiting_sign_out() {
-        let rig = unsaved_pair();
+    /// A sign-out and a stop that both land before the worker wakes.
+    fn sign_out_and_stop(rig: &Rig) {
         {
-            // Both land before the worker wakes, as when a call holds it up.
             let mut control = lock(&rig.twitch.shared.control);
             control.command = Some(Command::SignOut);
             control.stopped = true;
         }
         rig.twitch.stop();
+    }
+
+    #[test]
+    fn stop_drops_a_refused_pair_for_a_waiting_sign_out() {
+        let rig = unsaved_pair();
+        sign_out_and_stop(&rig);
+        assert_eq!(rig.store.tokens(), None);
+        assert!(!rig.mark.is_set());
+    }
+
+    #[test]
+    fn a_sign_out_waiting_at_stop_without_a_client_id_touches_nothing() {
+        let rig = Rig::start(None, Some(tokens(1)), fast());
+        sign_out_and_stop(&rig);
+        assert_eq!(rig.store.calls(), 0);
+        assert_eq!(rig.mark.calls(), 0);
+    }
+
+    /// Sign out, then stop, while a call is in flight; `release` lets the call
+    /// answer once the stop is waiting for it.
+    fn sign_out_and_stop_mid_call(rig: &Rig, release: &Sender<()>) {
+        rig.twitch.sign_out();
+        let twitch = &rig.twitch;
+        thread::scope(|scope| {
+            scope.spawn(|| twitch.stop());
+            let deadline = Instant::now() + WAIT;
+            while !lock(&twitch.shared.control).stopped {
+                assert!(Instant::now() < deadline, "never asked to stop");
+                thread::sleep(POLL);
+            }
+            // Killed here, before the call answers, the next start still finishes it.
+            assert!(rig.mark.is_set());
+            release.send(()).unwrap();
+        });
+    }
+
+    #[test]
+    fn a_sign_out_waiting_behind_a_call_still_happens_on_stop() {
+        let (rig, release) = held_subscribe(1, patient());
+        let _conn = rig.welcome("synthetic-session");
+        rig.until_requests(SUBSCRIPTIONS_URL, 1);
+        let requests = rig.http.total();
+        sign_out_and_stop_mid_call(&rig, &release);
+        assert_eq!(rig.store.tokens(), None);
+        assert!(!rig.mark.is_set());
+        // It adds no call of its own to the exit.
+        assert_eq!(rig.http.total(), requests);
+    }
+
+    #[test]
+    fn a_sign_out_waiting_at_stop_that_the_store_refuses_leaves_its_mark() {
+        let (rig, release) = held_subscribe(1, patient());
+        let _conn = rig.welcome("synthetic-session");
+        rig.until_requests(SUBSCRIPTIONS_URL, 1);
+        rig.store.fail_clears(Some("synthetic store locked"));
+        sign_out_and_stop_mid_call(&rig, &release);
         assert_eq!(rig.store.tokens(), Some(tokens(1)));
+        assert!(rig.mark.is_set());
+    }
+
+    #[test]
+    fn a_refresh_that_answers_after_a_sign_out_saves_nothing() {
+        let http = FakeHttp::new();
+        http.reply(VALIDATE_URL, 401, "");
+        http.reply(REFRESH, 200, &token_body(2));
+        let (rig, release) = held(
+            REFRESH,
+            1,
+            MemoryStore::with(Some(tokens(1))),
+            http,
+            stalled(),
+        );
+        rig.until_requests(REFRESH, 1);
+        sign_out_and_stop_mid_call(&rig, &release);
+        assert_eq!(rig.store.tokens(), None);
+        assert!(!rig.mark.is_set());
+        // The load at start and the delete: pair 2 was never saved, nor used.
+        assert_eq!(rig.store.calls(), 2);
+        assert_eq!(rig.http.total(), 2);
+        assert_eq!(rig.es.attempts(), 0);
+    }
+
+    #[test]
+    fn a_grant_that_answers_after_a_sign_out_saves_nothing() {
+        let http = FakeHttp::new();
+        http.reply(DEVICE_URL, 200, DEVICE);
+        http.reply(DEVICE_GRANT, 200, &token_body(1));
+        let (rig, release) = held(DEVICE_GRANT, 1, MemoryStore::default(), http, stalled());
+        rig.twitch.sign_in();
+        rig.until_requests(DEVICE_GRANT, 1);
+        sign_out_and_stop_mid_call(&rig, &release);
+        assert_eq!(rig.store.tokens(), None);
+        assert!(!rig.mark.is_set());
+        assert_eq!(rig.store.calls(), 2);
+        assert_eq!(rig.http.total(), 2);
+        assert_eq!(rig.es.attempts(), 0);
     }
 
     #[test]
@@ -2542,20 +2668,33 @@ mod tests {
     /// Signed in, the `nth` subscription call not answering until the test
     /// releases it.
     fn held_subscribe(nth: usize, timing: Timing) -> (Rig, Sender<()>) {
-        let (release, held) = mpsc::channel::<()>();
         let http = FakeHttp::new();
         http.reply(VALIDATE_URL, 200, USER);
         http.reply(STREAMS_URL, 200, OFFLINE);
         http.reply(SUBSCRIPTIONS_URL, 202, "{}");
+        let store = MemoryStore::with(Some(tokens(1)));
+        held(SUBSCRIPTIONS_URL, nth, store, http, timing)
+    }
+
+    /// Started on `store` and `http`, the `nth` call to `route` not answering
+    /// until the test releases it.
+    fn held(
+        route: &'static str,
+        nth: usize,
+        store: MemoryStore,
+        http: FakeHttp,
+        timing: Timing,
+    ) -> (Rig, Sender<()>) {
+        let (release, held) = mpsc::channel::<()>();
         let rig = Rig::wrapped(
             Some("synthetic-client"),
-            MemoryStore::with(Some(tokens(1))),
+            store,
             MemoryMark::default(),
             http,
             |inner| {
                 let mut calls = 0;
-                let gate = Mutex::new(move |url: &str| {
-                    if url == SUBSCRIPTIONS_URL {
+                let gate = Mutex::new(move |called: &str| {
+                    if called == route {
                         calls += 1;
                         if calls == nth {
                             let _ = held.recv_timeout(WAIT);
