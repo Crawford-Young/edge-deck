@@ -866,6 +866,8 @@ impl Worker<'_> {
                     Wake::Command(Command::SignOut) => return Some(self.sign_out()),
                     Wake::Command(Command::SignIn) | Wake::Timeout => {}
                 }
+                // The count was cleared: don't wait out the poll interval.
+                next_viewers = Instant::now();
             }
         }
     }
@@ -1736,10 +1738,37 @@ mod tests {
         );
     }
 
+    /// Signed in to a live stream, the count scripted before the first poll.
+    fn watched(timing: Timing) -> Rig {
+        let http = FakeHttp::new();
+        http.reply(VALIDATE_URL, 200, USER);
+        http.reply(STREAMS_URL, 200, &live(37));
+        http.reply(SUBSCRIPTIONS_URL, 202, "{}");
+        let store = MemoryStore::with(Some(tokens(1)));
+        Rig::with(Some("synthetic-client"), store, http, timing)
+    }
+
+    #[test]
+    fn the_viewer_count_is_read_again_at_once_after_a_session_ends_early() {
+        // Neither the next scheduled poll nor a held session comes in this test.
+        let rig = watched(Timing {
+            stable_after: Duration::from_secs(3600),
+            ..fast()
+        });
+        let conn = rig.welcome("synthetic-session");
+        rig.until_requests(SUBSCRIPTIONS_URL, SUBS);
+        rig.until("viewers", |s| s.viewers == Some(37));
+        drop(conn);
+        rig.until("cleared", |s| s.viewers.is_none());
+        let _again = rig.welcome("synthetic-session-2");
+        rig.until("signed in with viewers", |s| {
+            s.auth == signed_in() && s.viewers == Some(37)
+        });
+    }
+
     #[test]
     fn the_viewer_count_clears_when_twitch_auth_leaves_signed_in() {
-        let rig = Rig::signed_in(fast());
-        rig.http.set(STREAMS_URL, 200, &live(37));
+        let rig = watched(fast());
         let conn = rig.welcome("synthetic-session");
         rig.until_requests(SUBSCRIPTIONS_URL, SUBS);
         rig.until("viewers", |s| s.viewers == Some(37));
