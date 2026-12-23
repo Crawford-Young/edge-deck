@@ -549,7 +549,11 @@ mod tests {
         assert_eq!(next(&rx), streaming(false));
         assert_eq!(watcher.current(), streaming(false));
 
-        // Later news on the same connection does not bring it back.
+        // Later news on the same connection does not bring it back, nor do
+        // samples that disagree about the output just after it ended.
+        fake::stream_status(&mut c, &read[2], true);
+        fake::stream_status(&mut c, &read[2], false);
+        assert_quiet(&rx);
         fake::event(
             &mut c,
             "CurrentProgramSceneChanged",

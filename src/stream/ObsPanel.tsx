@@ -314,10 +314,11 @@ function ConnectedPanel({ obs }: { obs: ObsState }) {
       title="OBS"
       count={<Status obs={obs} />}
       footer={
-        <>
-          {streamFlags(obs).dropped && <DropAlarm />}
-          {message !== null && <CommandAlert>{message}</CommandAlert>}
-        </>
+        streamFlags(obs).dropped ? (
+          <DropAlarm message={message} />
+        ) : (
+          message !== null && <CommandAlert>{message}</CommandAlert>
+        )
       }
     >
       <Controls obs={obs} run={run} />

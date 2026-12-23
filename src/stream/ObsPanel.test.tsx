@@ -717,7 +717,9 @@ describe('ObsPanel', () => {
 
     it.each(states)('is announced and dismissed by touch while %s', (_, state) => {
       const { region, rerender } = show(state)
-      expect(within(region).getByRole('alert')).toHaveTextContent('Stream dropped')
+      expect(within(region).getByRole('alert')).toHaveTextContent(
+        /^Stream dropped\s*It ended and no stop was seen\.$/,
+      )
       const dismiss = within(region).getByRole('button', { name: 'Dismiss' })
       expect(dismiss.className).toMatch(TOUCH)
       fireEvent.click(dismiss)
@@ -739,7 +741,9 @@ describe('ObsPanel', () => {
       const { region } = show(live({ streamDropped: true, refusal: 'Synthetic refusal' }))
       expect(within(region).getByRole('button', { name: 'Start stream' })).toBeEnabled()
       expect(within(region).getAllByRole('alert')).toHaveLength(2)
-      expect(within(region).getByText('Synthetic refusal')).toBeInTheDocument()
+      // Beside Dismiss, not under it: a line more would push the outputs out of view.
+      const row = within(region).getByRole('button', { name: 'Dismiss' }).parentElement
+      expect(row).toContainElement(within(region).getByText('Synthetic refusal'))
     })
 
     it('says why a dismissal failed', async () => {
