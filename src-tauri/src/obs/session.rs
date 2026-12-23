@@ -5,9 +5,10 @@
 use std::io::ErrorKind;
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};
 use std::sync::mpsc::Receiver;
+use std::thread;
 use std::time::Instant;
 
-use tungstenite::{Message, WebSocket};
+use tungstenite::{HandshakeError, Message, WebSocket};
 
 use super::config::Settings;
 use super::model::Model;
@@ -60,14 +61,17 @@ pub fn run(
     report(Update::Connecting);
     let began = Instant::now();
     let deadline = began + timing.identify_timeout;
-    let Some(mut ws) = open(stream, settings.port, timing) else {
-        return Outcome::Ended;
+    let mut ws = match open(stream, settings.port, timing, stop, deadline) {
+        Ok(ws) => ws,
+        Err(outcome) => return outcome,
     };
     // Commands queued for an earlier connection are stale.
     while commands.try_recv().is_ok() {}
     let mut model: Option<Model> = None;
     let mut next_sample = began;
-    let mut last_heard = began;
+    // When the oldest sample OBS has sent nothing since went out. Not the time
+    // it was last heard: a system sleep makes that old with nothing owed.
+    let mut owed_since: Option<Instant> = None;
     // OBS was not ready for a read: redo them all with the next sample.
     let mut reread = false;
     loop {
@@ -84,6 +88,7 @@ pub fn run(
                     protocol::health_requests()
                 });
                 next_sample = now + timing.stats_interval;
+                owed_since.get_or_insert(now);
             }
             let now_ms = now.duration_since(began).as_millis() as u64;
             for command in commands.try_iter() {
@@ -100,7 +105,7 @@ pub fn run(
         }
         let received = ws.read();
         if received.is_ok() {
-            last_heard = Instant::now();
+            owed_since = None;
         }
         let replies = match received {
             Ok(Message::Text(text)) => {
@@ -141,9 +146,9 @@ pub fn run(
             Err(tungstenite::Error::Io(e))
                 if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) =>
             {
-                // Checked only once nothing is waiting to be read, so news that
-                // arrived while this thread was held up still counts.
-                if model.is_some() && last_heard.elapsed() >= timing.silence_limit {
+                // Checked only once nothing is waiting to be read, so an answer
+                // that arrived while this thread was held up still counts.
+                if owed_since.is_some_and(|since| since.elapsed() >= timing.silence_limit) {
                     return Outcome::Ended;
                 }
                 Vec::new()
@@ -156,16 +161,39 @@ pub fn run(
     }
 }
 
-/// WebSocket handshake under the identify timeout, then switch reads to the
-/// short poll interval so a stop request or a command is noticed promptly.
-fn open(stream: TcpStream, port: u16, timing: &Timing) -> Option<Socket> {
+/// WebSocket handshake, given up on at `deadline` or on a stop request, then
+/// reads on the short poll interval so a stop or a command is noticed promptly.
+fn open(
+    stream: TcpStream,
+    port: u16,
+    timing: &Timing,
+    stop: &dyn Fn() -> bool,
+    deadline: Instant,
+) -> Result<Socket, Outcome> {
+    let ended = |_| Outcome::Ended;
     stream
-        .set_read_timeout(Some(timing.identify_timeout))
-        .ok()?;
-    stream
-        .set_write_timeout(Some(timing.identify_timeout))
-        .ok()?;
-    let (ws, _) = tungstenite::client(format!("ws://127.0.0.1:{port}"), stream).ok()?;
-    ws.get_ref().set_read_timeout(Some(timing.poll)).ok()?;
-    Some(ws)
+        .set_read_timeout(Some(timing.poll))
+        .and_then(|()| stream.set_write_timeout(Some(timing.identify_timeout)))
+        // Not a short read timeout: Windows reports that as `TimedOut`, and
+        // tungstenite can resume a handshake only after `WouldBlock`.
+        .and_then(|()| stream.set_nonblocking(true))
+        .map_err(ended)?;
+    let mut attempt = tungstenite::client(format!("ws://127.0.0.1:{port}"), stream);
+    loop {
+        match attempt {
+            Ok((ws, _)) => {
+                ws.get_ref().set_nonblocking(false).map_err(ended)?;
+                return Ok(ws);
+            }
+            Err(HandshakeError::Failure(_)) => return Err(Outcome::Ended),
+            Err(HandshakeError::Interrupted(_)) if stop() => return Err(Outcome::Stopped),
+            Err(HandshakeError::Interrupted(_)) if Instant::now() >= deadline => {
+                return Err(Outcome::Ended);
+            }
+            Err(HandshakeError::Interrupted(unfinished)) => {
+                thread::sleep(timing.poll);
+                attempt = unfinished.handshake();
+            }
+        }
+    }
 }

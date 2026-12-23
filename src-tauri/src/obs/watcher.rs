@@ -13,7 +13,8 @@ use super::{Command, Connection, ObsState};
 /// Timeouts, backoff and the health sample interval for the worker.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Timing {
-    /// Socket read timeout: how often the worker checks for a stop request or a command.
+    /// Socket read timeout and handshake retry: how often the worker checks for
+    /// a stop request or a command.
     pub poll: Duration,
     /// TCP connect timeout.
     pub connect_timeout: Duration,
@@ -25,8 +26,8 @@ pub struct Timing {
     pub backoff_max: Duration,
     /// How often a connected worker samples `GetStats` and `GetStreamStatus`.
     pub stats_interval: Duration,
-    /// How long an identified OBS may send nothing before the link counts as
-    /// lost. It owes an answer to every sample, so this spans several of them.
+    /// How long OBS may send nothing after a sample it owes an answer to before
+    /// the link counts as lost. Spans several samples.
     pub silence_limit: Duration,
 }
 
@@ -690,6 +691,31 @@ mod tests {
         assert!(!seen.contains(&Connection::Off), "{seen:?}");
     }
 
+    #[test]
+    fn a_read_that_outlasts_the_limit_is_not_silence_when_obs_owes_nothing() {
+        let obs = FakeObs::new();
+        // As after a system sleep: far more time passes in one read than OBS
+        // is allowed, with every request already answered.
+        let timing = Timing {
+            poll: Duration::from_secs(1),
+            silence_limit: Duration::from_millis(500),
+            ..watchful()
+        };
+        let (watcher, rx, _config) = start(Some(Settings::new(obs.port, None)), timing);
+        let mut c = obs.accept();
+        for request in handshake(&mut c, &rx) {
+            fake::respond(&mut c, &request, json!({"outputActive":false}));
+        }
+        for _ in 0..3 {
+            for request in fake::recv_n(&mut c, 2) {
+                fake::respond(&mut c, &request, json!({"outputActive":false}));
+            }
+        }
+        assert_eq!(watcher.current().connection, Connection::Connected);
+        let seen: Vec<_> = rx.try_iter().map(|s| s.connection).collect();
+        assert!(!seen.contains(&Connection::Off), "{seen:?}");
+    }
+
     /// Answer any read as an OBS whose full read is `read_state`.
     fn answer(c: &mut Client, request: &Value) {
         let data = match request["d"]["requestType"].as_str().unwrap() {
@@ -1029,6 +1055,44 @@ mod tests {
         // The worker is gone, so its sink is dropped and nothing more arrives.
         assert_eq!(rx.recv_timeout(WAIT), Err(RecvTimeoutError::Disconnected));
         watcher.stop();
+    }
+
+    #[test]
+    fn stop_interrupts_a_handshake_a_frozen_obs_never_answers() {
+        // Never accepted: the system opens the socket, OBS stays mute.
+        let obs = FakeObs::new();
+        let (watcher, rx, _config) = start(Some(Settings::new(obs.port, None)), Timing::default());
+        assert_eq!(next(&rx), only(Connection::Connecting));
+        let began = Instant::now();
+        watcher.stop();
+        assert!(
+            began.elapsed() < Duration::from_secs(2),
+            "{:?}",
+            began.elapsed()
+        );
+    }
+
+    #[test]
+    fn a_handshake_never_answered_times_out_then_retries() {
+        let obs = FakeObs::new();
+        let timing = Timing {
+            identify_timeout: Duration::from_millis(200),
+            ..fast()
+        };
+        let (_watcher, rx, _config) = start(Some(Settings::new(obs.port, None)), timing);
+        assert_eq!(next(&rx), only(Connection::Connecting));
+        assert_eq!(next(&rx), only(Connection::Off));
+        assert_eq!(next(&rx), only(Connection::Connecting));
+    }
+
+    #[test]
+    fn a_socket_dropped_in_the_handshake_is_off() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (_watcher, rx, _config) = start(Some(Settings::new(port, None)), fast());
+        drop(listener.accept().unwrap());
+        assert_eq!(next(&rx), only(Connection::Connecting));
+        assert_eq!(next(&rx), only(Connection::Off));
     }
 
     #[test]
