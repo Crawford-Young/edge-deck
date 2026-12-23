@@ -662,12 +662,13 @@ impl Worker<'_> {
                 Ok(socket) => socket,
                 Err(message) => return Some(Phase::Unavailable(message)),
             };
-            let mut welcomed_at: Option<Instant> = None;
+            let mut subscribed_at: Option<Instant> = None;
             let mut window = self.timing.welcome_timeout;
             let mut deadline = Instant::now() + window;
             // The socket a `session_reconnect` named, and when its welcome is due.
-            // The old socket keeps delivering until it welcomes, and is then read
-            // dry; the moved session keeps its subscriptions.
+            // The old socket keeps delivering until it welcomes (unless it closes
+            // first), and is then read dry; the moved session keeps its
+            // subscriptions.
             let mut moving: Option<(Box<dyn Socket>, Instant)> = None;
             let mut arrived: Option<Welcomed> = None;
             loop {
@@ -696,7 +697,7 @@ impl Worker<'_> {
                 if let Some((_, due)) = &mut moving {
                     *due += spent;
                 }
-                if welcomed_at.is_some_and(|at| at.elapsed() >= self.timing.stable_after) {
+                if subscribed_at.is_some_and(|at| at.elapsed() >= self.timing.stable_after) {
                     self.failures = 0;
                 }
                 if let Some((mut next, due)) = moving.take() {
@@ -729,7 +730,7 @@ impl Worker<'_> {
                     }
                 }
                 if Instant::now() >= deadline {
-                    if welcomed_at.is_some() {
+                    if subscribed_at.is_some() {
                         // Keepalive lapsed: the session is dead.
                         break;
                     }
@@ -754,7 +755,13 @@ impl Worker<'_> {
                 }
                 let text = match frame {
                     Frame::Idle | Frame::Control => continue,
-                    Frame::Closed if welcomed_at.is_some() => break,
+                    // The old socket closed first: the new welcome is still
+                    // awaited, and no keepalive is left to lapse before it is due.
+                    Frame::Closed if let Some((_, due)) = &moving => {
+                        deadline = *due + window;
+                        continue;
+                    }
+                    Frame::Closed if subscribed_at.is_some() => break,
                     Frame::Closed => {
                         return Some(Phase::Unavailable(
                             "EventSub closed before its welcome".into(),
@@ -762,7 +769,7 @@ impl Worker<'_> {
                     }
                     Frame::Text(text) => text,
                 };
-                if welcomed_at.is_some() {
+                if subscribed_at.is_some() {
                     deadline = Instant::now() + window;
                 }
                 match eventsub::parse(&text, (self.now_ms)()) {
@@ -781,7 +788,7 @@ impl Worker<'_> {
                             self.set_auth(signed_in.clone());
                         }
                         // Stability counts from here, not from the welcome.
-                        welcomed_at = Some(Instant::now());
+                        subscribed_at = Some(Instant::now());
                     }
                     EventSub::Notification(item) => {
                         self.shared.update(
@@ -814,7 +821,7 @@ impl Worker<'_> {
             }
             // The session ended. One that held reconnects at once; one that
             // ended sooner (a server that welcomes, then closes) backs off.
-            if welcomed_at.is_some_and(|at| at.elapsed() >= self.timing.stable_after) {
+            if subscribed_at.is_some_and(|at| at.elapsed() >= self.timing.stable_after) {
                 self.failures = 0;
             } else {
                 let delay = backoff(&self.timing, self.failures);
@@ -2235,9 +2242,9 @@ mod tests {
         ((es, dial), release)
     }
 
-    /// Signed in, the first subscription call not answering until the test
+    /// Signed in, the `nth` subscription call not answering until the test
     /// releases it.
-    fn held_subscribe(timing: Timing) -> (Rig, Sender<()>) {
+    fn held_subscribe(nth: usize, timing: Timing) -> (Rig, Sender<()>) {
         let (release, held) = mpsc::channel::<()>();
         let http = FakeHttp::new();
         http.reply(VALIDATE_URL, 200, USER);
@@ -2249,10 +2256,13 @@ mod tests {
             MemoryMark::default(),
             http,
             |inner| {
-                let mut first = true;
+                let mut calls = 0;
                 let gate = Mutex::new(move |url: &str| {
-                    if url == SUBSCRIPTIONS_URL && std::mem::take(&mut first) {
-                        let _ = held.recv_timeout(WAIT);
+                    if url == SUBSCRIPTIONS_URL {
+                        calls += 1;
+                        if calls == nth {
+                            let _ = held.recv_timeout(WAIT);
+                        }
                     }
                 });
                 Box::new(move |request| {
@@ -2348,8 +2358,160 @@ mod tests {
     }
 
     #[test]
+    fn an_old_socket_that_closes_first_still_waits_for_the_new_welcome() {
+        let rig = Rig::signed_in(patient());
+        let old = rig.welcome("synthetic-session");
+        rig.until_requests(SUBSCRIPTIONS_URL, SUBS);
+        rig.until_auth(&signed_in());
+        old.send(reconnect_to("wss://example.test/ws?moved=1"));
+        let moved = rig.es.accept();
+        old.send(follow("m1"));
+        drop(old);
+        rig.es.assert_none(QUIET);
+        moved.send(welcome("synthetic-session"));
+        moved.send(follow("m2"));
+        let state = rig.until("the follow on the new socket", |s| {
+            event_ids(s).contains(&"m2")
+        });
+        assert_eq!(event_ids(&state), ["m2", "m1"]);
+        assert_eq!(state.auth, signed_in());
+        assert_eq!(rig.es.attempts(), 2);
+        assert_eq!(rig.http.count(SUBSCRIPTIONS_URL), SUBS);
+    }
+
+    #[test]
+    fn a_closed_old_socket_has_no_keepalive_left_to_lapse() {
+        let rig = Rig::signed_in(Timing {
+            keepalive_slack: Duration::from_millis(200),
+            welcome_timeout: Duration::from_secs(5),
+            ..fast()
+        });
+        let old = rig.welcome("synthetic-session");
+        rig.until_requests(SUBSCRIPTIONS_URL, SUBS);
+        old.send(reconnect_to("wss://example.test/ws?moved=1"));
+        let moved = rig.es.accept();
+        drop(old);
+        // Twice the 300 ms keepalive window.
+        rig.es.assert_none(Duration::from_millis(600));
+        moved.send(welcome("synthetic-session"));
+        moved.send(follow("m1"));
+        rig.until("the follow on the new socket", |s| s.events.len() == 1);
+        assert_eq!(rig.es.attempts(), 2);
+        assert_eq!(rig.http.count(SUBSCRIPTIONS_URL), SUBS);
+    }
+
+    #[test]
+    fn a_new_socket_that_never_welcomes_after_the_old_one_closed_is_unavailable() {
+        let rig = Rig::signed_in(Timing {
+            keepalive_slack: Duration::from_secs(5),
+            welcome_timeout: Duration::from_millis(300),
+            ..stalled()
+        });
+        let old = rig.welcome("synthetic-session");
+        rig.until_requests(SUBSCRIPTIONS_URL, SUBS);
+        old.send(reconnect_to("wss://example.test/ws?moved=1"));
+        let _moved = rig.es.accept();
+        drop(old);
+        rig.until_auth(&Auth::Unavailable {
+            message: "EventSub sent no welcome".into(),
+        });
+        assert_eq!(rig.es.attempts(), 2);
+    }
+
+    #[test]
+    fn an_old_socket_closing_while_it_is_read_dry_still_switches() {
+        let (es, release) = held_dial();
+        let rig = Rig::signed_in_on(es, None, patient());
+        let old = rig.welcome("synthetic-session");
+        rig.until_requests(SUBSCRIPTIONS_URL, SUBS);
+        old.send(reconnect_to("wss://example.test/ws?moved=1"));
+        let moved = rig.es.accept();
+        // The new socket has welcomed; the old one delivers, then closes.
+        moved.send(welcome("synthetic-session"));
+        old.send(follow("m1"));
+        drop(old);
+        release.send(()).unwrap();
+        moved.send(follow("m2"));
+        let state = rig.until("the follow on the new socket", |s| {
+            event_ids(s).contains(&"m2")
+        });
+        assert_eq!(event_ids(&state), ["m2", "m1"]);
+        assert_eq!(rig.es.attempts(), 2);
+        assert_eq!(rig.http.count(SUBSCRIPTIONS_URL), SUBS);
+    }
+
+    /// A socket whose welcome takes `delay` to read.
+    struct SlowWelcome(Box<dyn Socket>, Duration);
+
+    impl Socket for SlowWelcome {
+        fn read(&mut self) -> Frame {
+            let frame = self.0.read();
+            if matches!(&frame, Frame::Text(text) if text.contains("session_welcome")) {
+                thread::sleep(self.1);
+            }
+            frame
+        }
+    }
+
+    #[test]
+    fn the_new_welcome_restarts_the_keepalive_window() {
+        let (es, connect) = FakeEventSub::new(POLL);
+        let dial: Connect = Box::new(move |url| {
+            let socket = connect(url)?;
+            Ok(if url.contains("moved") {
+                // Longer than the 300 ms left on the old socket's keepalive.
+                Box::new(SlowWelcome(socket, Duration::from_millis(600)))
+            } else {
+                socket
+            })
+        });
+        let timing = Timing {
+            keepalive_slack: Duration::from_millis(200),
+            welcome_timeout: Duration::from_secs(5),
+            ..fast()
+        };
+        let rig = Rig::signed_in_on((es, dial), None, timing);
+        let old = rig.welcome("synthetic-session");
+        rig.until_requests(SUBSCRIPTIONS_URL, SUBS);
+        old.send(reconnect_to("wss://example.test/ws?moved=1"));
+        let moved = rig.es.accept();
+        moved.send(welcome("synthetic-session"));
+        rig.until_closed(&old);
+        moved.send(follow("m1"));
+        rig.until("the follow on the new socket", |s| s.events.len() == 1);
+        assert_eq!(rig.es.attempts(), 2);
+        assert_eq!(rig.http.count(SUBSCRIPTIONS_URL), SUBS);
+    }
+
+    #[test]
+    fn a_sign_out_while_a_session_returns_from_an_outage_never_reads_signed_in() {
+        // Holds the first subscription call of the second session.
+        let (rig, release) = held_subscribe(SUBS + 1, patient());
+        let conn = rig.welcome("synthetic-session");
+        rig.until_auth(&signed_in());
+        rig.until_requests(SUBSCRIPTIONS_URL, SUBS);
+        rig.es.refuse(Some("synthetic refused"));
+        drop(conn);
+        rig.until("unavailable", |s| {
+            matches!(s.auth, Auth::Unavailable { .. })
+        });
+        rig.es.refuse(None);
+        let _next = rig.welcome("synthetic-session-2");
+        rig.until_requests(SUBSCRIPTIONS_URL, SUBS + 1);
+        rig.twitch.sign_out();
+        release.send(()).unwrap();
+        loop {
+            let state = rig.rx.recv_timeout(WAIT).expect("never signed out");
+            assert_ne!(state.auth, signed_in());
+            if state.auth == Auth::SignedOut {
+                break;
+            }
+        }
+    }
+
+    #[test]
     fn a_sign_out_while_subscribing_skips_the_remaining_calls() {
-        let (rig, release) = held_subscribe(patient());
+        let (rig, release) = held_subscribe(1, patient());
         let conn = rig.welcome("synthetic-session");
         rig.until_requests(SUBSCRIPTIONS_URL, 1);
         rig.twitch.sign_out();
@@ -2362,10 +2524,13 @@ mod tests {
 
     #[test]
     fn time_spent_subscribing_does_not_make_a_session_stable() {
-        let (rig, release) = held_subscribe(Timing {
-            stable_after: Duration::from_millis(300),
-            ..stalled()
-        });
+        let (rig, release) = held_subscribe(
+            1,
+            Timing {
+                stable_after: Duration::from_millis(300),
+                ..stalled()
+            },
+        );
         let conn = rig.welcome("synthetic-session");
         rig.until_requests(SUBSCRIPTIONS_URL, 1);
         // Subscribing outlasts `stable_after`, and the session dies meanwhile.
