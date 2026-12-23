@@ -723,17 +723,17 @@ describe('ObsPanel', () => {
   })
 
   describe('label badges', () => {
-    it.each<[string, Partial<ObsState>]>([
+    it.each<[string, Partial<ObsState>, 'in a toggle'?]>([
       ['Live', { streaming: true }],
       ['Recording', { recording: true }],
       ['Reconnecting', { streaming: true, reconnecting: true }],
       ['Not sending', { streaming: true, health: health(true) }],
-      ['Muted', { mic: { name: 'Mic Placeholder', muted: true } }],
-    ])('keeps the "%s" colour under the mouse', (text, state) => {
+      ['Muted', { mic: { name: 'Mic Placeholder', muted: true } }, 'in a toggle'],
+    ])('keeps the "%s" colour under the mouse', (text, state, toggle) => {
       const { region } = show(live(state))
       const badge = within(region).getByText(text)
       // "Muted" sits in its source's toggle, which tints its own surface on hover.
-      expectColourHeld(badge, badge.closest('button') ?? undefined)
+      expectColourHeld(badge, toggle && (badge.closest('button') as HTMLElement))
     })
   })
 

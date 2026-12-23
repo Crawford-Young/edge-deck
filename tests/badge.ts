@@ -2,7 +2,7 @@ import { expect } from 'vitest'
 
 // A `hover` variant in any spelling (`hover:`, `group-hover/x:`, `[&:hover]:`, `has-[:hover]:`),
 // not a utility that only has the word in its name.
-const HOVER_VARIANT = /hover(\/[\w-]+)?:|:hover/
+const HOVER_VARIANT = /hover(\/[\w-]+)?:|:hover(?![a-z0-9-])/
 
 /** The library's hover classes: they match only an element that is itself a link or button. */
 const LIBRARY_SCOPE = '[:is(a,button)&]:'
