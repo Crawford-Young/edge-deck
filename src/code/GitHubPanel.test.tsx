@@ -139,6 +139,9 @@ describe('GitHubPanel', () => {
     const row = rowOf(region, 'Red PR', [])
     const classes = classesAround(label, row)
     for (const token of toneTokens('destructive')) expect(classes).toContain(token)
+    // A label, not a control: its colour holds under the mouse.
+    expect(classes.split(/\s+/)).toContain('hover:bg-destructive')
+    expect(classes).not.toContain('hover:bg-destructive-hover')
   })
 
   it('labels a passing PR "Checks passing" in a tone of its own, not destructive or warning', () => {
@@ -171,6 +174,9 @@ describe('GitHubPanel', () => {
     for (const token of toneTokens('destructive')) expect(waitClasses).not.toContain(token)
     for (const token of toneTokens('warning')) expect(waitClasses).not.toContain(token)
     expect(waitClasses.split(/\s+/)).not.toContain('bg-success')
+    // A label, not a control: its colour holds under the mouse.
+    expect(waitClasses.split(/\s+/)).toContain('hover:bg-secondary')
+    expect(waitClasses).not.toContain('hover:bg-secondary/')
     const green = rowOf(region, 'Green PR', titles)
     expect(waitClasses).not.toBe(classesAround(within(green).getByText('Checks passing'), green))
   })

@@ -14,20 +14,20 @@ const EMPTY: Record<GithubStatus, string> = {
 
 const BADGE = 'h-9 px-4 text-xl'
 
-type CheckStyle = { label: string; variant: BadgeProps['variant']; className?: string }
+type CheckStyle = { label: string; variant: BadgeProps['variant']; className: string }
 
+// Labels, not controls: each pins its colour under the mouse.
 const CHECKS: Record<Exclude<Checks, 'none'>, CheckStyle> = {
-  failing: { label: 'Checks failing', variant: 'destructive' },
-  // A label, not a control: no fade under the mouse.
+  failing: { label: 'Checks failing', variant: 'destructive', className: 'hover:bg-destructive' },
   passing: { label: 'Checks passing', variant: 'success', className: 'hover:bg-success' },
-  pending: { label: 'Checks pending', variant: 'secondary' },
+  pending: { label: 'Checks pending', variant: 'secondary', className: 'hover:bg-secondary' },
 }
 
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`
 
 function CheckBadge({ checks }: { checks: Checks }) {
   if (checks === 'none') return null
-  const { label, variant, className = '' } = CHECKS[checks]
+  const { label, variant, className } = CHECKS[checks]
   return (
     <Badge variant={variant} className={`${BADGE} ${className}`}>
       {label}
