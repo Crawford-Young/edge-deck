@@ -81,6 +81,8 @@ export const FOOTPRINT_ITERATIONS = 2
 export const SPIRAL_STEP_PX = 60
 /** Golden angle, radians; spreads start positions evenly. */
 export const GOLDEN_ANGLE = Math.PI * (3 - Math.sqrt(5))
+/** A gap or a disc's room short by no more than this is float noise, not overlap, px. */
+const PACK_TOLERANCE_PX = 1e-6
 /** How finely a search for a clear spot spirals out, flow px. */
 const PLACE_STEP_PX = 7
 /**
@@ -93,6 +95,11 @@ const PLACE_SLACK = 2.25
  * spot would, to be nearer its island's middle.
  */
 const PLACE_FIT_SLACK = 0.01
+/**
+ * Dense look: how many times over growing an island's longer side counts when a covered disc can
+ * only move by growing it (`uncover`). A long side is what drops a many-island web below the floor.
+ */
+const LONG_SIDE_WEIGHT = 10
 
 export interface Point {
   readonly x: number
@@ -298,14 +305,10 @@ export const layoutKey = (
 const positionsOf = (nodes: readonly SimNode[]): Map<string, Point> =>
   new Map(nodes.map((n) => [n.key, { x: n.x, y: n.y }]))
 
-/**
- * Points spiralling out from `from` to `reach`, nearest first, PLACE_STEP_PX apart, each with how
- * far out it is.
- */
-function* spiral(from: Point, reach: number): Generator<Point & { readonly out: number }> {
+/** Points spiralling out from `from` without end, nearest first, each with how far out it is. */
+function* spiral(from: Point): Generator<Point & { readonly out: number }> {
   for (let step = 0; ; step++) {
     const out = PLACE_STEP_PX * Math.sqrt(step)
-    if (out > reach) return
     const angle = step * GOLDEN_ANGLE
     yield { x: from.x + out * detCos(angle), y: from.y + out * detSin(angle), out }
   }
@@ -356,7 +359,7 @@ const placeNewcomers = (
     const clear: { readonly spot: Point; readonly zoom: number; readonly off: number }[] = []
     let floor = 0
     let limit = Infinity
-    for (const spot of spiral(from, Infinity)) {
+    for (const spot of spiral(from)) {
       if (spot.out > limit) break
       const there = { ...node, x: spot.x, y: spot.y }
       const zoom = near(spot) ? (zoomWith?.(boundsOf([...placed, there])) ?? 1) : 0
@@ -376,51 +379,63 @@ const placeNewcomers = (
   }
 }
 
+/** Dense look: whether `node` is under `other`'s name or its disc is on `other`'s, noise aside. */
+const isCoveredBy = (node: SimNode, other: SimNode): boolean => {
+  const inner = { ...node, radius: node.radius - PACK_TOLERANCE_PX }
+  return (
+    squared(node.x - other.x) + squared(node.y - other.y) < squared(inner.radius + other.radius) ||
+    isUnderName(inner, other)
+  )
+}
+
 /**
- * Dense look, laid out at once: the simulation packs discs only, so some land under a root's name.
- * Each moves, hubs first, to the nearest clear spot that keeps the island's size; an island dense
- * on its own may also grow while it fits the Agents pane at MIN_DENSE_FIT_ZOOM (many small ones
- * share the pane, so they may not). No fit is pushed below the floor. A disc with no such spot
- * stays, and the root is drawn over it (`nodeZIndex`).
+ * Dense look: moves each of an island's `nodes` that is under the root's name or on another disc,
+ * hubs first, to a clear spot. The simulation packs discs only, so a first layout leaves some under
+ * the name. A survivor gets covered when its disc grows (its dispatcher went, so it hangs a step
+ * shallower) or the root's name does: those move only right or down (`forward`), like every
+ * survivor. The nearest clear spot that keeps the island's size wins; an island dense on its own
+ * may also grow while it fits the Agents pane at MIN_DENSE_FIT_ZOOM. With no such spot, the one
+ * that grows the island least does, its longer side (by `aspect`) first, so islands that share the
+ * pane stay round and their rows still fit.
  */
-const clearRootNames = (
+const uncover = (
   nodes: readonly SimNode[],
   childCount: ReadonlyMap<number, number>,
+  aspect: number,
+  forward: boolean,
 ): void => {
-  const roots = nodes.filter((n) => n.depth === 0)
-  const isUnderAnyName = (n: SimNode): boolean => roots.some((root) => isUnderName(n, root))
   const rank = (n: SimNode): number => (isHub(childCount.get(n.id) as number) ? 0 : 1)
-  const under = nodes
-    .filter((n) => n.depth !== 0 && isUnderAnyName(n))
-    .sort((a, b) => rank(a) - rank(b))
-  const { width, height } = boundsOf(nodes)
-  const room = isDense(nodes.length)
+  const movable = nodes.filter((n) => n.depth !== 0).sort((a, b) => rank(a) - rank(b))
+  const pane = isDense(nodes.length)
     ? {
-        width: Math.max(width, DENSE_FIT_VIEW_PX.width / MIN_DENSE_FIT_ZOOM - 2 * FIT_FRAME_PAD_PX),
-        height: Math.max(
-          height,
-          DENSE_FIT_VIEW_PX.height / MIN_DENSE_FIT_ZOOM - 2 * FIT_FRAME_PAD_PX,
-        ),
+        width: DENSE_FIT_VIEW_PX.width / MIN_DENSE_FIT_ZOOM - 2 * FIT_FRAME_PAD_PX,
+        height: DENSE_FIT_VIEW_PX.height / MIN_DENSE_FIT_ZOOM - 2 * FIT_FRAME_PAD_PX,
       }
-    : { width, height }
-  const reach = Math.sqrt(squared(width) + squared(height))
-  // A disc that moves can free a spot for one that had none, so go round until none moves.
-  let moved = true
-  while (moved) {
-    moved = false
-    for (const node of under.filter(isUnderAnyName)) {
-      const others = nodes.filter((n) => n !== node)
-      for (const spot of spiral({ x: node.x, y: node.y }, reach)) {
-        const there = { ...node, x: spot.x, y: spot.y }
-        if (!others.every((other) => areClear(there, other, true))) continue
-        const size = boundsOf([...others, there])
-        if (size.width > room.width || size.height > room.height) continue
-        node.x = spot.x
-        node.y = spot.y
-        moved = true
-        break
-      }
+    : { width: 0, height: 0 }
+  for (const node of movable) {
+    const others = nodes.filter((n) => n !== node)
+    if (!others.some((other) => isCoveredBy(node, other))) continue
+    const { width, height } = boundsOf(nodes)
+    const reach = Math.sqrt(squared(width) + squared(height))
+    let best: Point = node
+    let least = Infinity
+    for (const spot of spiral(node)) {
+      if (least === 0 || (least < Infinity && spot.out > reach)) break
+      if (forward && (spot.x < node.x || spot.y < node.y)) continue
+      const there = { ...node, x: spot.x, y: spot.y }
+      const size = boundsOf([...others, there])
+      const fits =
+        size.width <= Math.max(width, pane.width) && size.height <= Math.max(height, pane.height)
+      const across = size.width / aspect
+      const growth = fits
+        ? 0
+        : LONG_SIDE_WEIGHT * Math.max(across, size.height) + across + size.height
+      if (growth >= least || !others.every((other) => areClear(there, other, true))) continue
+      best = spot
+      least = growth
     }
+    node.x = best.x
+    node.y = best.y
   }
 }
 
@@ -462,13 +477,14 @@ const settle = (
   counts: ReadonlyMap<number, number>,
   placing: Placing,
 ): void => {
-  const { dense } = placing
+  const { dense, aspect } = placing
   const pinned = nodes.filter((n) => n.fx !== undefined)
   const survivors = pinned.length
   const byId = new Map(nodes.map((n) => [n.id, n]))
 
   // An island with survivors never simulates: new nodes take clear spots around them.
   if (survivors > 0) {
+    if (dense) uncover(pinned, counts, aspect, true)
     const parentOf = new Map(island.edges.map((e) => [e.child, byId.get(e.parent)]))
     const centroid = {
       x: pinned.reduce((sum, n) => sum + n.x, 0) / survivors,
@@ -504,11 +520,8 @@ const settle = (
     .stop()
   if (!dense) simulation.force('footprint', footprintForce(nodes))
   simulation.tick(SETTLE_TICKS)
-  if (dense) clearRootNames(nodes, counts)
+  if (dense) uncover(nodes, counts, aspect, false)
 }
-
-/** A gap short of the look's island gap by no more than this is float noise, not overlap, px. */
-const PACK_TOLERANCE_PX = 1e-6
 
 /** Translate a whole island so its bounds start at `x`; inner offsets are unchanged. */
 const moveTo = (layout: IslandLayout, x: number): IslandLayout => {
