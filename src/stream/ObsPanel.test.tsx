@@ -1,5 +1,6 @@
 import { badgeVariants } from '@crawfordyoung/ui'
 import { act, fireEvent, render, screen, within } from '@testing-library/react'
+import type { ReactElement } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ObsConnection, ObsHealth, ObsState } from '../api'
 import * as api from '../api'
@@ -227,14 +228,44 @@ describe('ObsPanel', () => {
       live({ scenes: many, programScene: `Scene ${n}`, ...extra })
     const list = () => screen.getByRole('group', { name: 'Scenes' })
 
-    // happy-dom has no layout, so this stands one in: a list 228px tall at y=100, holding one
-    // 96px scene every 108px inside 4px of padding.
+    /** The height of the scene list, which audio and the alert take from. */
+    let listHeight = 228
+    let observers: FakeResizeObserver[] = []
+    class FakeResizeObserver {
+      targets: Element[] = []
+      constructor(readonly callback: () => void) {
+        observers.push(this)
+      }
+      observe(target: Element) {
+        this.targets.push(target)
+      }
+      disconnect() {
+        this.targets = []
+      }
+    }
+    const resize = (height: number) => {
+      listHeight = height
+      act(() => {
+        for (const o of observers) if (o.targets.includes(list())) o.callback()
+      })
+    }
+    /** A finger drag: the list moves and says so. */
+    const drag = (to: number) => {
+      list().scrollTop = to
+      fireEvent.scroll(list())
+    }
+
+    // happy-dom has no layout, so this stands one in: a list at y=100, holding one 96px scene
+    // every 108px inside 4px of padding.
     beforeEach(() => {
+      listHeight = 228
+      observers = []
+      vi.stubGlobal('ResizeObserver', FakeResizeObserver)
       vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (
         this: Element,
       ) {
         const scroller = this.closest('[role="group"].overflow-y-auto') as HTMLElement | null
-        if (scroller === this) return new DOMRect(0, 100, 600, 228)
+        if (scroller === this) return new DOMRect(0, 100, 600, listHeight)
         if (!scroller) return new DOMRect()
         const row = [...scroller.children].indexOf(this)
         return new DOMRect(4, 104 + row * 108 - scroller.scrollTop, 160, 96)
@@ -242,6 +273,7 @@ describe('ObsPanel', () => {
     })
     afterEach(() => {
       vi.restoreAllMocks()
+      vi.unstubAllGlobals()
     })
 
     // Scene 10's row ends 1168px into the list's content, so the least scroll that shows it
@@ -271,6 +303,86 @@ describe('ObsPanel', () => {
       list().scrollTop = 0
       rerender(<ObsPanel obs={on(10, { streaming: true, scenes: [...many] })} />)
       expect(list().scrollTop).toBe(0)
+    })
+
+    // The watcher's order on connect: the scene list first, mic and desktop after it.
+    it('shows it again when audio inputs arrive and shorten the list', () => {
+      listHeight = 334
+      const { rerender } = show(on(10, { mic: null, desktop: null }))
+      expect(list().scrollTop).toBe(742)
+      rerender(<ObsPanel obs={on(10)} />)
+      resize(228)
+      expect(list().scrollTop).toBe(848)
+    })
+
+    it('shows it again when a refusal alert shortens the list', () => {
+      const { rerender } = show(on(10))
+      rerender(<ObsPanel obs={on(10, { refusal: 'Synthetic refusal' })} />)
+      resize(184)
+      expect(list().scrollTop).toBe(892)
+    })
+
+    it('follows it when OBS reorders the scenes around it', () => {
+      const { rerender } = show(on(10))
+      const moved = ['Scene 10', ...many.filter((s) => s !== 'Scene 10')]
+      rerender(<ObsPanel obs={on(10, { scenes: moved })} />)
+      // First in the list now: its top, less the ring's 4px, is at the list's top.
+      expect(list().scrollTop).toBe(0)
+    })
+
+    it('follows it when scenes added above push it down', () => {
+      const { rerender } = show(on(10))
+      rerender(<ObsPanel obs={on(10, { scenes: ['Added 1', 'Added 2', ...many] })} />)
+      expect(list().scrollTop).toBe(1064)
+    })
+
+    it.each<[string, (rerender: (ui: ReactElement) => void) => void]>([
+      ['the list shrinks', () => resize(184)],
+      [
+        'the scenes change',
+        (rerender) => rerender(<ObsPanel obs={on(10, { scenes: ['Added 1', ...many] })} />),
+      ],
+    ])('never pulls back a list the user scrolled away, when %s', (_, change) => {
+      const { rerender } = show(on(10))
+      drag(0)
+      change(rerender)
+      expect(list().scrollTop).toBe(0)
+    })
+
+    it('counts a partly visible live scene as scrolled away', () => {
+      show(on(10))
+      drag(800)
+      resize(184)
+      expect(list().scrollTop).toBe(800)
+    })
+
+    it('keeps it in view again once the user scrolls back to it', () => {
+      show(on(10))
+      drag(0)
+      drag(848)
+      resize(184)
+      expect(list().scrollTop).toBe(892)
+    })
+
+    it('still follows a switch after the user scrolled away', () => {
+      const { rerender } = show(on(10))
+      drag(0)
+      rerender(<ObsPanel obs={on(12)} />)
+      expect(list().scrollTop).toBe(1064)
+    })
+
+    it('leaves the list alone on a resize or a drag with no program scene', () => {
+      show(on(10, { programScene: null }))
+      drag(50)
+      resize(184)
+      expect(list().scrollTop).toBe(50)
+    })
+
+    it('stops watching the list once OBS disconnects', () => {
+      const { rerender } = show(on(10))
+      expect(observers.flatMap((o) => o.targets)).toEqual([list()])
+      rerender(<ObsPanel obs={idle('connecting')} />)
+      expect(observers.flatMap((o) => o.targets)).toEqual([])
     })
 
     it('scrolls once the scenes arrive after the program scene', () => {
