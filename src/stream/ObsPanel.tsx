@@ -66,8 +66,10 @@ function Group({
       <div
         role="group"
         aria-labelledby={id}
-        // The scroller's padding keeps the 4px focus rings unclipped; its margin takes it back.
-        className={`flex flex-wrap gap-3 ${scroll ? '-m-1 min-h-0 touch-pan-y content-start overflow-y-auto overscroll-contain p-1' : ''}`}
+        // The scroller's padding keeps the 4px focus rings unclipped, its scroll padding does so
+        // when focus scrolls a button into view, and its margin takes the room back. The
+        // scrollbar says there is more, wherever the bottom edge cuts the rows.
+        className={`flex flex-wrap gap-3 ${scroll ? '-m-1 min-h-0 touch-pan-y scroll-py-1 content-start overflow-y-auto overscroll-contain p-1 [scrollbar-color:rgb(var(--muted-foreground))_transparent] [scrollbar-width:thin]' : ''}`}
       >
         {children}
       </div>
@@ -225,7 +227,7 @@ function Controls({ obs, run }: { obs: ObsState; run: Run }) {
 /**
  * The panel of a connected OBS. Mounted only while connected, so a refused command's
  * alert goes with the connection instead of outliving it. The alert is pinned under the
- * scrolling controls, so it is in view however many rows the scenes take.
+ * controls and takes its height from the scene list, which alone scrolls.
  */
 function ConnectedPanel({ obs }: { obs: ObsState }) {
   // Results arrive as `obs-state`, OBS's own refusals included; `error` is a command that

@@ -206,6 +206,19 @@ describe('ObsPanel', () => {
       show(live({ scenes: many }))
       expect(scroller()).toHaveClass('p-1', '-m-1')
     })
+
+    it('keeps that room when focus scrolls a scene into view', () => {
+      show(live({ scenes: many }))
+      expect(scroller()).toHaveClass('scroll-py-1')
+    })
+
+    it('draws a scrollbar, so more scenes show however little height is left', () => {
+      show(live({ scenes: many }))
+      expect(scroller()).toHaveClass(
+        '[scrollbar-width:thin]',
+        '[scrollbar-color:rgb(var(--muted-foreground))_transparent]',
+      )
+    })
   })
 
   it('says so when OBS lists no scenes', () => {
@@ -213,6 +226,10 @@ describe('ObsPanel', () => {
     const group = screen.getByRole('group', { name: 'Scenes' })
     expect(within(group).getByText('OBS has no scenes yet')).toBeInTheDocument()
     expect(within(group).queryAllByRole('button')).toEqual([])
+    // Nothing to scroll, so no scroller and no height held for a row of scenes.
+    expect(group).not.toHaveClass('overflow-y-auto')
+    expect(group.parentElement).toHaveClass('shrink-0')
+    expect(group.parentElement).not.toHaveClass('min-h-33')
   })
 
   it('says so when OBS has neither a mic nor desktop audio', () => {
