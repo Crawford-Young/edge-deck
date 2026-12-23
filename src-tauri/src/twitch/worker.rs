@@ -1663,7 +1663,10 @@ mod tests {
         rig.until_requests(SUBSCRIPTIONS_URL, 1);
         rig.twitch.sign_out();
         rig.twitch.sign_in();
-        stop_while_held(&rig, || release.send(()).unwrap());
+        stop_while_held(&rig, || {
+            assert!(rig.mark.is_set());
+            release.send(()).unwrap();
+        });
         assert_eq!(rig.store.tokens(), None);
         assert_eq!(rig.http.count(DEVICE_URL), 0);
     }
