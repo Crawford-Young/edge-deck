@@ -47,24 +47,9 @@ impl FakeObs {
     }
 }
 
-/// A port with nothing listening on it, taken until this is dropped.
-pub struct ClosedPort {
-    pub port: u16,
-    /// A client socket bound to `port`: it keeps the system from handing the
-    /// port to another test's fake, and refuses connections as it never listens.
-    _holder: TcpStream,
-    _peer: TcpListener,
-}
-
-pub fn closed_port() -> ClosedPort {
-    let peer = TcpListener::bind("127.0.0.1:0").unwrap();
-    let holder = TcpStream::connect(peer.local_addr().unwrap()).unwrap();
-    ClosedPort {
-        port: holder.local_addr().unwrap().port(),
-        _holder: holder,
-        _peer: peer,
-    }
-}
+/// A port with nothing listening on it. Fixed and below both the Linux and the
+/// Windows ephemeral ranges, so a parallel test's fake can never be handed it.
+pub const CLOSED_PORT: u16 = 1;
 
 pub fn send(client: &mut Client, msg: Value) {
     client.send(Message::text(msg.to_string())).unwrap();
