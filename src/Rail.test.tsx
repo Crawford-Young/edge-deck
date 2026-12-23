@@ -33,7 +33,6 @@ const muted = { name: 'Mic Placeholder', muted: true }
 const live = (extra: Partial<ObsState> = {}): ObsState => ({
   ...idle,
   streaming: true,
-  streamDropped: false,
   health,
   ...extra,
 })

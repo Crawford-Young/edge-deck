@@ -56,7 +56,7 @@ export interface ObsHealth {
 /** An OBS output on its way up or down. */
 export type ObsPending = 'starting' | 'stopping'
 
-/** Everything but `connection` and `streaming` is empty unless connected. */
+/** Everything but `connection`, `streaming` and `streamDropped` is empty unless connected. */
 export interface ObsState {
   connection: ObsConnection
   /**
