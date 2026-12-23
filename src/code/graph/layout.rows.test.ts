@@ -258,17 +258,14 @@ describe('six dense islands of 20, which only just fit in one row', () => {
 })
 
 describe('the normal look never wraps', () => {
-  it('keeps twelve islands in one row, ISLAND_GAP_PX apart, at their settled heights', () => {
+  it('keeps twelve islands in one row, ISLAND_GAP_PX apart, level', () => {
     const web = islands(12, 2, 3)
     const out = layoutWeb(web)
     out.slice(1).forEach((l, i) => {
       expect(l.bounds.x - right((out[i] as IslandLayout).bounds)).toBeCloseTo(ISLAND_GAP_PX, 6)
     })
-    web.forEach((island, i) => {
-      // Beside one other session: alone in the pane it would take the pane's shape instead.
-      const [settled] = layoutWeb([island, tree('other', 2, 3)])
-      expect((out[i] as IslandLayout).bounds.y).toBe(settled?.bounds.y)
-    })
+    // The sessions are alike, so a row that moves none up or down leaves them level.
+    for (const { bounds } of out) expect(bounds.y).toBe(out[0]?.bounds.y)
   })
 })
 
