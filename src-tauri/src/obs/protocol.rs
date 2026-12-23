@@ -35,6 +35,9 @@ const ID_PREFIX: &str = "edge-deck:";
 /// Request id prefix of `GetInputMute`; the input name follows, since the
 /// response does not repeat it.
 const MUTE_ID_PREFIX: &str = "edge-deck:mute:";
+/// Request id prefix of `GetStreamStatus`; the request's number follows, so an
+/// answer can be placed before or after an event.
+const STATUS_ID_PREFIX: &str = "edge-deck:stream-status:";
 
 /// The `authentication` object of a Hello.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -46,6 +49,8 @@ pub struct Challenge {
 /// The `GetStreamStatus` fields health is built from.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct StreamStatus {
+    /// Which `stream_status_request` this answers.
+    pub number: u64,
     /// True while reconnecting too.
     pub active: bool,
     pub reconnecting: bool,
@@ -243,6 +248,10 @@ fn parse_response(kind: &str, id: &str, data: &Value) -> Incoming {
             .as_bool()
             .map_or(Incoming::Ignored, |active| {
                 Incoming::StreamStatus(StreamStatus {
+                    number: id
+                        .strip_prefix(STATUS_ID_PREFIX)
+                        .and_then(|number| number.parse().ok())
+                        .unwrap_or(0),
                     active,
                     reconnecting: data["outputReconnecting"] == true,
                     bytes: number(&data["outputBytes"]),
@@ -330,6 +339,15 @@ pub fn input_mute_request(input: &str) -> String {
     )
 }
 
+/// A `GetStreamStatus` request whose id carries its `number`.
+pub fn stream_status_request(number: u64) -> String {
+    request_with_id(
+        "GetStreamStatus",
+        format!("{STATUS_ID_PREFIX}{number}"),
+        None,
+    )
+}
+
 /// The request that carries out a webview command.
 pub fn command_request(command: &Command) -> String {
     let (kind, data) = match command {
@@ -346,39 +364,35 @@ pub fn command_request(command: &Command) -> String {
     request_with_id(kind, format!("{ID_PREFIX}{kind}"), data)
 }
 
-/// The once-a-second health sample.
-pub fn health_requests() -> Vec<String> {
-    vec![request("GetStats"), request("GetStreamStatus")]
+/// The once-a-second health sample; `number` is its `stream_status_request`'s.
+pub fn health_requests(number: u64) -> Vec<String> {
+    vec![request("GetStats"), stream_status_request(number)]
 }
 
-/// Everything the state is built from but health and the mute states, which
-/// follow the special inputs.
-fn full_read() -> Vec<String> {
-    [
-        "GetSceneList",
-        "GetSpecialInputs",
-        "GetStreamStatus",
-        "GetRecordStatus",
+/// The read after Identified: everything the state is built from but health and
+/// the mute states, which follow the special inputs.
+pub fn full_read(number: u64) -> Vec<String> {
+    vec![
+        request("GetSceneList"),
+        request("GetSpecialInputs"),
+        stream_status_request(number),
+        request("GetRecordStatus"),
     ]
-    .into_iter()
-    .map(request)
-    .collect()
 }
 
 /// The health sample that also redoes the full read. `GetStreamStatus` is in
 /// both and goes out once: a second sample in the same tick would measure the
 /// bitrate over no time.
-pub fn reread_requests() -> Vec<String> {
-    let mut requests = full_read();
+pub fn reread_requests(number: u64) -> Vec<String> {
+    let mut requests = full_read(number);
     requests.push(request("GetStats"));
     requests
 }
 
-/// Requests a message calls for: the full read after Identified, mute states
-/// for the special inputs, and re-reads after OBS reports a structural change.
+/// Requests a message calls for: mute states for the special inputs, and
+/// re-reads after OBS reports a structural change.
 pub fn follow_ups(incoming: &Incoming) -> Vec<String> {
     match incoming {
-        Incoming::Identified => full_read(),
         Incoming::SpecialInputs { mic, desktop } => [mic, desktop]
             .into_iter()
             .flatten()
@@ -756,6 +770,7 @@ mod tests {
         assert_eq!(
             response("GetStreamStatus", "x", data),
             Incoming::StreamStatus(StreamStatus {
+                number: 0,
                 active: true,
                 reconnecting: false,
                 bytes: 4_500_000.0,
@@ -877,6 +892,22 @@ mod tests {
     }
 
     #[test]
+    fn a_stream_status_answer_carries_its_requests_number() {
+        for number in [0, 7, u64::MAX] {
+            let request = parse(&stream_status_request(number));
+            assert_eq!(request["d"]["requestType"], "GetStreamStatus");
+            let id = request["d"]["requestId"].as_str().unwrap();
+            assert_eq!(
+                response("GetStreamStatus", id, json!({"outputActive":false})),
+                Incoming::StreamStatus(StreamStatus {
+                    number,
+                    ..StreamStatus::default()
+                })
+            );
+        }
+    }
+
+    #[test]
     fn plain_request_shape() {
         let msg = parse(&request("GetSceneList"));
         assert_eq!(msg["op"], 6);
@@ -936,14 +967,14 @@ mod tests {
 
     #[test]
     fn health_samples_stats_and_stream_status() {
-        assert_eq!(types(&health_requests()), ["GetStats", "GetStreamStatus"]);
+        assert_eq!(types(&health_requests(0)), ["GetStats", "GetStreamStatus"]);
     }
 
     #[test]
     fn a_reread_is_the_full_read_and_the_sample_with_one_stream_status() {
         // Two stream samples in one tick would measure a bitrate over no time.
         assert_eq!(
-            types(&reread_requests()),
+            types(&reread_requests(0)),
             [
                 "GetSceneList",
                 "GetSpecialInputs",
@@ -955,9 +986,9 @@ mod tests {
     }
 
     #[test]
-    fn identified_reads_everything() {
+    fn the_full_read_covers_scenes_inputs_and_outputs() {
         assert_eq!(
-            types(&follow_ups(&Incoming::Identified)),
+            types(&full_read(0)),
             [
                 "GetSceneList",
                 "GetSpecialInputs",

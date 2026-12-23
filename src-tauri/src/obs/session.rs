@@ -26,6 +26,18 @@ pub enum Update {
     State(Box<ObsState>, Option<Stop>),
 }
 
+/// What the last connection knew, for the next one to start from.
+#[derive(Debug, Clone, Copy)]
+pub struct Carried {
+    /// OBS was streaming when last heard from: the new connection starts from it
+    /// instead of "not streaming".
+    pub was_live: bool,
+    /// The stop that was on its way then.
+    pub stop: Option<Stop>,
+    /// What every connection's times count from, the stop's included.
+    pub epoch: Instant,
+}
+
 /// Why the session returned.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Outcome {
@@ -45,16 +57,12 @@ fn send_all(ws: &mut Socket, texts: Vec<String>) -> bool {
         .all(|text| ws.send(Message::text(text)).is_ok())
 }
 
-/// `was_live` is whether OBS was streaming when last heard from: the new
-/// connection starts from it instead of "not streaming". `stop_under_way` is the
-/// stop that was on its way then.
 pub fn run(
     settings: &Settings,
     timing: &Timing,
     stop: &dyn Fn() -> bool,
     commands: &Receiver<Command>,
-    was_live: bool,
-    stop_under_way: Option<Stop>,
+    carried: Carried,
     report: &mut dyn FnMut(Update),
 ) -> Outcome {
     let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, settings.port));
@@ -62,6 +70,7 @@ pub fn run(
         return Outcome::Ended;
     };
     report(Update::Connecting);
+    let elapsed_ms = |at: Instant| at.duration_since(carried.epoch).as_millis() as u64;
     let began = Instant::now();
     let deadline = began + timing.identify_timeout;
     let mut ws = match open(stream, settings.port, timing, stop, deadline) {
@@ -85,15 +94,16 @@ pub fn run(
         let mut out = Vec::new();
         if let Some(model) = model.as_mut() {
             if now >= next_sample {
+                let number = model.ask_status();
                 out.extend(if std::mem::take(&mut reread) {
-                    protocol::reread_requests()
+                    protocol::reread_requests(number)
                 } else {
-                    protocol::health_requests()
+                    protocol::health_requests(number)
                 });
                 next_sample = now + timing.stats_interval;
                 owed_since.get_or_insert(now);
             }
-            let now_ms = now.duration_since(began).as_millis() as u64;
+            let now_ms = elapsed_ms(now);
             for command in commands.try_iter() {
                 if model.begin(&command, now_ms) {
                     out.push(protocol::command_request(&command));
@@ -113,18 +123,19 @@ pub fn run(
         let replies = match received {
             Ok(Message::Text(text)) => {
                 let incoming = protocol::parse_incoming(text.as_str());
-                let now_ms = began.elapsed().as_millis() as u64;
+                let now_ms = elapsed_ms(Instant::now());
                 match (&incoming, model.as_mut()) {
                     (Incoming::Hello(challenge), _) => vec![protocol::identify(
                         settings.password.as_deref(),
                         challenge.as_ref(),
                     )],
                     (Incoming::Identified, _) => {
-                        let mut fresh = Model::connected(was_live).with_stop(stop_under_way);
+                        let mut fresh = Model::connected(carried.was_live).with_stop(carried.stop);
                         report(Update::State(Box::new(fresh.report()), fresh.stop()));
-                        model = Some(fresh);
                         next_sample = Instant::now() + timing.stats_interval;
-                        protocol::follow_ups(&incoming)
+                        let read = protocol::full_read(fresh.ask_status());
+                        model = Some(fresh);
+                        read
                     }
                     // News before Identified is not trusted.
                     (_, None) => Vec::new(),

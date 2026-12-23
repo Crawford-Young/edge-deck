@@ -54,8 +54,9 @@ pub enum Stop {
     /// Asked for here; OBS has not begun it.
     Asked,
     /// OBS said it is stopping, whoever asked. A Stream Delay can hold it for minutes.
-    /// `uptime_ms` is the stream's as last sampled: a lower one is another stream's.
-    Begun { uptime_ms: u64 },
+    /// `at_ms` is when it said so. `link_lost` holds from a lost link until a stream
+    /// is sampled on the next one, since that may be another stream.
+    Begun { at_ms: u64, link_lost: bool },
 }
 
 /// A connected session's state plus what health needs between samples.
@@ -80,6 +81,11 @@ pub struct Model {
     /// The stream ended and no other has begun. OBS can still answer a sample
     /// with "active" just after STOPPED, which must not read as a new stream.
     ended: bool,
+    /// How many `GetStreamStatus` requests have gone out.
+    asked: u64,
+    /// `asked` when OBS last reported the stream up: an "inactive" answer to one
+    /// of the requests before it can predate the stream.
+    asked_before_live: u64,
 }
 
 /// The input named `name`, keeping a known mute state when the name is unchanged.
@@ -113,12 +119,29 @@ impl Model {
             exiting: false,
             stop: None,
             ended: false,
+            asked: 0,
+            asked_before_live: 0,
         }
     }
 
     /// Carry over a stop that was on its way when the last connection was lost.
+    /// Every connection's times have to be on the same clock.
     pub fn with_stop(self, stop: Option<Stop>) -> Self {
+        let stop = stop.map(|stop| match stop {
+            Stop::Begun { at_ms, .. } => Stop::Begun {
+                at_ms,
+                link_lost: true,
+            },
+            Stop::Asked => stop,
+        });
         Self { stop, ..self }
+    }
+
+    /// The number for a `GetStreamStatus` request about to be sent.
+    pub fn ask_status(&mut self) -> u64 {
+        let number = self.asked;
+        self.asked += 1;
+        number
     }
 
     pub fn stop(&self) -> Option<Stop> {
@@ -240,6 +263,10 @@ impl Model {
             | Incoming::Pending(..)
                 if self.exiting => {}
             Incoming::StreamStatus(status) if self.ended && status.active => {}
+            // Can be from before the stream was up. If it did end, OBS says so
+            // itself, and the next sample does.
+            Incoming::StreamStatus(status)
+                if !status.active && status.number < self.asked_before_live => {}
             Incoming::SceneList { scenes, program } => {
                 state.scenes.clone_from(scenes);
                 state.program_scene.clone_from(program);
@@ -257,6 +284,7 @@ impl Model {
                 let was = std::mem::replace(&mut state.streaming, true);
                 state.reconnecting = false;
                 self.ended = false;
+                self.asked_before_live = self.asked;
                 self.restart_rate();
                 self.sync_health();
                 self.confirm(Output::Stream, was, true);
@@ -299,7 +327,8 @@ impl Model {
             Incoming::Pending(output, pending) => {
                 if *output == Output::Stream {
                     self.stop = (*pending == Pending::Stopping).then_some(Stop::Begun {
-                        uptime_ms: self.stream.uptime_ms,
+                        at_ms: now_ms,
+                        link_lost: false,
                     });
                     self.ended &= *pending == Pending::Stopping;
                 }
@@ -363,13 +392,20 @@ impl Model {
                 0.0
             }
         };
-        let sampled_ms = status.duration_ms as u64;
-        self.stop = self.stop.and_then(|stop| match stop {
-            Stop::Begun { uptime_ms } => (sampled_ms >= uptime_ms).then_some(Stop::Begun {
-                uptime_ms: sampled_ms,
-            }),
-            Stop::Asked => Some(stop),
-        });
+        let uptime_ms = status.duration_ms as u64;
+        if let Some(Stop::Begun {
+            at_ms,
+            link_lost: true,
+        }) = self.stop
+        {
+            // A stream begun after the stop has been up for less time than has
+            // passed since. Not judged by the old stream's uptime: that starts
+            // over when OBS reconnects.
+            self.stop = (uptime_ms >= now_ms.saturating_sub(at_ms)).then_some(Stop::Begun {
+                at_ms,
+                link_lost: false,
+            });
+        }
         self.state.streaming = true;
         self.state.reconnecting = status.reconnecting;
         self.stream = StreamHealth {
@@ -378,7 +414,7 @@ impl Model {
             stalled: self
                 .zero_since_ms
                 .is_some_and(|since| now_ms.saturating_sub(since) >= STALLED_AFTER_MS),
-            uptime_ms: sampled_ms,
+            uptime_ms,
         };
         self.last = Some(Sample {
             bytes: status.bytes,
@@ -430,6 +466,7 @@ mod tests {
 
     fn live(bytes: f64, duration_ms: f64, skipped_frames: f64, total_frames: f64) -> Incoming {
         Incoming::StreamStatus(StreamStatus {
+            number: 0,
             active: true,
             reconnecting: false,
             bytes,
@@ -640,6 +677,7 @@ mod tests {
         // The status OBS reports for a stopped output carries no stream numbers.
         model.apply(
             &Incoming::StreamStatus(StreamStatus {
+                number: 0,
                 active: false,
                 reconnecting: false,
                 bytes: 999.0,
@@ -1135,6 +1173,32 @@ mod tests {
     }
 
     #[test]
+    fn an_inactive_answer_that_can_predate_the_stream_does_not_end_it() {
+        let inactive = |number| {
+            Incoming::StreamStatus(StreamStatus {
+                number,
+                ..StreamStatus::default()
+            })
+        };
+        let mut model = Model::connected(false);
+        // OBS can be slow enough to owe more than one.
+        let early = [model.ask_status(), model.ask_status()];
+        model.apply(&Incoming::Streaming(true), 0);
+        let later = model.ask_status();
+        for number in early {
+            model.apply(&inactive(number), 100);
+            assert!(model.state().streaming);
+            assert!(!model.state().stream_dropped);
+        }
+        model.apply(&live(0.0, 1_000.0, 0.0, 0.0), 1_000);
+        assert!(model.state().streaming);
+        // Asked with the stream up, so this one is its end.
+        model.apply(&inactive(later), 2_000);
+        assert!(!model.state().streaming);
+        assert!(model.state().stream_dropped);
+    }
+
+    #[test]
     fn a_late_active_sample_after_a_failed_start_is_not_a_drop() {
         let mut model = Model::connected(false);
         let start = Incoming::Pending(Output::Stream, Pending::Starting);
@@ -1148,18 +1212,63 @@ mod tests {
         assert!(!model.state().stream_dropped);
     }
 
+    /// The next connection's model, given what `model` knew when its link was lost.
+    fn relinked(model: &Model) -> Model {
+        Model::connected(true).with_stop(model.stop())
+    }
+
     #[test]
     fn a_stop_carried_over_does_not_cover_a_stream_begun_meanwhile() {
         let mut old = Model::connected(true);
-        apply_all(&mut old, &[live(0.0, 60_000.0, 0.0, 0.0), stopping()]);
-        old.apply(&live(0.0, 61_000.0, 0.0, 0.0), 0);
-        // Its uptime is below the old stream's, so it is another stream.
-        for (uptime_ms, dropped) in [(60_500.0, true), (62_000.0, false)] {
-            let mut model = Model::connected(true).with_stop(old.stop());
-            model.apply(&live(0.0, uptime_ms, 0.0, 0.0), 0);
-            model.apply(&Incoming::Streaming(false), 0);
-            assert_eq!(model.state().stream_dropped, dropped);
+        old.apply(&live(0.0, 60_000.0, 0.0, 0.0), 0);
+        old.apply(&stopping(), 500);
+        old.apply(&live(0.0, 61_000.0, 0.0, 0.0), 1_000);
+        // Five minutes on: only a stream that was up when the stop began can have
+        // run for longer than that.
+        let back_ms = 300_500;
+        for (uptime_ms, dropped) in [(5_000.0, true), (299_000.0, true), (360_500.0, false)] {
+            // The link can be lost again before OBS says anything of the stream.
+            for mut model in [relinked(&old), relinked(&relinked(&old))] {
+                model.apply(&live(0.0, uptime_ms, 0.0, 0.0), back_ms);
+                model.apply(&Incoming::Streaming(false), back_ms + 500);
+                assert_eq!(model.state().stream_dropped, dropped, "{uptime_ms}");
+            }
         }
+    }
+
+    #[test]
+    fn a_stop_just_after_obs_reconnected_is_not_a_drop() {
+        for asked_here in [false, true] {
+            let mut model = Model::connected(true);
+            model.apply(&live(0.0, 60_000.0, 0.0, 0.0), 0);
+            model.apply(&Incoming::Reconnecting, 100);
+            model.apply(&Incoming::Streaming(true), 500);
+            if asked_here {
+                model.begin(&Command::Stream(false), 800);
+            }
+            model.apply(&stopping(), 900);
+            // OBS counts the uptime from the reconnect.
+            for mut model in [relinked(&model), model] {
+                model.apply(&live(0.0, 600.0, 0.0, 0.0), 1_100);
+                assert!(model.state().streaming);
+                model.apply(&Incoming::Streaming(false), 1_200);
+                assert!(!model.state().streaming);
+                assert!(!model.state().stream_dropped);
+            }
+        }
+    }
+
+    #[test]
+    fn a_carried_stop_is_judged_once_per_link() {
+        let mut old = Model::connected(true);
+        old.apply(&live(0.0, 60_000.0, 0.0, 0.0), 0);
+        old.apply(&stopping(), 0);
+        let mut model = relinked(&old);
+        model.apply(&live(0.0, 61_000.0, 0.0, 0.0), 1_000);
+        // OBS would have announced another stream on this link.
+        model.apply(&live(0.0, 100.0, 0.0, 0.0), 2_000);
+        model.apply(&Incoming::Streaming(false), 2_500);
+        assert!(!model.state().stream_dropped);
     }
 
     #[test]
