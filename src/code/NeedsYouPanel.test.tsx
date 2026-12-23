@@ -184,11 +184,17 @@ describe('NeedsYouPanel', () => {
       )
     })
 
-    it('wraps a long name with no spaces rather than pushing the wait time out', () => {
-      render(<NeedsYouPanel waits={[wait('placeholder_name_with_no_spaces', 10)]} />)
-      const name = screen.getByText('placeholder_name_with_no_spaces')
-      expect(name).toHaveClass('min-w-0', 'wrap-anywhere')
+    it.each([
+      ['no spaces', 'placeholder_name_with_no_spaces_that_is_far_too_long_for_one_row'],
+      ['spaces', 'Placeholder session with a title far too long to fit on one row'],
+    ])('truncates a long name with %s to one line, keeping it all readable', (_, label) => {
+      render(<NeedsYouPanel waits={[wait(label, 10)]} />)
+      const name = screen.getByText(label)
+      expect(name).toHaveClass('min-w-0', 'truncate')
+      expect(name).not.toHaveClass('wrap-anywhere')
       expect(name.parentElement).toHaveClass('min-w-0')
+      // The ellipsis is CSS only: the whole name stays in the row's accessible name.
+      expect(screen.getByRole('button')).toHaveAccessibleName(new RegExp(label))
     })
 
     it('drops the alert once its row is gone', async () => {

@@ -175,6 +175,39 @@ describe('ObsPanel', () => {
     })
   })
 
+  describe('with many scenes', () => {
+    const many = Array.from({ length: 40 }, (_, i) => `Scene ${i + 1}`)
+    // happy-dom has no layout, so these pin the classes; the real fit is checked in a browser.
+    const scroller = () =>
+      screen.getByRole('button', { name: 'Scene 40' }).closest('.overflow-y-auto') as HTMLElement
+
+    it('scrolls the scenes by themselves, leaving audio and output outside', () => {
+      show(live({ scenes: many }))
+      const list = scroller()
+      expect(screen.getByRole('group', { name: 'Scenes' })).toBe(list)
+      expect(list).toHaveClass('min-h-0', 'touch-pan-y')
+      for (const name of ['Audio', 'Output'])
+        expect(list).not.toContainElement(screen.getByRole('group', { name }))
+      for (const scene of within(list).getAllByRole('button'))
+        expect(scene.className).toMatch(TOUCH)
+    })
+
+    it('gives up height to audio and output, but never less than one row of scenes', () => {
+      const { region } = show(live({ scenes: many }))
+      const body = within(region).getByRole('group', { name: 'OBS' })
+      expect(body.firstElementChild).toHaveClass('flex', 'h-full', 'flex-col')
+      // 132px: the heading, its gap and one 96px scene.
+      expect(scroller().parentElement).toHaveClass('flex', 'flex-col', 'min-h-33')
+      for (const name of ['Audio', 'Output'])
+        expect(screen.getByRole('group', { name }).parentElement).toHaveClass('shrink-0')
+    })
+
+    it("leaves room inside the scene scroller for the buttons' 4px focus rings", () => {
+      show(live({ scenes: many }))
+      expect(scroller()).toHaveClass('p-1', '-m-1')
+    })
+  })
+
   it('says so when OBS lists no scenes', () => {
     show(live({ scenes: [], programScene: null }))
     const group = screen.getByRole('group', { name: 'Scenes' })
