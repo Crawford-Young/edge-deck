@@ -5,6 +5,7 @@ import { resetFlow, setZoom } from '../../../tests/xyflow-mock'
 import type { GraphAgent } from '../types'
 import { AgentNode, type AgentFlowNode, type AgentNodeData } from './AgentNode'
 import { MAX_ZOOM, MIN_ZOOM } from './AgentWeb'
+import { LABEL_SIDE_PX } from './layout'
 import {
   DENSE_ALL_LABELS_ZOOM,
   HALO_SCREEN_PX,
@@ -33,7 +34,7 @@ const agent = (over: Partial<GraphAgent> = {}): GraphAgent => ({
   parent: null,
   kind: 'orchestrator',
   role: 'implementer',
-  chargeKey: 'demo#7',
+  chargeKey: 'issue_demo-app-7',
   name: 'agent-one',
   state: 'working',
   costUsd: 1.5,
@@ -71,7 +72,7 @@ describe('AgentNode, normal look', () => {
   it('is a button named by role, charge and state words', () => {
     renderNode(agent())
     const named = screen.getByRole('button', { name: /implementer/ })
-    expect(named).toHaveAccessibleName(/demo#7/)
+    expect(named).toHaveAccessibleName(/issue_demo-app-7/)
     expect(named).toHaveAccessibleName(/working/)
   })
 
@@ -88,7 +89,7 @@ describe('AgentNode, normal look', () => {
 
   it('leaves out charge, cost and context when unknown', () => {
     renderNode(agent({ chargeKey: null, costUsd: null, contextPct: null }))
-    expect(button()).not.toHaveAccessibleName(/demo#7/)
+    expect(button()).not.toHaveAccessibleName(/issue_demo-app-7/)
     expect(screen.queryByText(/\$/)).toBeNull()
     expect(screen.queryByText(/%/)).toBeNull()
     expect(screen.queryByRole('meter', { hidden: true })).toBeNull()
@@ -120,6 +121,80 @@ describe('AgentNode, normal look', () => {
     renderNode(agent({ depth: 2 }))
     expect(button()).toHaveAttribute('data-size', 'default')
   })
+
+  const STATES = ['working', 'needs_you', 'idle', 'done'] as const
+  /** strate-core's charge key shapes, long enough that the first must be cut. */
+  const ISSUE_KEY = 'issue_claude-config-512'
+  const slot = (name: string): HTMLElement =>
+    button().querySelector(`[data-slot="${name}"]`) as HTMLElement
+
+  it.each(STATES.flatMap((state) => [0, 2].map((depth) => ({ state, depth }))))(
+    'holds a $state node at depth $depth to the footprint width, one line a part',
+    ({ state, depth }) => {
+      renderNode(agent({ state, depth, chargeKey: ISSUE_KEY }))
+      expect(button()).toHaveClass(
+        '[&_[data-slot=name]]:max-w-(--label-width)',
+        '[&_[data-slot=name]]:truncate',
+        '[&_[data-slot=detail]]:w-(--label-width)',
+        '[&_[data-slot=detail]]:flex-wrap',
+        '[&_[data-slot=detail]]:gap-y-0',
+        '[&_[data-slot=detail]]:whitespace-nowrap',
+      )
+      expect(button().style.getPropertyValue('--label-width')).toBe(
+        `${nodeSizePx(depth, false) + 2 * LABEL_SIDE_PX}px`,
+      )
+    },
+  )
+
+  it.each(STATES)('names a %s node by its whole charge key', (state) => {
+    renderNode(agent({ state, chargeKey: ISSUE_KEY }))
+    expect(button()).toHaveAccessibleName(new RegExp(ISSUE_KEY))
+  })
+
+  it.each([
+    // [charge key, the part an ellipsis may cut, the number that always shows]
+    [ISSUE_KEY, 'issue_claude-config', '-512'],
+    ['issue_demo-app-7', 'issue_demo-app', '-7'],
+    ['demo-app#12', 'demo-app', '#12'],
+    ['topic_placeholder-slug', 'topic_placeholder-slug', ''],
+    ['repo_demo-app', 'repo_demo-app', ''],
+  ])('draws %s on a full line of its own, cutting before the number', (chargeKey, head, tail) => {
+    renderNode(agent({ chargeKey }))
+    const line = slot('detail').firstElementChild?.firstElementChild as HTMLElement
+    expect(line).toHaveClass('flex', 'w-(--label-width)')
+    const [cut, kept] = [...line.querySelectorAll<HTMLElement>('[aria-hidden="true"]')]
+    expect(cut).toHaveTextContent(head)
+    expect(cut).toHaveClass('truncate')
+    expect(kept?.textContent ?? '').toBe(tail)
+    if (tail !== '') expect(kept).toHaveClass('shrink-0')
+  })
+
+  it.each(
+    STATES.flatMap((state) =>
+      [
+        // [charge key, cost, the first line, what goes beside the state]
+        { chargeKey: ISSUE_KEY, costUsd: 1.5, after: ' · $1.50' },
+        { chargeKey: ISSUE_KEY, costUsd: null, after: '' },
+        { chargeKey: null, costUsd: 1.5, after: ' · $1.50' },
+        { chargeKey: null, costUsd: null, after: '' },
+      ].map((parts) => ({ state, ...parts })),
+    ),
+  )(
+    'keeps no stray dot: $state, charge $chargeKey, cost $costUsd',
+    ({ state, chargeKey, costUsd, after }) => {
+      renderNode(agent({ state, chargeKey, costUsd }))
+      // jsdom applies no stylesheet: take the node's hiding classes as the selectors they are.
+      const gone = [...button().classList]
+        .filter((c) => c.endsWith(':hidden'))
+        .map((c) => c.slice(1, -']:hidden'.length).replaceAll('_', ' ').replace('&', ':scope'))
+        .flatMap((selector) => [...button().querySelectorAll(selector)])
+      const parts = [...slot('detail').children].filter((c) => !gone.includes(c))
+      // The charge fills the first line; the rest is the second.
+      const second = chargeKey === null ? parts : parts.slice(1)
+      const words = state === 'needs_you' ? 'needs you' : state
+      expect(second.map((c) => c.textContent).join(' ')).toBe(`${words}${after}`)
+    },
+  )
 
   it.each([MIN_ZOOM, 0.5, 1, MAX_ZOOM])(
     'keeps the needs-you halo HALO_SCREEN_PX wide on screen at zoom %f',
@@ -167,7 +242,7 @@ describe('AgentNode, dense look', () => {
     expect(text).not.toMatch(/working/)
     expect(text).not.toMatch(/needs you/i)
     expect(button()).toHaveAccessibleName(/implementer/)
-    expect(button()).toHaveAccessibleName(/demo#7/)
+    expect(button()).toHaveAccessibleName(/issue_demo-app-7/)
     expect(button()).toHaveAccessibleName(/working/)
   })
 

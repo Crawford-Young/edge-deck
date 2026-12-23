@@ -6,6 +6,7 @@ import { expectColourHeld } from '../../../tests/badge'
 import type { CloudNode as CloudNodeT, CloudStatus } from '../types'
 import { MAX_ZOOM, MIN_ZOOM } from './AgentWeb'
 import { CloudNode, type CloudFlowNode, type CloudNodeData } from './CloudNode'
+import { LABEL_SIDE_PX } from './layout'
 import {
   DENSE_ALL_LABELS_ZOOM,
   DENSE_ROOT_LABEL_MAX_PX,
@@ -163,6 +164,31 @@ describe('CloudNode, normal look', () => {
     unmount()
     renderNode(node({ url: PAGE }))
     expect(ring()).not.toHaveAccessibleName(/null|undefined/)
+  })
+
+  const LONG_TITLE = 'A synthetic session title long enough to run far past its footprint'
+
+  it.each(STATUSES.flatMap((status) => [0, 2].map((depth) => ({ status, depth }))))(
+    'holds a $status name at depth $depth to one line within the footprint width',
+    ({ status, depth }) => {
+      renderNode(node({ status, depth, title: LONG_TITLE, url: PAGE }))
+      expect(ring().querySelector('[data-slot=name]')).toHaveTextContent(LONG_TITLE)
+      expect(ring()).toHaveClass(
+        '[&_[data-slot=name]]:max-w-(--label-width)',
+        '[&_[data-slot=name]]:truncate',
+      )
+      expect(ring().style.getPropertyValue('--label-width')).toBe(
+        `${nodeSizePx(depth, false) + 2 * LABEL_SIDE_PX}px`,
+      )
+    },
+  )
+
+  it.each([
+    ['button', PAGE],
+    ['group', null],
+  ])('names a %s by its whole title, however long', (role, url) => {
+    renderNode(node({ title: LONG_TITLE, url }))
+    expect(screen.getByRole(role, { name: new RegExp(LONG_TITLE) })).toBe(ring())
   })
 
   it('has no context gauge and no cost', () => {

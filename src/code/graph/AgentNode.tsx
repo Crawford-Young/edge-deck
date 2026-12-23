@@ -18,6 +18,7 @@ import {
   labelScale,
   nodeSizePx,
 } from './rules'
+import { LABEL_SIDE_PX } from './layout'
 
 export type AgentNodeData = { agent: GraphAgent; dense: boolean; childCount: number }
 
@@ -28,6 +29,41 @@ const RING_STATE: Record<AgentState, AgentNodeState> = {
   needs_you: 'needs-you',
   idle: 'idle',
   done: 'done',
+}
+
+/**
+ * Normal look: the ring is as wide as the footprint layout.ts keeps (`--label-width`), one line
+ * a part, so its height is bounded too: the name (ellipsised), the charge key on a line of its
+ * own (`ChargeKey`), then `state · $cost`, never wrapped. The library draws charge, state and
+ * cost as one row, so the dot after the charge, left at a line's end, is hidden.
+ */
+const NORMAL_LABEL = [
+  '[&_[data-slot=name]]:max-w-(--label-width)',
+  '[&_[data-slot=name]]:truncate',
+  '[&_[data-slot=detail]]:w-(--label-width)',
+  '[&_[data-slot=detail]]:flex-wrap',
+  '[&_[data-slot=detail]]:gap-y-0',
+  '[&_[data-slot=detail]]:whitespace-nowrap',
+  '[&_[data-slot=detail]>:first-child:not([data-slot=state])+[aria-hidden]]:hidden',
+].join(' ')
+
+/** A key's trailing number, `issue_<repo>-512`'s `-512`: what tells two apart. */
+const KEY_NUMBER = /[-#]\d+$/
+
+/** A charge key on one line, cut before its number; assistive tech reads all of it. */
+function ChargeKey({ value }: { value: string }) {
+  const number = KEY_NUMBER.exec(value)?.[0] ?? ''
+  return (
+    <span className="flex w-(--label-width) justify-center">
+      <span aria-hidden="true" className="truncate">
+        {value.slice(0, value.length - number.length)}
+      </span>
+      <span aria-hidden="true" className="shrink-0">
+        {number}
+      </span>
+      <span className="sr-only">{value}</span>
+    </span>
+  )
 }
 
 // Both ends sit on the disc's centre, hidden, so a straight edge runs centre to centre.
@@ -59,7 +95,7 @@ export function AgentNode({ data }: NodeProps<AgentFlowNode>) {
   const ring = {
     name,
     state: RING_STATE[agent.state],
-    charge: agent.chargeKey ?? undefined,
+    charge: agent.chargeKey === null ? undefined : <ChargeKey value={agent.chargeKey} />,
     cost:
       agent.costUsd === null ? undefined : (
         <span className="font-mono tabular-nums">{`$${agent.costUsd.toFixed(2)}`}</span>
@@ -91,11 +127,14 @@ export function AgentNode({ data }: NodeProps<AgentFlowNode>) {
           size={agent.depth === 0 ? 'root' : 'default'}
           // The name hangs clear of the halo's reach (the ring's own gap is a flat 8px);
           // layout.ts counts it, once, in LABEL_BELOW_PX.
-          className="[&>:first-child]:mb-(--halo-label-extra)"
+          className={`[&>:first-child]:mb-(--halo-label-extra) ${NORMAL_LABEL}`}
           style={
-            haloWidth === undefined
-              ? undefined
-              : ({ '--halo-label-extra': `${haloLabelExtraPx(haloWidth)}px` } as CSSProperties)
+            {
+              '--label-width': `${size + 2 * LABEL_SIDE_PX}px`,
+              ...(haloWidth !== undefined && {
+                '--halo-label-extra': `${haloLabelExtraPx(haloWidth)}px`,
+              }),
+            } as CSSProperties
           }
         />
       )}
