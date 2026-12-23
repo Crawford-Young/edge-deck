@@ -221,6 +221,84 @@ describe('ObsPanel', () => {
     })
   })
 
+  describe('keeping the live scene in view', () => {
+    const many = Array.from({ length: 20 }, (_, i) => `Scene ${i + 1}`)
+    const on = (n: number, extra: Partial<ObsState> = {}) =>
+      live({ scenes: many, programScene: `Scene ${n}`, ...extra })
+    const list = () => screen.getByRole('group', { name: 'Scenes' })
+
+    // happy-dom has no layout, so this stands one in: a list 228px tall at y=100, holding one
+    // 96px scene every 108px inside 4px of padding.
+    beforeEach(() => {
+      vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (
+        this: Element,
+      ) {
+        const scroller = this.closest('[role="group"].overflow-y-auto') as HTMLElement | null
+        if (scroller === this) return new DOMRect(0, 100, 600, 228)
+        if (!scroller) return new DOMRect()
+        const row = [...scroller.children].indexOf(this)
+        return new DOMRect(4, 104 + row * 108 - scroller.scrollTop, 160, 96)
+      })
+    })
+    afterEach(() => {
+      vi.restoreAllMocks()
+    })
+
+    // Scene 10's row ends 1168px into the list's content, so the least scroll that shows it
+    // whole, with 4px for its focus ring, is 848. Scene 2's row starts at 108.
+    it('scrolls down to it when the list first appears', () => {
+      show(on(10))
+      expect(list().scrollTop).toBe(848)
+    })
+
+    it('follows a switch made in OBS, down and back up', () => {
+      const { rerender } = show(on(1))
+      expect(list().scrollTop).toBe(0)
+      rerender(<ObsPanel obs={on(10)} />)
+      expect(list().scrollTop).toBe(848)
+      rerender(<ObsPanel obs={on(2)} />)
+      expect(list().scrollTop).toBe(108)
+    })
+
+    it('holds still for a switch to a scene already wholly in view', () => {
+      const { rerender } = show(on(1))
+      rerender(<ObsPanel obs={on(2)} />)
+      expect(list().scrollTop).toBe(0)
+    })
+
+    it('leaves the list where a finger put it while the live scene stays the same', () => {
+      const { rerender } = show(on(10))
+      list().scrollTop = 0
+      rerender(<ObsPanel obs={on(10, { streaming: true, scenes: [...many] })} />)
+      expect(list().scrollTop).toBe(0)
+    })
+
+    it('scrolls once the scenes arrive after the program scene', () => {
+      const { rerender } = show(on(10, { scenes: [] }))
+      rerender(<ObsPanel obs={on(10)} />)
+      expect(list().scrollTop).toBe(848)
+    })
+
+    it('stays put with no program scene', () => {
+      show(on(10, { programScene: null }))
+      expect(list().scrollTop).toBe(0)
+    })
+
+    it('moves only the scene list, and leaves focus where it was', () => {
+      const into = vi.spyOn(Element.prototype, 'scrollIntoView')
+      const { rerender, region } = show(on(1))
+      const body = within(region).getByRole('group', { name: 'OBS' })
+      const mic = screen.getByRole('button', { name: /^Mic/ })
+      mic.focus()
+      rerender(<ObsPanel obs={on(10)} />)
+      expect(list().scrollTop).toBe(848)
+      expect(mic).toHaveFocus()
+      // scrollIntoView would drag the panel body and the page along.
+      expect(into).not.toHaveBeenCalled()
+      for (const el of [body, region, document.documentElement]) expect(el.scrollTop).toBe(0)
+    })
+  })
+
   it('says so when OBS lists no scenes', () => {
     show(live({ scenes: [], programScene: null }))
     const group = screen.getByRole('group', { name: 'Scenes' })
