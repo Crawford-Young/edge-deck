@@ -88,6 +88,11 @@ const PLACE_STEP_PX = 7
  * nearer the island's middle (`fromMiddle`): without it a chain of agents grows into a line.
  */
 const PLACE_SLACK = 2.25
+/**
+ * Normal sessions sharing the row: a newcomer's spot may fit the web this much smaller than its best
+ * spot would, to be nearer its island's middle.
+ */
+const PLACE_FIT_SLACK = 0.01
 
 export interface Point {
   readonly x: number
@@ -114,6 +119,9 @@ export interface LayoutOptions {
   /** The line a named node draws under its name when it waits; NEEDS_YOU_TAG by default. */
   tag?: string
 }
+
+/** `Math.hypot` and `Math.pow` are engine-approximated; a product is the same on every engine. */
+const squared = (x: number): number => x * x
 
 interface SimNode extends SimulationNodeDatum {
   id: number
@@ -201,7 +209,7 @@ const isUnderName = (node: SimNode, root: SimNode): boolean => {
   const top = root.y + root.radius
   const x = Math.min(Math.max(node.x, root.x - root.halfWidth), root.x + root.halfWidth)
   const y = Math.min(Math.max(node.y, top), top + root.below)
-  return (node.x - x) ** 2 + (node.y - y) ** 2 < node.radius ** 2
+  return squared(node.x - x) + squared(node.y - y) < squared(node.radius)
 }
 
 /**
@@ -215,7 +223,9 @@ const areClear = (a: SimNode, b: SimNode, dense: boolean): boolean => {
   }
   const apart = a.radius + b.radius + DENSE_COLLIDE_GAP_PX
   return (
-    (a.x - b.x) ** 2 + (a.y - b.y) ** 2 >= apart ** 2 && !isUnderName(a, b) && !isUnderName(b, a)
+    squared(a.x - b.x) + squared(a.y - b.y) >= squared(apart) &&
+    !isUnderName(a, b) &&
+    !isUnderName(b, a)
   )
 }
 
@@ -223,11 +233,23 @@ const areClear = (a: SimNode, b: SimNode, dense: boolean): boolean => {
 const paneAspect = (): number => DENSE_FIT_VIEW_PX.width / DENSE_FIT_VIEW_PX.height
 
 /**
- * How far a spot is from an island's middle, height counting `aspect` times as much as width: an
- * island that grows by it becomes that much wider than tall.
+ * How far a spot is from an island's middle, squared, height counting `aspect` times as much as
+ * width: an island that grows by it becomes that much wider than tall.
  */
 const fromMiddle = (spot: Point, middle: Point, aspect: number): number =>
-  Math.hypot(spot.x - middle.x, (spot.y - middle.y) * aspect)
+  squared(spot.x - middle.x) + squared((spot.y - middle.y) * aspect)
+
+/**
+ * Normal look: the zoom a whole-web fit lands on with an island of bounds `box` in one row with
+ * `others`.
+ */
+const rowFitZoom = (box: Bounds, others: readonly Bounds[]): number => {
+  const row = [box, ...others]
+  return fitZoom(
+    row.reduce((sum, b) => sum + b.width, 0) + others.length * ISLAND_GAP_PX,
+    Math.max(...row.map(bottomOf)) - Math.min(...row.map((b) => b.y)),
+  )
+}
 
 /** A dense root's or hub's label room for `agent`; null for a node the dense look never names. */
 const denseRoomOf = (agent: GraphAgent, childCount: number, tag: string): DenseLabelRoom | null =>
@@ -289,55 +311,67 @@ function* spiral(from: Point, reach: number): Generator<Point & { readonly out: 
   }
 }
 
-/** How far a spot is outside the box around some nodes' centres; 0 inside it. */
-const outsideOf = (nodes: readonly SimNode[]): ((spot: Point) => number) => {
+/** Whether a spot is within 2 x LINK_DISTANCE_PX of the box around some nodes' centres. */
+const isNear = (nodes: readonly SimNode[]): ((spot: Point) => boolean) => {
   const xs = nodes.map((n) => n.x)
   const ys = nodes.map((n) => n.y)
   const [left, right] = [Math.min(...xs), Math.max(...xs)]
   const [top, bottom] = [Math.min(...ys), Math.max(...ys)]
   return ({ x, y }) =>
-    Math.hypot(Math.max(left - x, 0, x - right), Math.max(top - y, 0, y - bottom))
+    squared(Math.max(left - x, 0, x - right)) + squared(Math.max(top - y, 0, y - bottom)) <=
+    squared(2 * LINK_DISTANCE_PX)
+}
+
+/** How a newcomer's clear spots are ranked. */
+interface Placing {
+  readonly dense: boolean
+  /** How much wider than tall the island grows (`fromMiddle`). */
+  readonly aspect: number
+  /** Normal sessions sharing the row: the zoom the web fits at with the island's bounds this. */
+  readonly zoomWith: ((box: Bounds) => number) | null
 }
 
 /**
  * Survivors kept, either look: each new node takes a clear spot (`areClear`) by its parent (the
  * survivors' centroid with none), parents before children: of those up to PLACE_SLACK times as far
- * as the nearest, the one closest to the middle, within 2 x LINK_DISTANCE_PX of the survivors so a
- * burst of new nodes stays by them. Forces cannot do this: a node starting inside a shell of
- * pinned ones stays on top of them.
+ * as the nearest, one within 2 x LINK_DISTANCE_PX of the survivors if any is, so a burst of new
+ * nodes stays by them; of those, with `zoomWith`, one that fits the web within PLACE_FIT_SLACK of
+ * the best; and of those the one closest to the middle. Forces cannot do this: a node starting
+ * inside a shell of pinned ones stays on top of them.
  */
 const placeNewcomers = (
   nodes: readonly SimNode[],
   parentOf: ReadonlyMap<number, SimNode | undefined>,
   centroid: Point,
-  dense: boolean,
-  aspect: number,
+  { dense, aspect, zoomWith }: Placing,
 ): void => {
   const survivors = nodes.filter((n) => n.fx !== undefined)
-  const outside = outsideOf(survivors)
+  const near = isNear(survivors)
   const placed = [...survivors]
   const newcomers = nodes.filter((n) => n.fx === undefined).sort((a, b) => a.depth - b.depth)
   for (const node of newcomers) {
     const parent = parentOf.get(node.id)
     const from = parent !== undefined && placed.includes(parent) ? parent : centroid
-    // A spot near the survivors beats any that isn't; then the one closest to the middle wins.
-    let best: Point = from
-    let [bestFar, bestOff] = [Infinity, Infinity]
+    // Clear spots none of which beats another on both counts; `zoom` is 0 far from the survivors.
+    const clear: { readonly spot: Point; readonly zoom: number; readonly off: number }[] = []
+    let floor = 0
     let limit = Infinity
     for (const spot of spiral(from, Infinity)) {
       if (spot.out > limit) break
-      const far = outside(spot) > 2 * LINK_DISTANCE_PX ? 1 : 0
-      const off = fromMiddle(spot, centroid, aspect)
-      if (far > bestFar || (far === bestFar && off >= bestOff)) continue
       const there = { ...node, x: spot.x, y: spot.y }
+      const zoom = near(spot) ? (zoomWith?.(boundsOf([...placed, there])) ?? 1) : 0
+      const off = fromMiddle(spot, centroid, aspect)
+      if (zoom < floor || clear.some((c) => c.zoom >= zoom && c.off <= off)) continue
       if (!placed.every((other) => areClear(there, other, dense))) continue
       if (limit === Infinity) limit = spot.out * PLACE_SLACK
-      best = spot
-      bestFar = far
-      bestOff = off
+      floor = Math.max(floor, zoom * (1 - PLACE_FIT_SLACK))
+      clear.push({ spot, zoom, off })
     }
-    node.x = best.x
-    node.y = best.y
+    const { spot } = clear
+      .filter((c) => c.zoom >= floor)
+      .reduce((best, c) => (c.off < best.off ? c : best))
+    node.x = spot.x
+    node.y = spot.y
     placed.push(node)
   }
 }
@@ -369,13 +403,14 @@ const clearRootNames = (
         ),
       }
     : { width, height }
+  const reach = Math.sqrt(squared(width) + squared(height))
   // A disc that moves can free a spot for one that had none, so go round until none moves.
   let moved = true
   while (moved) {
     moved = false
     for (const node of under.filter(isUnderAnyName)) {
       const others = nodes.filter((n) => n !== node)
-      for (const spot of spiral({ x: node.x, y: node.y }, Math.hypot(width, height))) {
+      for (const spot of spiral({ x: node.x, y: node.y }, reach)) {
         const there = { ...node, x: spot.x, y: spot.y }
         if (!others.every((other) => areClear(there, other, true))) continue
         const size = boundsOf([...others, there])
@@ -389,16 +424,15 @@ const clearRootNames = (
   }
 }
 
-/** Settle one island; survivors in `previous` are pinned at their old point. */
-const settle = (
+/** One island's nodes before it settles; survivors in `previous` are pinned at their old point. */
+const nodesOf = (
   island: Island,
+  counts: ReadonlyMap<number, number>,
   dense: boolean,
   previous: ReadonlyMap<string, Point> | undefined,
   tag: string,
-  alone: boolean,
-): { nodes: SimNode[]; positions: Map<string, Point>; survivors: number } => {
-  const counts = childCounts(island)
-  const nodes: SimNode[] = island.agents.map((agent, i) => {
+): SimNode[] =>
+  island.agents.map((agent, i) => {
     const key = nodeKey(island.sessionId, agent.id)
     const spiral = SPIRAL_STEP_PX * Math.sqrt(i)
     const radius = nodeSizePx(agent.depth, dense) / 2
@@ -420,6 +454,15 @@ const settle = (
     }
     return node
   })
+
+/** Settle one island's `nodes` where they are to be drawn; survivors stay pinned. */
+const settle = (
+  island: Island,
+  nodes: SimNode[],
+  counts: ReadonlyMap<number, number>,
+  placing: Placing,
+): void => {
+  const { dense } = placing
   const pinned = nodes.filter((n) => n.fx !== undefined)
   const survivors = pinned.length
   const byId = new Map(nodes.map((n) => [n.id, n]))
@@ -431,9 +474,8 @@ const settle = (
       x: pinned.reduce((sum, n) => sum + n.x, 0) / survivors,
       y: pinned.reduce((sum, n) => sum + n.y, 0) / survivors,
     }
-    // Dense islands that share the pane wrap into rows, so only one alone takes the pane's shape.
-    placeNewcomers(nodes, parentOf, centroid, dense, dense && !alone ? 1 : paneAspect())
-    return { nodes, positions: positionsOf(nodes), survivors }
+    placeNewcomers(nodes, parentOf, centroid, placing)
+    return
   }
 
   const links: SimulationLinkDatum<SimNode>[] = island.edges
@@ -463,8 +505,6 @@ const settle = (
   if (!dense) simulation.force('footprint', footprintForce(nodes))
   simulation.tick(SETTLE_TICKS)
   if (dense) clearRootNames(nodes, counts)
-
-  return { nodes, positions: positionsOf(nodes), survivors }
 }
 
 /** A gap short of the look's island gap by no more than this is float noise, not overlap, px. */
@@ -530,6 +570,13 @@ export const DENSE_FIT_VIEW_PX = { width: 1028, height: 383 } as const
 /** A fit frames each island's cluster target: its bounds padded this much (CLUSTER_PAD_PX). */
 export const FIT_FRAME_PAD_PX = 48
 
+/** The zoom a fit of a web this size lands on in the Agents pane, before React Flow clamps it. */
+const fitZoom = (width: number, height: number): number =>
+  Math.min(
+    DENSE_FIT_VIEW_PX.width / (width + 2 * FIT_FRAME_PAD_PX),
+    DENSE_FIT_VIEW_PX.height / (height + 2 * FIT_FRAME_PAD_PX),
+  )
+
 /**
  * The zoom a whole-web fit of `layouts` lands on in the Agents pane, before React Flow clamps it.
  * No layouts frame nothing, so nothing limits the zoom: `Infinity` (never the `-0` the maths gives).
@@ -539,10 +586,7 @@ export const denseFitZoom = (layouts: readonly IslandLayout[]): number => {
   const boxes = layouts.map((l) => l.bounds)
   const width = Math.max(...boxes.map(rightOf)) - Math.min(...boxes.map((b) => b.x))
   const height = Math.max(...boxes.map(bottomOf)) - Math.min(...boxes.map((b) => b.y))
-  return Math.min(
-    DENSE_FIT_VIEW_PX.width / (width + 2 * FIT_FRAME_PAD_PX),
-    DENSE_FIT_VIEW_PX.height / (height + 2 * FIT_FRAME_PAD_PX),
-  )
+  return fitZoom(width, height)
 }
 
 /** Whether two islands come closer than DENSE_ISLAND_GAP_PX on both axes. */
@@ -656,22 +700,30 @@ export const layoutWeb = (
   options: LayoutOptions = {},
 ): IslandLayout[] => {
   const { previous, dense = false, tag = NEEDS_YOU_TAG } = options
-  const entries: Entry[] = islands.map((island) => {
-    const { nodes, positions, survivors } = settle(
-      island,
+  const alone = islands.length === 1
+  const webs = islands.map((island) => {
+    const counts = childCounts(island)
+    const nodes = nodesOf(island, counts, dense, previous, tag)
+    const pinned = nodes.filter((n) => n.fx !== undefined)
+    // Where the island's survivors sit orders the walk; growth can't reorder it.
+    return { island, counts, nodes, anchor: pinned.length > 0 ? boundsOf(pinned) : null }
+  })
+  const entries: Entry[] = webs.map((web) => {
+    const { island, counts, nodes, anchor } = web
+    const others = webs.flatMap((w) => (w === web || w.anchor === null ? [] : [w.anchor]))
+    // An island alone takes the pane's shape. Those that share it grow round: dense ones wrap into
+    // rows, and normal ones share one row, so there each spot counts by how the whole row fits.
+    settle(island, nodes, counts, {
       dense,
-      previous,
-      tag,
-      islands.length === 1,
-    )
+      aspect: alone ? paneAspect() : 1,
+      zoomWith: dense || alone ? null : (box) => rowFitZoom(box, others),
+    })
     const layout: IslandLayout = {
       sessionId: island.sessionId,
-      positions,
+      positions: positionsOf(nodes),
       bounds: boundsOf(nodes),
     }
-    // Where the island's survivors sit orders the walk; growth can't reorder it.
-    const pinned = survivors > 0 ? boundsOf(nodes.filter((n) => n.fx !== undefined)) : null
-    return { layout, anchor: pinned && { x: pinned.x, y: pinned.y } }
+    return { layout, anchor }
   })
   return dense ? packRows(entries) : packRow(entries)
 }

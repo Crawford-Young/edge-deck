@@ -1,6 +1,6 @@
 // edge-deck#3: finished workers stay in the web, so a long session's island only grows, mostly
 // one worker at a time around survivors that keep their places.
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import type { GraphAgent, Island } from '../types'
 import {
   DENSE_COLLIDE_GAP_PX,
@@ -337,6 +337,100 @@ describe.each<[string, ParentOf]>([
     const { width, height } = grown(n).bounds
     expect(width).toBeGreaterThan(height)
   })
+})
+
+/** Sessions `s-1`, `s-2`, ... of these sizes, all of one shape. */
+const webOf = (sizes: readonly number[], parentOf: ParentOf): Island[] =>
+  sizes.map((n, i) => ({ ...treeOf(n, parentOf), sessionId: `s-${i + 1}` }))
+
+/** Every web the sessions pass through, each a root at first, one agent more at a time in turn. */
+const grownInTurn = (
+  sizes: readonly number[],
+  parentOf: ParentOf,
+): { readonly islands: readonly Island[]; readonly layouts: readonly IslandLayout[] }[] => {
+  const steps = Array.from({ length: Math.max(...sizes) }, (_, i) => i + 1).flatMap((n) =>
+    n === 1
+      ? [sizes.map(() => 1)]
+      : sizes.flatMap((size, k) =>
+          n > size ? [] : [sizes.map((s, i) => Math.min(s, i <= k ? n : n - 1))],
+        ),
+  )
+  let previous: ReadonlyMap<string, Point> = new Map()
+  return steps.map((now) => {
+    const islands = webOf(now, parentOf)
+    const layouts = layoutWeb(islands, { previous })
+    previous = new Map(layouts.flatMap((l) => [...l.positions]))
+    return { islands, layouts }
+  })
+}
+
+const star: ParentOf = (id) => (id === 1 ? null : 1)
+const chain: ParentOf = (id) => (id === 1 ? null : id - 1)
+
+describe('normal sessions side by side that grow one agent at a time', () => {
+  // Sessions share one row, so each may be only its share of the pane's width. `round` is the zoom
+  // the web fitted at when every session grew round (263e0bf); a 5% smaller fit is let through.
+  it.each<[string, number[], ParentOf, number]>([
+    ['two stars of 4', [4, 4], star, 0.638],
+    ['two planner-shaped of 8', [8, 8], planners, 0.453],
+    ['three stars of 4', [4, 4, 4], star, 0.498],
+    ['three chains of 6', [6, 6, 6], chain, 0.45],
+    ['four stars of 4', [4, 4, 4, 4], star, 0.37],
+    ['four planner-shaped of 4', [4, 4, 4, 4], planners, 0.35],
+    ['four stars of 6', [6, 6, 6, 6], star, 0.305],
+    ['six stars of 4', [4, 4, 4, 4, 4, 4], star, 0.245],
+    ['12, 6, 3 and 3, stars', [12, 6, 3, 3], star, 0.327],
+  ])('%s fit the pane as large as round ones did', (_name, sizes, parentOf, round) => {
+    const last = grownInTurn(sizes, parentOf).at(-1)
+    expect(denseFitZoom(last?.layouts ?? [])).toBeGreaterThanOrEqual(round * 0.95)
+  })
+
+  it.each<[string, number[], number]>([
+    ['12 beside 3', [12, 3], 0.45],
+    ['20 beside 2', [20, 2], 0.35],
+  ])('a star of %s still takes the width the small one leaves', (_name, sizes, zoom) => {
+    const last = grownInTurn(sizes, star).at(-1)
+    expect(denseFitZoom(last?.layouts ?? [])).toBeGreaterThanOrEqual(zoom)
+  })
+
+  it.each<[string, number[], ParentOf]>([
+    ['four stars', [6, 6, 6, 6], star],
+    ['three planner-shaped sessions', [8, 8, 8], planners],
+    ['lopsided chains', [12, 6, 3, 3], chain],
+    ['random trees', [12, 12], anyTree(7919)],
+  ])(
+    '%s stack no disc or label, and survivors move only right, whole',
+    (_name, sizes, parentOf) => {
+      let before: readonly IslandLayout[] = []
+      for (const { islands, layouts } of grownInTurn(sizes, parentOf)) {
+        const discs = islands.flatMap((island, i) => discsOf(island, layouts[i] as IslandLayout))
+        expect(stacked(discs)).toEqual([])
+        before.forEach((old, i) => {
+          const now = (layouts[i] as IslandLayout).positions
+          const moves = [...old.positions].map(([key, p]) => {
+            const at = now.get(key) as Point
+            expect(at.y).toBe(p.y)
+            return at.x - p.x
+          })
+          expect(Math.min(...moves)).toBeGreaterThanOrEqual(0)
+          expect(Math.max(...moves) - Math.min(...moves)).toBeLessThan(1e-6)
+        })
+        before = layouts
+      }
+    },
+  )
+})
+
+it('places nothing by Math.hypot, whose last bits differ between JS engines', () => {
+  const hypot = vi.spyOn(Math, 'hypot').mockReturnValue(NaN)
+  try {
+    grownInTurn([4, 4], planners)
+    const dense = only(layoutWeb([treeOf(30, planners)], { dense: true }))
+    layoutWeb([treeOf(31, planners)], { dense: true, previous: dense.positions })
+    expect(hypot).not.toHaveBeenCalled()
+  } finally {
+    hypot.mockRestore()
+  }
 })
 
 it.each<[string, ParentOf]>([
