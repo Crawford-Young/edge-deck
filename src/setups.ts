@@ -23,8 +23,13 @@ export function tap(state: SetupsState, setup: Setup): SetupsState {
   return { ...state, selected: setup, resting: setup }
 }
 
-/** Acts only when `streaming` changes; anything else returns the same state. */
-export function obs(state: SetupsState, streaming: boolean): SetupsState {
-  if (streaming === state.streaming) return state
-  return { ...state, streaming, selected: streaming ? 'stream' : state.resting }
+/**
+ * A stream starting shows the Stream setup, which stays until the stream is over and, if it
+ * was dropped, until that alarm is dismissed. A report that changes nothing returns the same state.
+ */
+export function obs(state: SetupsState, streaming: boolean, dropped = false): SetupsState {
+  const selected =
+    streaming && !state.streaming ? 'stream' : streaming || dropped ? state.selected : state.resting
+  if (streaming === state.streaming && selected === state.selected) return state
+  return { ...state, streaming, selected }
 }

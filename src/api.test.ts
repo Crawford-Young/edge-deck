@@ -5,6 +5,7 @@ import {
   type CodeSnapshot,
   focusTerminal,
   githubState,
+  obsDismissDrop,
   obsRecord,
   obsSetMute,
   obsSetScene,
@@ -36,6 +37,7 @@ beforeEach(() => {
 const obsIdle = (connection: ObsState['connection']): ObsState => ({
   connection,
   streaming: false,
+  streamDropped: false,
   reconnecting: false,
   recording: false,
   streamPending: null,
@@ -51,6 +53,7 @@ const obsIdle = (connection: ObsState['connection']): ObsState => ({
 const obsLive: ObsState = {
   connection: 'connected',
   streaming: true,
+  streamDropped: false,
   reconnecting: false,
   recording: false,
   streamPending: null,
@@ -104,11 +107,13 @@ describe('OBS commands', () => {
     await obsStream(false)
     await obsRecord(true)
     await obsRecord(false)
+    await obsDismissDrop()
     expect(invoke.mock.calls).toEqual([
       ['obs_stream', { active: true }],
       ['obs_stream', { active: false }],
       ['obs_record', { active: true }],
       ['obs_record', { active: false }],
+      ['obs_dismiss_drop'],
     ])
   })
 

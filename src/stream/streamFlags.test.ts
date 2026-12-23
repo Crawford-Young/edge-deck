@@ -17,6 +17,7 @@ const health = (extra: Partial<ObsHealth> = {}): ObsHealth => ({
 const obs = (extra: Partial<ObsState> = {}): ObsState => ({
   connection: 'connected',
   streaming: true,
+  streamDropped: false,
   reconnecting: false,
   recording: false,
   streamPending: null,
@@ -62,6 +63,12 @@ describe('streamFlags', () => {
       'reconnecting',
       'stalled',
     ])
+  })
+
+  it('is dropped, and nothing else, once the stream ended unasked, OBS there or not', () => {
+    for (const connection of ['connected', 'off', 'connecting', 'auth-failed'] as const) {
+      expect(set(obs({ connection, streaming: false, streamDropped: true }))).toEqual(['dropped'])
+    }
   })
 
   it('stays live with the mic muted or frames dropping', () => {

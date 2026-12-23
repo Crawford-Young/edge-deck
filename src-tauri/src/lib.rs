@@ -107,6 +107,13 @@ fn obs_record(watcher: tauri::State<'_, Watcher>, active: bool) -> Result<(), St
     watcher.send(Command::Record(active))
 }
 
+/// Clear the "stream dropped" alarm, whether or not OBS is connected. Off the
+/// main thread: it waits for any `obs-state` event already on its way out.
+#[tauri::command(async)]
+fn obs_dismiss_drop(watcher: tauri::State<'_, Watcher>) {
+    watcher.dismiss_drop();
+}
+
 /// Bring a session's terminal tab or window to the front, or open a terminal
 /// attached to a background session. COM/UIA work runs on a blocking thread.
 #[tauri::command]
@@ -255,6 +262,7 @@ pub fn run() {
             obs_set_mute,
             obs_stream,
             obs_record,
+            obs_dismiss_drop,
             github_state,
             focus_terminal,
             open_url,

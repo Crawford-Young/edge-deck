@@ -11,17 +11,18 @@ interface Tile {
   Icon?: LucideIcon
 }
 
-// Top to bottom. The first four say how the stream is going, so that answer never moves.
+// Top to bottom. The first five say how the stream is going, so that answer never moves.
 const TILES: Tile[] = [
   { flag: 'live', text: 'Live', variant: 'destructive' },
   { flag: 'lost', text: 'Lost OBS', variant: 'warning', Icon: TriangleAlert },
   { flag: 'reconnecting', text: 'Reconnecting', variant: 'warning', Icon: TriangleAlert },
   { flag: 'stalled', text: 'Not sending', variant: 'destructive', Icon: TriangleAlert },
+  { flag: 'dropped', text: 'Stream dropped', variant: 'destructive', Icon: TriangleAlert },
   { flag: 'dropping', text: 'Dropping frames', variant: 'warning', Icon: TriangleAlert },
   { flag: 'micMuted', text: 'Mic muted', variant: 'warning', Icon: MicOff },
 ]
 
-/** Whether the stream is live and what is wrong with it, on every setup; empty when not live. */
+/** Whether the stream is live and what is wrong with it, on every setup; empty when not live and not dropped. */
 export function RailStatus({ obs }: { obs: ObsState }) {
   const flags = streamFlags(obs)
   return (

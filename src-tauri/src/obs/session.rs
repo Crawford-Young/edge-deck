@@ -11,7 +11,7 @@ use std::time::Instant;
 use tungstenite::{HandshakeError, Message, WebSocket};
 
 use super::config::Settings;
-use super::model::Model;
+use super::model::{Model, Stop};
 use super::protocol::{self, Incoming};
 use super::watcher::Timing;
 use super::{Command, ObsState};
@@ -21,8 +21,9 @@ use super::{Command, ObsState};
 pub enum Update {
     /// The TCP socket is open; the handshake is in progress.
     Connecting,
-    /// Identified; the connected state after the latest message.
-    State(Box<ObsState>),
+    /// Identified; the connected state after the latest message, and the stream
+    /// stop on its way then, for the next `run` should this link be lost.
+    State(Box<ObsState>, Option<Stop>),
 }
 
 /// Why the session returned.
@@ -45,13 +46,15 @@ fn send_all(ws: &mut Socket, texts: Vec<String>) -> bool {
 }
 
 /// `was_live` is whether OBS was streaming when last heard from: the new
-/// connection starts from it instead of "not streaming".
+/// connection starts from it instead of "not streaming". `stop_under_way` is the
+/// stop that was on its way then.
 pub fn run(
     settings: &Settings,
     timing: &Timing,
     stop: &dyn Fn() -> bool,
     commands: &Receiver<Command>,
     was_live: bool,
+    stop_under_way: Option<Stop>,
     report: &mut dyn FnMut(Update),
 ) -> Outcome {
     let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, settings.port));
@@ -94,7 +97,7 @@ pub fn run(
             for command in commands.try_iter() {
                 if model.begin(&command, now_ms) {
                     out.push(protocol::command_request(&command));
-                    report(Update::State(Box::new(model.state().clone())));
+                    report(Update::State(Box::new(model.report()), model.stop()));
                 }
             }
         } else if now >= deadline {
@@ -117,8 +120,8 @@ pub fn run(
                         challenge.as_ref(),
                     )],
                     (Incoming::Identified, _) => {
-                        let fresh = Model::connected(was_live);
-                        report(Update::State(Box::new(fresh.state().clone())));
+                        let mut fresh = Model::connected(was_live).with_stop(stop_under_way);
+                        report(Update::State(Box::new(fresh.report()), fresh.stop()));
                         model = Some(fresh);
                         next_sample = Instant::now() + timing.stats_interval;
                         protocol::follow_ups(&incoming)
@@ -128,7 +131,7 @@ pub fn run(
                     (_, Some(model)) => {
                         reread |= incoming == Incoming::NotReady;
                         model.apply(&incoming, now_ms);
-                        report(Update::State(Box::new(model.state().clone())));
+                        report(Update::State(Box::new(model.report()), model.stop()));
                         protocol::follow_ups(&incoming)
                     }
                 }

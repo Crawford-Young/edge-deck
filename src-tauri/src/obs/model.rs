@@ -48,6 +48,15 @@ struct Sample {
     at_ms: u64,
 }
 
+/// A stream stop that is on its way, so the end it leads to is no drop.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stop {
+    /// Asked for here; OBS has not begun it.
+    Asked,
+    /// OBS said it is stopping, whoever asked. A Stream Delay can hold it for minutes.
+    Begun,
+}
+
 /// A connected session's state plus what health needs between samples.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Model {
@@ -65,6 +74,8 @@ pub struct Model {
     record_due: Option<u64>,
     /// OBS is shutting down: its outputs are over for this connection.
     exiting: bool,
+    /// OBS reports the end alone, so what led to it is remembered here.
+    stop: Option<Stop>,
 }
 
 /// The input named `name`, keeping a known mute state when the name is unchanged.
@@ -96,11 +107,30 @@ impl Model {
             stream_due: None,
             record_due: None,
             exiting: false,
+            stop: None,
         }
     }
 
+    /// Carry over a stop that was on its way when the last connection was lost.
+    pub fn with_stop(self, stop: Option<Stop>) -> Self {
+        Self { stop, ..self }
+    }
+
+    pub fn stop(&self) -> Option<Stop> {
+        self.stop
+    }
+
+    #[cfg(test)]
     pub fn state(&self) -> &ObsState {
         &self.state
+    }
+
+    /// The state to publish. A drop shows in one report only: whoever publishes
+    /// it holds the alarm, so a dismissed one is not raised again.
+    pub fn report(&mut self) -> ObsState {
+        let state = self.state.clone();
+        self.state.stream_dropped = false;
+        state
     }
 
     /// Note a command about to be sent. False when OBS is already doing it, so
@@ -122,6 +152,9 @@ impl Model {
         }
         *pending = Some(wanted);
         *due = Some(now_ms + CONFIRM_TIMEOUT_MS);
+        if *command == Command::Stream(false) {
+            self.stop.get_or_insert(Stop::Asked);
+        }
         true
     }
 
@@ -132,8 +165,12 @@ impl Model {
         }
     }
 
-    /// Stop waiting on `output`, returning what it was waiting for.
+    /// Stop waiting on `output`, returning what it was waiting for. A stream
+    /// stop OBS has not begun by then is not coming.
     fn settle(&mut self, output: Output) -> Option<Pending> {
+        if output == Output::Stream && self.stop == Some(Stop::Asked) {
+            self.stop = None;
+        }
         let (pending, due) = self.waiting(output);
         *due = None;
         pending.take()
@@ -184,6 +221,7 @@ impl Model {
             Incoming::Exiting => {
                 self.exiting = true;
                 state.recording = false;
+                self.stop = None;
                 self.stream_stopped();
                 self.settle(Output::Stream);
                 self.settle(Output::Record);
@@ -222,7 +260,7 @@ impl Model {
             }
             Incoming::Streaming(false) => {
                 let was = state.streaming;
-                self.stream_stopped();
+                self.stream_ended();
                 self.confirm(Output::Stream, was, false);
             }
             Incoming::Recording(active) => {
@@ -241,7 +279,7 @@ impl Model {
                 if status.active {
                     self.stream_sample(status, now_ms);
                 } else {
-                    self.stream_stopped();
+                    self.stream_ended();
                 }
                 // A sample taken while the stream is still connecting settles nothing.
                 if status.active || self.state.stream_pending != Some(Pending::Starting) {
@@ -249,6 +287,9 @@ impl Model {
                 }
             }
             Incoming::Pending(output, pending) => {
+                if *output == Output::Stream {
+                    self.stop = (*pending == Pending::Stopping).then_some(Stop::Begun);
+                }
                 let (waiting, due) = self.waiting(*output);
                 *waiting = Some(*pending);
                 *due = (*pending == Pending::Starting).then_some(now_ms + CONFIRM_TIMEOUT_MS);
@@ -263,6 +304,14 @@ impl Model {
             Incoming::Stats(stats) => self.stats_sample(stats),
             _ => {}
         }
+    }
+
+    /// OBS says the stream is down. Its own STOPPING comes before every stop
+    /// someone asked for, so a live stream that ends without one was dropped.
+    fn stream_ended(&mut self) {
+        self.state.stream_dropped |= self.state.streaming && self.stop.is_none();
+        self.stop = None;
+        self.stream_stopped();
     }
 
     fn stream_stopped(&mut self) {
@@ -927,6 +976,145 @@ mod tests {
         assert!(model.state().refusal.is_some());
         model.apply(&Incoming::Streaming(false), 20_000);
         assert_eq!(model.state().refusal, None);
+    }
+
+    fn stopping() -> Incoming {
+        Incoming::Pending(Output::Stream, Pending::Stopping)
+    }
+
+    fn refused_stop() -> Incoming {
+        refused(Some(Output::Stream))
+    }
+
+    #[test]
+    fn a_stream_that_ends_without_a_stop_is_a_drop() {
+        // OBS's event for it, or a sample that finds the output already gone.
+        for end in [Incoming::Streaming(false), status(false)] {
+            for before in [status(true), Incoming::Reconnecting] {
+                let mut model = Model::connected(true);
+                apply_all(&mut model, &[before, end.clone()]);
+                assert!(!model.state().streaming);
+                assert!(model.state().stream_dropped);
+            }
+        }
+    }
+
+    #[test]
+    fn a_stop_obs_announced_is_not_a_drop() {
+        for end in [Incoming::Streaming(false), status(false)] {
+            // Reconnecting, or a refused command on top, does not take the stop back.
+            for between in [
+                status(true),
+                Incoming::Reconnecting,
+                Incoming::Streaming(true),
+                refused_stop(),
+            ] {
+                let mut model = Model::connected(true);
+                apply_all(&mut model, &[stopping(), between]);
+                model.apply(&end, CONFIRM_TIMEOUT_MS * 10);
+                assert!(!model.state().streaming);
+                assert!(!model.state().stream_dropped);
+            }
+        }
+    }
+
+    #[test]
+    fn a_stop_asked_here_is_not_a_drop() {
+        for end in [Incoming::Streaming(false), status(false)] {
+            let mut model = Model::connected(true);
+            model.begin(&Command::Stream(false), 0);
+            apply_all(&mut model, &[Incoming::Accepted, status(true), end]);
+            assert!(!model.state().streaming);
+            assert!(!model.state().stream_dropped);
+        }
+    }
+
+    #[test]
+    fn a_stop_that_never_happened_does_not_excuse_a_later_end() {
+        let mut refused = Model::connected(true);
+        refused.begin(&Command::Stream(false), 0);
+        refused.apply(&refused_stop(), 0);
+        let mut timed_out = Model::connected(true);
+        timed_out.begin(&Command::Stream(false), 0);
+        timed_out.apply(&status(true), CONFIRM_TIMEOUT_MS);
+        for mut model in [refused, timed_out] {
+            model.apply(&Incoming::Streaming(false), CONFIRM_TIMEOUT_MS);
+            assert!(model.state().stream_dropped);
+        }
+    }
+
+    #[test]
+    fn a_stop_covers_only_the_stream_it_ended() {
+        let start = Incoming::Pending(Output::Stream, Pending::Starting);
+        for ended in [vec![Incoming::Streaming(false)], vec![]] {
+            let mut model = Model::connected(true);
+            model.apply(&stopping(), 0);
+            apply_all(&mut model, &ended);
+            apply_all(&mut model, &[start.clone(), Incoming::Streaming(true)]);
+            assert!(!model.state().stream_dropped);
+            model.apply(&Incoming::Streaming(false), 0);
+            assert!(model.state().stream_dropped);
+        }
+    }
+
+    #[test]
+    fn recording_stops_say_nothing_about_the_stream() {
+        let mut model = Model::connected(true);
+        model.begin(&Command::Record(false), 0);
+        model.apply(&Incoming::Pending(Output::Record, Pending::Stopping), 0);
+        model.apply(&Incoming::Recording(false), 0);
+        assert!(!model.state().stream_dropped);
+        model.apply(&Incoming::Streaming(false), 0);
+        assert!(model.state().stream_dropped);
+    }
+
+    #[test]
+    fn a_start_that_fails_or_obs_exiting_is_not_a_drop() {
+        let mut failed = Model::connected(false);
+        failed.begin(&Command::Stream(true), 0);
+        let start = Incoming::Pending(Output::Stream, Pending::Starting);
+        apply_all(&mut failed, &[start, Incoming::Streaming(false)]);
+        assert!(!failed.state().stream_dropped);
+
+        let mut exiting = Model::connected(true);
+        let late = [Incoming::Exiting, Incoming::Streaming(false), status(false)];
+        apply_all(&mut exiting, &late);
+        assert!(!exiting.state().streaming);
+        assert!(!exiting.state().stream_dropped);
+    }
+
+    #[test]
+    fn a_drop_is_reported_once() {
+        let mut model = Model::connected(true);
+        model.apply(&Incoming::Streaming(false), 0);
+        assert!(model.report().stream_dropped);
+        model.apply(&stats(1.0, 1.0, 0.0, 0.0), 0);
+        assert!(!model.report().stream_dropped);
+    }
+
+    #[test]
+    fn a_stop_under_way_is_carried_to_the_next_connection() {
+        let resume = |model: &Model| Model::connected(true).with_stop(model.stop());
+        let mut begun = Model::connected(true);
+        begun.apply(&stopping(), 0);
+        // A Stream Delay still holds it once the link is back, then it is down.
+        let mut model = resume(&begun);
+        apply_all(&mut model, &[status(true), status(false)]);
+        assert!(!model.state().stream_dropped);
+
+        let mut asked = Model::connected(true);
+        asked.begin(&Command::Stream(false), 0);
+        let mut model = resume(&asked);
+        model.apply(&status(false), 0);
+        assert!(!model.state().stream_dropped);
+        // Still live once the link is back: the request never got through.
+        let mut model = resume(&asked);
+        apply_all(&mut model, &[status(true), Incoming::Streaming(false)]);
+        assert!(model.state().stream_dropped);
+
+        let mut exited = begun;
+        exited.apply(&Incoming::Exiting, 0);
+        assert_eq!(exited.stop(), None);
     }
 
     #[test]

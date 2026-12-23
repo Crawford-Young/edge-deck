@@ -20,6 +20,7 @@ vi.mock('../api', () => ({
 const obs: ObsState = {
   connection: 'connected',
   streaming: true,
+  streamDropped: false,
   reconnecting: false,
   recording: false,
   streamPending: null,
