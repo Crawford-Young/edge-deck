@@ -65,6 +65,17 @@ const health = (stalled: boolean): ObsHealth => ({
   uptimeMs: 60_000,
 })
 
+/** The library's selected-toggle fill in forced colours. */
+const FORCED_FILL = [
+  'forced-colors:forced-color-adjust-none',
+  'forced-colors:border-[color:Highlight]',
+  'forced-colors:bg-[color:Highlight]',
+  'forced-colors:text-[color:HighlightText]',
+  'forced-colors:hover:bg-[color:Highlight]',
+  'forced-colors:hover:text-[color:HighlightText]',
+  'forced-colors:focus-visible:outline-[color:CanvasText]',
+]
+
 /** Past the 400 ms in which a second tap counts as a bounce. */
 const settle = () => act(() => vi.advanceTimersByTime(500))
 
@@ -175,16 +186,7 @@ describe('ObsPanel', () => {
     // library fills a selected toggle. Hover too, for the pointer a tap leaves behind.
     it('fills the program scene with Highlight in forced colours, and no other scene', () => {
       show(live())
-      const fill = [
-        'forced-colors:forced-color-adjust-none',
-        'forced-colors:border-[color:Highlight]',
-        'forced-colors:bg-[color:Highlight]',
-        'forced-colors:text-[color:HighlightText]',
-        'forced-colors:hover:bg-[color:Highlight]',
-        'forced-colors:hover:text-[color:HighlightText]',
-        'forced-colors:focus-visible:outline-[color:CanvasText]',
-      ]
-      expect(screen.getByRole('button', { name: 'Scene Beta' })).toHaveClass(...fill)
+      expect(screen.getByRole('button', { name: 'Scene Beta' })).toHaveClass(...FORCED_FILL)
       for (const name of ['Scene Alpha', 'Scene Gamma']) {
         expect(screen.getByRole('button', { name }).className).not.toContain('forced-colors:')
       }
@@ -534,6 +536,21 @@ describe('ObsPanel', () => {
         expect(mic).toHaveClass('hover:bg-warning', 'hover:text-warning-foreground')
         expect(mic.className).toMatch(TOUCH)
         expect(within(mic).getByText('Muted')).toBeInTheDocument()
+      })
+
+      // Forced colours repaint the warning fill, which would leave only the text to tell the
+      // alarm from a plain muted tile.
+      it('fills the Mic tile with Highlight in forced colours while live', () => {
+        show(live({ streaming: true, mic: mutedMic }))
+        expect(screen.getByRole('button', { name: 'Mic Muted' })).toHaveClass(...FORCED_FILL)
+      })
+
+      it('leaves a plain muted tile unfilled in forced colours', () => {
+        show(live({ mic: mutedMic, desktop: { name: 'Desktop Placeholder', muted: true } }))
+        for (const name of ['Mic Muted', 'Desktop Muted']) {
+          const tile = screen.getByRole('button', { name })
+          for (const c of FORCED_FILL) expect(tile).not.toHaveClass(c)
+        }
       })
 
       it('leaves the tile unfilled while not live, or once unmuted', () => {
