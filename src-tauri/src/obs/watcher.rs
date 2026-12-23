@@ -1190,7 +1190,7 @@ mod tests {
 
     #[test]
     fn closed_port_stays_off_and_keeps_retrying() {
-        let (watcher, rx, config) = start(Some(Settings::new(fake::closed_port(), None)), fast());
+        let (watcher, rx, config) = start(Some(Settings::new(fake::CLOSED_PORT, None)), fast());
         assert_quiet(&rx);
         assert_eq!(watcher.current(), only(Connection::Off));
         let obs = FakeObs::new();

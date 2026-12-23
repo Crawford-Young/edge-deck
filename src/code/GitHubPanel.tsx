@@ -18,12 +18,8 @@ type CheckStyle = { label: string; variant: BadgeProps['variant']; className?: s
 
 const CHECKS: Record<Exclude<Checks, 'none'>, CheckStyle> = {
   failing: { label: 'Checks failing', variant: 'destructive' },
-  // Badge has no success variant; these are the library's success tokens.
-  passing: {
-    label: 'Checks passing',
-    variant: 'outline',
-    className: 'border-transparent bg-success text-success-foreground',
-  },
+  // A label, not a control: no fade under the mouse.
+  passing: { label: 'Checks passing', variant: 'success', className: 'hover:bg-success' },
   pending: { label: 'Checks pending', variant: 'secondary' },
 }
 

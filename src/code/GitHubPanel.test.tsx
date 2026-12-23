@@ -154,6 +154,8 @@ describe('GitHubPanel', () => {
       for (const token of toneTokens(variant)) expect(classes).not.toContain(token)
     }
     expect(classes.split(/\s+/)).toContain('bg-success')
+    // A label, not a control: it does not fade under the mouse.
+    expect(classes).not.toContain('hover:bg-success/')
     const red = rowOf(region, 'Red PR', titles)
     expect(classes).not.toBe(classesAround(within(red).getByText('Checks failing'), red))
   })
