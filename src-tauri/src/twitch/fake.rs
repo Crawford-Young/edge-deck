@@ -120,14 +120,19 @@ impl FakeHttp {
 /// One socket the worker opened: the URL it asked for and the server's end.
 pub struct Conn {
     pub url: String,
-    tx: Sender<String>,
+    tx: Sender<Frame>,
     /// Dies with the worker's end of the socket.
     alive: Weak<()>,
 }
 
 impl Conn {
     pub fn send(&self, text: impl Into<String>) {
-        let _ = self.tx.send(text.into());
+        let _ = self.tx.send(Frame::Text(text.into()));
+    }
+
+    /// Send a control frame, as a server's ping is read.
+    pub fn ping(&self) {
+        let _ = self.tx.send(Frame::Control);
     }
 
     /// Whether the worker still holds its end.
@@ -137,7 +142,7 @@ impl Conn {
 }
 
 struct FakeSocket {
-    rx: Receiver<String>,
+    rx: Receiver<Frame>,
     poll: Duration,
     _alive: Arc<()>,
 }
@@ -145,7 +150,7 @@ struct FakeSocket {
 impl Socket for FakeSocket {
     fn read(&mut self) -> Frame {
         match self.rx.recv_timeout(self.poll) {
-            Ok(text) => Frame::Text(text),
+            Ok(frame) => frame,
             Err(RecvTimeoutError::Timeout) => Frame::Idle,
             Err(RecvTimeoutError::Disconnected) => Frame::Closed,
         }
