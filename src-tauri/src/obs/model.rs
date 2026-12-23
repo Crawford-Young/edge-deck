@@ -1259,6 +1259,17 @@ mod tests {
     }
 
     #[test]
+    fn a_stop_on_the_same_link_is_not_judged_by_elapsed_time() {
+        // A Stream Delay holds the stop, and the uptime is below the time since STOPPING.
+        let mut model = Model::connected(true);
+        model.apply(&live(0.0, 30_000.0, 0.0, 0.0), 0);
+        model.apply(&stopping(), 0);
+        model.apply(&live(0.0, 30_000.0, 0.0, 0.0), 40_000);
+        model.apply(&Incoming::Streaming(false), 60_000);
+        assert!(!model.state().stream_dropped);
+    }
+
+    #[test]
     fn a_carried_stop_is_judged_once_per_link() {
         let mut old = Model::connected(true);
         old.apply(&live(0.0, 60_000.0, 0.0, 0.0), 0);
