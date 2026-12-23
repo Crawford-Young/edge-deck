@@ -10,8 +10,6 @@ import { useNow } from './useNow'
 
 type Tab = 'cloud' | 'local'
 
-const isTab = (value: string): value is Tab => value === 'cloud' || value === 'local'
-
 interface AgentsPanelProps {
   islands: readonly Island[]
   liveAgents: number
@@ -120,12 +118,11 @@ export function AgentsPanel({ islands, liveAgents, cloud, loading = false }: Age
           size="touch"
           aria-label="Agents shown"
           className="pointer-events-auto shrink-0"
+          disallowDeselect
           value={tab}
           onValueChange={(value) => {
-            // Radix emits '' when the pressed tab is tapped again: one tab stays shown.
-            if (!isTab(value)) return
             setSettled(true)
-            setTab(value)
+            setTab(value as Tab)
           }}
         >
           <ToggleGroupItem value="cloud">Cloud</ToggleGroupItem>

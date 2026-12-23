@@ -3,7 +3,7 @@ import { Radio, SquareTerminal } from 'lucide-react'
 import type { ObsState } from './api'
 import { Clock } from './Clock'
 import { RailStatus } from './RailStatus'
-import { isSetup, type Setup } from './setups'
+import type { Setup } from './setups'
 
 export function Rail({
   obs,
@@ -21,11 +21,9 @@ export function Rail({
         orientation="vertical"
         size="touch"
         aria-label="Setup"
+        disallowDeselect
         value={selected}
-        onValueChange={(value) => {
-          // Radix emits '' when the pressed item is tapped again: one setup stays selected.
-          if (isSetup(value)) onSelect(value)
-        }}
+        onValueChange={(value) => onSelect(value as Setup)}
       >
         <ToggleGroupItem value="stream">
           <Radio aria-hidden />
