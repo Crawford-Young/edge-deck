@@ -20,7 +20,7 @@ import {
   type DenseLabelRoom,
 } from './rules'
 
-/** Normal look: synchronous simulation ticks per island. */
+/** Normal look: synchronous simulation ticks per new island that shares the pane. */
 export const SETTLE_TICKS = 300
 /** Minimum horizontal space between two islands' bounds, px. */
 export const ISLAND_GAP_PX = 160
@@ -478,7 +478,8 @@ const byFamily = (
 }
 
 /**
- * Every new node of an island with survivors, and of any dense one (all of it, on a first layout):
+ * Every new node of an island with survivors, of any dense one (all of it, on a first layout), and
+ * of a lone normal one, a call per node (slow past a few hundred; the webs are dense past 24):
  * each takes a clear spot (`areClear`) by its parent (the survivors' centroid with none), parents
  * before children, families together in the dense look (`byFamily`): of those up to PLACE_SLACK
  * (DENSE_PLACE_SLACK) times as far as the nearest, one within 2 x LINK_DISTANCE_PX of the
@@ -710,6 +711,7 @@ const settle = (
       // The first goes where the row puts a lone agent, so the rest find the spots growth would.
       const middle = placed.length === 0 ? { x: node.halfWidth, y: 0 } : centroidOf(placed)
       placeNewcomers([...placed, node], parentOf, middle, placing)
+      // Marks it a survivor for the next call, which reads only `fx`.
       node.fx = node.x
       placed.push(node)
     }
