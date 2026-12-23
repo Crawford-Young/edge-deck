@@ -5,6 +5,7 @@ import { resetFlow, setZoom } from '../../../tests/xyflow-mock'
 import type { GraphAgent } from '../types'
 import { AgentNode, type AgentFlowNode, type AgentNodeData } from './AgentNode'
 import { MAX_ZOOM, MIN_ZOOM } from './AgentWeb'
+import { LABEL_SIDE_PX } from './layout'
 import {
   DENSE_ALL_LABELS_ZOOM,
   HALO_SCREEN_PX,
@@ -120,6 +121,54 @@ describe('AgentNode, normal look', () => {
     renderNode(agent({ depth: 2 }))
     expect(button()).toHaveAttribute('data-size', 'default')
   })
+
+  it.each([0, 2])(
+    'gives "needs you" its own unbroken line, as wide as the label footprint, at depth %i',
+    (depth) => {
+      renderNode(agent({ state: 'needs_you', depth }))
+      expect(button()).toHaveClass(
+        '[&_[data-slot=detail]]:flex-wrap',
+        '[&_[data-slot=detail]]:gap-y-0',
+        '[&_[data-slot=detail]]:w-(--detail-width)',
+        '[&_[data-slot=state]]:order-last',
+        '[&_[data-slot=state]]:basis-full',
+        '[&_[data-slot=state]]:whitespace-nowrap',
+      )
+      expect(button().style.getPropertyValue('--detail-width')).toBe(
+        `${nodeSizePx(depth, false) + 2 * LABEL_SIDE_PX}px`,
+      )
+    },
+  )
+
+  it.each([
+    // [chargeKey, costUsd, what is left beside "needs you"]: a dot only between two of them.
+    ['demo#7', 1.5, 'demo#7 · $1.50'],
+    ['demo#7', null, 'demo#7'],
+    [null, 1.5, '$1.50'],
+    [null, null, ''],
+  ])('keeps no stray dot with charge %s and cost %s', (chargeKey, costUsd, left) => {
+    renderNode(agent({ state: 'needs_you', chargeKey, costUsd }))
+    const detail = button().querySelector('[data-slot="detail"]') as HTMLElement
+    // jsdom applies no stylesheet: take the node's two hiding classes as the selectors they are.
+    const hidden = [...button().classList]
+      .filter((c) => c.endsWith(':hidden'))
+      .map((c) => c.slice(1, -']:hidden'.length).replaceAll('_', ' ').replace('&', ':scope'))
+    expect(hidden).toHaveLength(2)
+    const gone = hidden.flatMap((selector) => [...button().querySelectorAll(selector)])
+    const row = [...detail.children].filter(
+      (c) => !gone.includes(c) && c.getAttribute('data-slot') !== 'state',
+    )
+    expect(row.map((c) => c.textContent).join(' ')).toBe(left)
+  })
+
+  it.each(['working', 'idle', 'done'] as const)(
+    'leaves the %s detail line as the ring draws it',
+    (state) => {
+      renderNode(agent({ state }))
+      expect(button().className).not.toContain('data-slot=')
+      expect(button().style.getPropertyValue('--detail-width')).toBe('')
+    },
+  )
 
   it.each([MIN_ZOOM, 0.5, 1, MAX_ZOOM])(
     'keeps the needs-you halo HALO_SCREEN_PX wide on screen at zoom %f',

@@ -18,6 +18,7 @@ import {
   labelScale,
   nodeSizePx,
 } from './rules'
+import { LABEL_SIDE_PX } from './layout'
 
 export type AgentNodeData = { agent: GraphAgent; dense: boolean; childCount: number }
 
@@ -29,6 +30,23 @@ const RING_STATE: Record<AgentState, AgentNodeState> = {
   idle: 'idle',
   done: 'done',
 }
+
+/**
+ * Normal look, a node that needs you: the ring draws charge, state and cost as one row, too wide
+ * for its footprint, so "needs you" takes its own line under the others, unbroken. The detail is
+ * as wide as the footprint layout.ts keeps (`--detail-width`), and a dot the move leaves with
+ * nothing on one side of it is hidden.
+ */
+const NEEDS_YOU_DETAIL = [
+  '[&_[data-slot=detail]]:w-(--detail-width)',
+  '[&_[data-slot=detail]]:flex-wrap',
+  '[&_[data-slot=detail]]:gap-y-0',
+  '[&_[data-slot=state]]:order-last',
+  '[&_[data-slot=state]]:basis-full',
+  '[&_[data-slot=state]]:whitespace-nowrap',
+  '[&_[data-slot=state]+[aria-hidden]]:hidden',
+  '[&_[aria-hidden]:has(+[data-slot=state]:last-child)]:hidden',
+].join(' ')
 
 // Both ends sit on the disc's centre, hidden, so a straight edge runs centre to centre.
 const HANDLE_STYLE = { top: '50%' }
@@ -91,11 +109,15 @@ export function AgentNode({ data }: NodeProps<AgentFlowNode>) {
           size={agent.depth === 0 ? 'root' : 'default'}
           // The name hangs clear of the halo's reach (the ring's own gap is a flat 8px);
           // layout.ts counts it, once, in LABEL_BELOW_PX.
-          className="[&>:first-child]:mb-(--halo-label-extra)"
+          // A halo is drawn only by a node that needs you, so it also marks which detail stacks.
+          className={`[&>:first-child]:mb-(--halo-label-extra) ${haloWidth === undefined ? '' : NEEDS_YOU_DETAIL}`}
           style={
             haloWidth === undefined
               ? undefined
-              : ({ '--halo-label-extra': `${haloLabelExtraPx(haloWidth)}px` } as CSSProperties)
+              : ({
+                  '--halo-label-extra': `${haloLabelExtraPx(haloWidth)}px`,
+                  '--detail-width': `${size + 2 * LABEL_SIDE_PX}px`,
+                } as CSSProperties)
           }
         />
       )}
