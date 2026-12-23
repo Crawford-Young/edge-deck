@@ -2643,10 +2643,11 @@ mod tests {
             ],
         );
         let slow_next_poll = Arc::new(AtomicBool::new(false));
-        let dialled = Arc::clone(&slow_next_poll);
+        let armed = Arc::clone(&slow_next_poll);
+        let pending = Arc::clone(&slow_next_poll);
         let dial: Connect = Box::new(move |url| {
             if url.contains("moved") {
-                dialled.store(true, Ordering::SeqCst);
+                armed.store(true, Ordering::SeqCst);
             }
             connect(url)
         });
@@ -2673,7 +2674,7 @@ mod tests {
             Timing {
                 viewers_every: Duration::ZERO,
                 welcome_timeout,
-                ..stalled()
+                ..no_redial()
             },
         );
         let _old = rig.es.accept();
@@ -2684,6 +2685,7 @@ mod tests {
         assert_eq!(state.auth, signed_in());
         assert_eq!(event_ids(&state), ["m1"]);
         assert_eq!(rig.es.attempts(), 2);
+        assert!(!pending.load(Ordering::SeqCst), "no poll was slowed");
     }
 
     #[test]
