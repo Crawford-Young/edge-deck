@@ -265,8 +265,9 @@ describe('the normal look never wraps', () => {
       expect(l.bounds.x - right((out[i] as IslandLayout).bounds)).toBeCloseTo(ISLAND_GAP_PX, 6)
     })
     web.forEach((island, i) => {
-      const [alone] = layoutWeb([island])
-      expect((out[i] as IslandLayout).bounds.y).toBe(alone?.bounds.y)
+      // Beside one other session: alone in the pane it would take the pane's shape instead.
+      const [settled] = layoutWeb([island, tree('other', 2, 3)])
+      expect((out[i] as IslandLayout).bounds.y).toBe(settled?.bounds.y)
     })
   })
 })
