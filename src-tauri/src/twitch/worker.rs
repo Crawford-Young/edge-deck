@@ -757,12 +757,14 @@ impl Worker<'_> {
                     Frame::Idle | Frame::Control => continue,
                     // The old socket closed first: the new welcome is still
                     // awaited, and no keepalive is left to lapse before it is due.
-                    Frame::Closed if let Some((_, due)) = &moving => {
-                        deadline = *due + window;
-                        continue;
-                    }
-                    Frame::Closed if subscribed_at.is_some() => break,
                     Frame::Closed => {
+                        if let Some((_, due)) = &moving {
+                            deadline = *due + window;
+                            continue;
+                        }
+                        if subscribed_at.is_some() {
+                            break;
+                        }
                         return Some(Phase::Unavailable(
                             "EventSub closed before its welcome".into(),
                         ));
