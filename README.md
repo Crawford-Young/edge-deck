@@ -96,7 +96,7 @@ The code is in `src-tauri/src/obs/`.
 - **An encoder failure is missed:** libobs force-stops the output itself, so STOPPING comes first, as for a stop in OBS's UI. No alarm.
 - **Events out of order:** obs-websocket sends each event from a thread pool, so STOPPED could overtake STOPPING. That raises a false alarm.
 - **A stop asked here whose link is lost before STOPPING arrives, with a Stream Delay on:** the stream still reads live on the next connection, as if the request never got through, so its end raises a false alarm.
-- **A stream stopped before its Stream Delay ran out, when the link is then lost:** OBS counts uptime in frames sent, so on the next connection it shows less uptime than has passed since STOPPING (as can a barely older one that skips encoder frames). OBS gives streams no ID, so it looks like another stream, and its end raises a false alarm.
+- **A stream stopped before its Stream Delay ran out, when the link is then lost:** OBS counts uptime in frames sent, so on the next connection it shows less uptime than has passed since STOPPING (as can a barely older one that skips encoder frames). OBS gives streams no ID, so it looks like another stream, and its end raises a false alarm. The same happens when OBS itself reconnects after STOPPING while the link is down.
 
 ## Twitch
 
