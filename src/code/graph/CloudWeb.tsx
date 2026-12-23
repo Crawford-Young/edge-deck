@@ -29,11 +29,11 @@ import {
   BLOCKED_TAG,
   childCounts,
   isDense,
-  isRootOrHub,
   isTappable,
   MIN_TAP_PX,
   nodeKey,
   nodeSizePx,
+  nodeZIndex,
 } from './rules'
 import { useAutoFit } from './useAutoFit'
 
@@ -99,8 +99,7 @@ const buildNodes = (
         position: placed?.positions.get(key) ?? (kept?.position as Point),
         data: { node, dense, childCount },
         focusable: false,
-        // As in the local web: a dense root's or hub's name hangs below its disc; lift it.
-        zIndex: dense && isRootOrHub(node.depth, childCount) ? 1 : 0,
+        zIndex: nodeZIndex(node.depth, childCount, dense),
       } as CloudFlowNode)
     })
   })

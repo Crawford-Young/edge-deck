@@ -22,11 +22,11 @@ import {
   childCounts,
   DENSE_MIN_NODE_PX,
   isDense,
-  isRootOrHub,
   isTappable,
   MIN_TAP_PX,
   nodeKey,
   nodeSizePx,
+  nodeZIndex,
   webCounts,
 } from './rules'
 import { useAutoFit } from './useAutoFit'
@@ -144,8 +144,7 @@ const buildNodes = (
         position,
         data: { agent, dense, childCount },
         focusable: false,
-        // A dense root's or hub's name hangs below its disc; lift it over neighbouring discs.
-        zIndex: dense && isRootOrHub(agent.depth, childCount) ? 1 : 0,
+        zIndex: nodeZIndex(agent.depth, childCount, dense),
       } as AgentFlowNode)
     })
   })

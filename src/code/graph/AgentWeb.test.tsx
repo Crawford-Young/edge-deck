@@ -206,15 +206,16 @@ const agentZ = (): Map<string, number | undefined> =>
   new Map((flowProps().nodes ?? []).filter((n) => n.type === 'agent').map((n) => [n.id, n.zIndex]))
 
 describe('AgentWeb node stacking', () => {
-  it('in the dense look draws roots and hubs above every other agent', () => {
+  it('in the dense look draws the root above hubs, and hubs above every other agent', () => {
     render(<AgentWeb islands={[withHub(DENSE_NODE_COUNT + 1)]} />)
     const z = agentZ()
     const root = z.get(nodeKey('a', 1)) ?? 0
     const hub = z.get(nodeKey('a', 2)) ?? 0
     const rest = [...z].filter(([id]) => id !== nodeKey('a', 1) && id !== nodeKey('a', 2))
     expect(rest.length).toBe(DENSE_NODE_COUNT - 1)
+    // A hub's disc must never cover the root's name.
+    expect(root).toBeGreaterThan(hub)
     for (const [, other] of rest) {
-      expect(root).toBeGreaterThan(other ?? 0)
       expect(hub).toBeGreaterThan(other ?? 0)
     }
   })

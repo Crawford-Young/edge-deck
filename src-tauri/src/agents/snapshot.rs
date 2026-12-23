@@ -38,7 +38,8 @@ pub struct Snapshot {
     pub cloud: Cloud,
 }
 
-/// One live root session's running tree.
+/// One live root session's tree: its running agents and its finished workers
+/// (`done`), each under the agent that dispatched it.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Island {
@@ -192,7 +193,7 @@ pub struct Header {
     pub session_cost_usd: Option<f64>,
     /// Today's spend; 0 with none.
     pub today_usd: f64,
-    /// Agents working or needing you, across every island.
+    /// Agents working or needing you, across every island; never a finished one.
     pub live_agents: usize,
     /// The number of waits in `needsYou`.
     pub need_you: usize,
@@ -300,7 +301,7 @@ pub fn snapshot(conn: &Connection, now_ms: i64) -> strate_core::store::Result<Sn
         .iter()
         .filter(|t| !t.cloud && t.live && t.director.is_none())
     {
-        if let Some(graph) = views::live_graph(conn, tab.id)? {
+        if let Some(graph) = views::live_graph_with_done(conn, tab.id)? {
             graphs.push(graph);
         }
     }
