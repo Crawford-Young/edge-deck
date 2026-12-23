@@ -699,6 +699,7 @@ mod tests {
         let timing = Timing {
             poll: Duration::from_secs(1),
             silence_limit: Duration::from_millis(500),
+            stats_interval: Duration::from_millis(300),
             ..watchful()
         };
         let (watcher, rx, _config) = start(Some(Settings::new(obs.port, None)), timing);
