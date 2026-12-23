@@ -4,10 +4,10 @@
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use super::config::Settings;
-use super::session::{self, Outcome, Update};
+use super::session::{self, Carried, Outcome, Update};
 use super::{Command, Connection, ObsState};
 
 /// Timeouts, backoff and the health sample interval for the worker.
@@ -138,6 +138,7 @@ fn work(
 ) {
     let mut failures = 0u32;
     let mut stop_under_way = None;
+    let epoch = Instant::now();
     while !shared.is_stopped() {
         let outcome = match config() {
             None => Outcome::Ended,
@@ -146,8 +147,11 @@ fn work(
                 timing,
                 &|| shared.is_stopped(),
                 commands,
-                shared.was_live(),
-                stop_under_way,
+                Carried {
+                    was_live: shared.was_live(),
+                    stop: stop_under_way,
+                    epoch,
+                },
                 &mut |update| match update {
                     // A retry after a rejected password stays "auth-failed"
                     // until it resolves, instead of flickering.
@@ -254,7 +258,6 @@ mod tests {
     use super::*;
     use serde_json::{Value, json};
     use std::sync::mpsc::RecvTimeoutError;
-    use std::time::Instant;
     use tungstenite::Message;
 
     const PASSWORD: &str = "synthetic-password";
@@ -615,6 +618,51 @@ mod tests {
             drop(c);
             assert_eq!(next(&rx), only(Connection::Off));
         }
+    }
+
+    #[test]
+    fn a_carried_stop_is_timed_on_one_clock_across_links() {
+        let obs = FakeObs::new();
+        let (_watcher, rx, _config) = start(Some(Settings::new(obs.port, None)), fast());
+        let mut c = obs.accept();
+        let read = handshake(&mut c, &rx);
+        fake::stream_status(&mut c, &read[2], true);
+        assert_eq!(next(&rx), streaming(true));
+        fake::stream_state(&mut c, "STOPPING");
+        assert_eq!(next(&rx).stream_pending, Some(Pending::Stopping));
+        drop(c);
+        assert_eq!(next(&rx), was_live(Connection::Off));
+        // Up for less time than the retry waited: begun after that stop.
+        let mut c = obs.accept();
+        let read = handshake_from(&mut c, &rx, was_live);
+        fake::respond(
+            &mut c,
+            &read[2],
+            json!({"outputActive":true,"outputDuration":1}),
+        );
+        fake::stream_changed(&mut c, false);
+        assert_eq!(next(&rx), dropped(Connection::Connected));
+    }
+
+    #[test]
+    fn an_inactive_answer_overtaken_by_started_does_not_end_the_stream() {
+        let obs = FakeObs::new();
+        let (_watcher, rx, _config) = start(Some(Settings::new(obs.port, None)), fast());
+        let mut c = obs.accept();
+        let read = handshake(&mut c, &rx);
+        fake::stream_changed(&mut c, true);
+        assert_eq!(next(&rx), streaming(true));
+        // OBS read this before the stream was up.
+        fake::stream_status(&mut c, &read[2], false);
+        fake::event(
+            &mut c,
+            "CurrentProgramSceneChanged",
+            json!({"sceneName":"Scene One"}),
+        );
+        let after = next(&rx);
+        assert_eq!(after.program_scene.as_deref(), Some("Scene One"));
+        assert!(after.streaming);
+        assert!(!after.stream_dropped);
     }
 
     #[test]

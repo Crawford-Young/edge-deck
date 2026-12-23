@@ -89,13 +89,14 @@ The code is in `src-tauri/src/obs/`.
 
 `StreamStateChanged` carries no reason, so the order of events decides (read from the obs-studio and obs-websocket sources, not tried on a live OBS):
 
-- **A stop from the panel or from OBS's own UI**, a forced one or one held by a Stream Delay included: OBS sends STOPPING before STOPPED. No alarm. A stop under way when the link is lost is remembered for the next connection, unless the uptime there shows another stream. After STOPPED, a sample that still says "active" is ignored until OBS announces a stream.
+- **A stop from the panel or from OBS's own UI**, a forced one or one held by a Stream Delay included: OBS sends STOPPING before STOPPED. No alarm. A stop under way when the link is lost is remembered for the next connection, unless the stream there has been up for less time than has passed since STOPPING, so it is another one. After STOPPED, a sample that still says "active" is ignored until OBS announces a stream. After STARTED, an "inactive" answer to a sample asked before it is ignored too: OBS may have read it before the stream was up.
 - **OBS exiting:** `ExitStarted`. No alarm.
 - **Retries run out, or the server ends the stream:** STOPPED with no STOPPING. Alarm.
 - **The output is gone when a lost link comes back:** alarm. A stop made in OBS while the link was down looks the same, as does OBS crashing and being reopened.
 - **An encoder failure is missed:** libobs force-stops the output itself, so STOPPING comes first, as for a stop in OBS's UI. No alarm.
 - **Events out of order:** obs-websocket sends each event from a thread pool, so STOPPED could overtake STOPPING. That raises a false alarm.
 - **A stop asked here whose link is lost before STOPPING arrives, with a Stream Delay on:** the stream still reads live on the next connection, as if the request never got through, so its end raises a false alarm.
+- **A stream stopped before its Stream Delay ran out, when the link is then lost:** OBS counts uptime in frames sent, so on the next connection it shows less uptime than has passed since STOPPING (as can a barely older one that skips encoder frames). OBS gives streams no ID, so it looks like another stream, and its end raises a false alarm. The same happens when OBS itself reconnects after STOPPING while the link is down.
 
 ## Twitch
 
