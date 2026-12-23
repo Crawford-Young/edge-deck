@@ -175,7 +175,8 @@ impl Twitch {
     }
 
     /// Ask the worker to stop and wait for it. Safe to call more than once.
-    /// An HTTP call in flight finishes (or times out) first.
+    /// An HTTP call in flight finishes (or times out) first, and rotated tokens
+    /// the store refused get one last save.
     pub fn stop(&self) {
         lock(&self.shared.control).stopped = true;
         self.shared.wake.notify_all();
@@ -395,6 +396,7 @@ fn work(shared: &Shared, deps: Deps, first: Option<Phase>, sink: &dyn Fn(TwitchS
     while let Some(next) = worker.step(phase) {
         phase = next;
     }
+    worker.save_unsaved();
 }
 
 impl Worker<'_> {
@@ -454,6 +456,18 @@ impl Worker<'_> {
         let phase = forget(self.store.as_ref(), self.mark.as_ref());
         self.forget.set(matches!(phase, Phase::SignOutFailed(_)));
         phase
+    }
+
+    /// The last try, on the way out, to save a rotated pair the store refused:
+    /// the pair dies with this thread, and the store's is spent. Not over a
+    /// sign-out still waiting, which would have dropped it.
+    fn save_unsaved(&self) {
+        if lock(&self.shared.control).command == Some(Command::SignOut) {
+            return;
+        }
+        if let Some(tokens) = self.unsaved.take() {
+            let _ = self.store.save(&tokens);
+        }
     }
 
     /// Run `phase`; the next one, or `None` once stopped.
@@ -1452,6 +1466,65 @@ mod tests {
             validate.header_value("Authorization"),
             Some("OAuth synthetic-access-2")
         );
+    }
+
+    /// Unavailable in a backoff no test waits out: the worker keeps rotated
+    /// pair 2, which the store refused, and the store, now taking saves again,
+    /// still holds the spent pair 1.
+    fn unsaved_pair() -> Rig {
+        let http = FakeHttp::new();
+        http.reply(VALIDATE_URL, 401, "");
+        // Pair 2 is good: used again, it would sign in.
+        http.reply(VALIDATE_URL, 200, USER);
+        http.reply(REFRESH, 200, &token_body(2));
+        let store = MemoryStore::with(Some(tokens(1)));
+        store.fail_saves(Some("synthetic store full"));
+        let rig = Rig::with(Some("synthetic-client"), store, http, stalled());
+        rig.until_auth(&Auth::Unavailable {
+            message: "synthetic store full".into(),
+        });
+        rig.store.fail_saves(None);
+        assert_eq!(rig.store.tokens(), Some(tokens(1)));
+        rig
+    }
+
+    #[test]
+    fn stop_saves_a_pair_the_store_refused_before_it_returns() {
+        let rig = unsaved_pair();
+        rig.twitch.stop();
+        assert_eq!(rig.store.tokens(), Some(tokens(2)));
+    }
+
+    #[test]
+    fn stop_never_saves_a_refused_pair_over_a_waiting_sign_out() {
+        let rig = unsaved_pair();
+        {
+            // Both land before the worker wakes, as when a call holds it up.
+            let mut control = lock(&rig.twitch.shared.control);
+            control.command = Some(Command::SignOut);
+            control.stopped = true;
+        }
+        rig.twitch.stop();
+        assert_eq!(rig.store.tokens(), Some(tokens(1)));
+    }
+
+    #[test]
+    fn sign_out_drops_a_pair_the_store_refused() {
+        let rig = unsaved_pair();
+        rig.twitch.sign_out();
+        rig.until_auth(&Auth::SignedOut);
+        assert_eq!(rig.store.tokens(), None);
+        // A code that expires goes back to the tokens: there are none.
+        rig.http.reply(DEVICE_URL, 200, DEVICE);
+        rig.http
+            .reply(DEVICE_GRANT, 400, r#"{"message":"invalid device code"}"#);
+        rig.twitch.sign_in();
+        rig.until_auth(&pending());
+        rig.until_auth(&Auth::SignedOut);
+        assert_eq!(rig.http.count(VALIDATE_URL), 1);
+        // Nor does the save on exit bring them back.
+        rig.twitch.stop();
+        assert_eq!(rig.store.tokens(), None);
     }
 
     /// Reject the access token on `route`, which the worker calls on a timer
