@@ -558,16 +558,16 @@ impl Worker<'_> {
 
     /// Swap `tokens` for fresh ones and save them. The refresh token is one-time,
     /// so the fresh pair is taken first: a save that fails keeps it in `unsaved`
-    /// for the retry instead of falling back to the spent one in the store.
+    /// for the retry instead of falling back to the spent one in the store, and
+    /// one that succeeds drops an older pair still kept there.
     fn refresh(&self, tokens: &mut Tokens) -> Result<(), Fail> {
         let request = auth::refresh_request(&self.client_id, &tokens.refresh);
         match self.call(&request).and_then(|r| auth::parse_refresh(&r)) {
             Ok(Refreshed::Tokens(fresh)) => {
                 *tokens = fresh;
-                self.store.save(tokens).map_err(|message| {
-                    *self.unsaved.borrow_mut() = Some(tokens.clone());
-                    Fail::Error(message)
-                })
+                let saved = self.store.save(tokens);
+                *self.unsaved.borrow_mut() = saved.is_err().then(|| tokens.clone());
+                saved.map_err(Fail::Error)
             }
             Ok(Refreshed::Revoked) => Err(self.revoked()),
             Err(message) => Err(Fail::Error(message)),
@@ -1446,6 +1446,59 @@ mod tests {
         assert_eq!(
             validate.header_value("Authorization"),
             Some("OAuth synthetic-access-2")
+        );
+    }
+
+    #[test]
+    fn a_pair_whose_save_failed_never_replaces_a_newer_saved_one() {
+        let http = FakeHttp::new();
+        http.reply(VALIDATE_URL, 200, USER);
+        http.reply(STREAMS_URL, 401, "");
+        http.reply(STREAMS_URL, 200, OFFLINE);
+        http.reply(SUBSCRIPTIONS_URL, 202, "{}");
+        http.reply(REFRESH, 200, &token_body(2));
+        http.reply(REFRESH, 200, &token_body(3));
+        let store = MemoryStore::with(Some(tokens(1)));
+        store.fail_saves(Some("synthetic store full"));
+        let rig = Rig::with(Some("synthetic-client"), store, http, patient());
+        // The first viewer poll, before the welcome is read, refreshes to pair 2,
+        // which the store refuses; the session goes on with it.
+        let conn = rig.welcome("synthetic-session");
+        rig.until_requests(SUBSCRIPTIONS_URL, SUBS);
+        assert_eq!(rig.http.count(REFRESH), 1);
+        assert_eq!(rig.store.tokens(), Some(tokens(1)));
+        // The revocation refreshes to pair 3, which is saved; then the session fails.
+        rig.store.fail_saves(None);
+        rig.es.refuse(Some("synthetic refused"));
+        conn.send(
+            json!({"metadata":{"message_type":"revocation"},
+                "payload":{"subscription":{"status":"authorization_revoked"}}})
+            .to_string(),
+        );
+        rig.until_auth(&Auth::Unavailable {
+            message: "synthetic refused".into(),
+        });
+        rig.es.refuse(None);
+        let _next = rig.welcome("synthetic-session-2");
+        rig.until_auth(&signed_in());
+        assert_eq!(rig.store.tokens(), Some(tokens(3)));
+        let validate = rig.http.requests(VALIDATE_URL).pop().unwrap();
+        assert_eq!(
+            validate.header_value("Authorization"),
+            Some("OAuth synthetic-access-3")
+        );
+        let spent: Vec<_> = rig
+            .http
+            .requests(REFRESH)
+            .iter()
+            .map(|r| r.form_value("refresh_token").map(String::from))
+            .collect();
+        assert_eq!(
+            spent,
+            [
+                Some("synthetic-refresh-1".into()),
+                Some("synthetic-refresh-2".into())
+            ]
         );
     }
 
