@@ -27,7 +27,7 @@ pub enum Update {
 /// Why the session returned.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Outcome {
-    /// Refused, timed out, closed or dropped.
+    /// Refused, timed out, gone silent, closed or dropped.
     Ended,
     /// OBS closed the socket with `AuthenticationFailed`.
     AuthFailed,
@@ -67,6 +67,9 @@ pub fn run(
     while commands.try_recv().is_ok() {}
     let mut model: Option<Model> = None;
     let mut next_sample = began;
+    let mut last_heard = began;
+    // OBS was not ready for a read: redo them all with the next sample.
+    let mut reread = false;
     loop {
         if stop() {
             return Outcome::Stopped;
@@ -75,7 +78,11 @@ pub fn run(
         let mut out = Vec::new();
         if let Some(model) = model.as_mut() {
             if now >= next_sample {
-                out.extend(protocol::health_requests());
+                out.extend(if std::mem::take(&mut reread) {
+                    protocol::reread_requests()
+                } else {
+                    protocol::health_requests()
+                });
                 next_sample = now + timing.stats_interval;
             }
             let now_ms = now.duration_since(began).as_millis() as u64;
@@ -91,7 +98,11 @@ pub fn run(
         if !send_all(&mut ws, out) {
             return Outcome::Ended;
         }
-        let replies = match ws.read() {
+        let received = ws.read();
+        if received.is_ok() {
+            last_heard = Instant::now();
+        }
+        let replies = match received {
             Ok(Message::Text(text)) => {
                 let incoming = protocol::parse_incoming(text.as_str());
                 let now_ms = began.elapsed().as_millis() as u64;
@@ -110,6 +121,7 @@ pub fn run(
                     // News before Identified is not trusted.
                     (_, None) => Vec::new(),
                     (_, Some(model)) => {
+                        reread |= incoming == Incoming::NotReady;
                         model.apply(&incoming, now_ms);
                         report(Update::State(Box::new(model.state().clone())));
                         protocol::follow_ups(&incoming)
@@ -129,6 +141,11 @@ pub fn run(
             Err(tungstenite::Error::Io(e))
                 if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) =>
             {
+                // Checked only once nothing is waiting to be read, so news that
+                // arrived while this thread was held up still counts.
+                if model.is_some() && last_heard.elapsed() >= timing.silence_limit {
+                    return Outcome::Ended;
+                }
                 Vec::new()
             }
             Err(_) => return Outcome::Ended,
