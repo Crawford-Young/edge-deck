@@ -28,6 +28,8 @@ function PanelGroup({
 export function StreamSetup() {
   const obs = useObs()
   const twitch = useTwitch()
+  // The first poll after an outage runs before the session is back.
+  const viewers = twitch.auth.status === 'signed-in' ? twitch.viewers : null
   return (
     <div className="relative flex h-full flex-col p-4">
       <h1 className="sr-only">Stream</h1>
@@ -37,7 +39,7 @@ export function StreamSetup() {
             <ObsPanel obs={obs} />
           </div>
           <div className="flex w-[500px] shrink-0 flex-col">
-            <HealthPanel obs={obs} viewers={twitch.viewers} />
+            <HealthPanel obs={obs} viewers={viewers} />
           </div>
         </PanelGroup>
         <PanelGroup label="Live feeds" className="min-w-0 flex-1 border-l border-border pl-6">
