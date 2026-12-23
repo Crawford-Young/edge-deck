@@ -123,6 +123,20 @@ describe('AgentsPanel tabs', () => {
     expect(tab('Cloud')).toBeChecked()
   })
 
+  it('has the group itself cancel a re-tap, so no empty selection reaches the panel', () => {
+    render(<AgentsPanel islands={[]} liveAgents={0} cloud={cloud()} />)
+    // fireEvent returns false when the click's default was prevented.
+    expect(fireEvent.click(tab('Cloud'))).toBe(false)
+  })
+
+  it('fills the checked tab with the system highlight in forced colours', () => {
+    render(<AgentsPanel islands={[]} liveAgents={0} cloud={cloud()} />)
+    expect(tab('Cloud')).toHaveClass(
+      'forced-colors:aria-checked:bg-[color:Highlight]',
+      'forced-colors:aria-checked:text-[color:HighlightText]',
+    )
+  })
+
   it("sits in the canvas's top band, which every fit keeps clear, not in the title row", () => {
     render(<AgentsPanel islands={[]} liveAgents={0} cloud={cloud()} />)
     const group = screen.getByRole('radiogroup', { name: 'Agents shown' })

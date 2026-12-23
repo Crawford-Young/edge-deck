@@ -77,6 +77,20 @@ describe('Rail', () => {
     expect(onSelect).not.toHaveBeenCalled()
   })
 
+  it('has the group itself cancel a re-tap, so no empty selection reaches the rail', () => {
+    render(<Rail obs={idle} selected="code" onSelect={() => {}} />)
+    // fireEvent returns false when the click's default was prevented.
+    expect(fireEvent.click(screen.getByRole('radio', { name: 'Code' }))).toBe(false)
+  })
+
+  it('fills the checked setup with the system highlight in forced colours', () => {
+    render(<Rail obs={idle} selected="code" onSelect={() => {}} />)
+    expect(screen.getByRole('radio', { name: 'Code' })).toHaveClass(
+      'forced-colors:aria-checked:bg-[color:Highlight]',
+      'forced-colors:aria-checked:text-[color:HighlightText]',
+    )
+  })
+
   it('shows the clock', () => {
     render(<Rail obs={idle} selected="code" onSelect={() => {}} />)
     expect(document.querySelector('nav time')).not.toBeNull()
