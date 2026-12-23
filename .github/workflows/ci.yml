@@ -8,6 +8,11 @@ on:
 permissions:
   contents: read
 
+# A replaced PR push cancels its run; each push to main has its own group.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
+
 jobs:
   ci:
     runs-on: windows-latest

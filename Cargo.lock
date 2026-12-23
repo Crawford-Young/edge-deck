@@ -3382,7 +3382,7 @@ checksum = "ff7589a1859b09232522bb9edf076ca7fcf14ded96685d3fa629db73023ffbb7"
 [[package]]
 name = "strate-core"
 version = "0.1.0"
-source = "git+https://github.com/Crawford-Young/strate?rev=0e3b44003403c9cdc77d216785f2de0fb12168fe#0e3b44003403c9cdc77d216785f2de0fb12168fe"
+source = "git+https://github.com/Crawford-Young/strate?rev=39a378ddf798220471636e2dafa40419563f2b86#39a378ddf798220471636e2dafa40419563f2b86"
 dependencies = [
  "crossbeam-channel",
  "file-id",
