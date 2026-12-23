@@ -17,7 +17,7 @@ import {
   layoutWeb,
 } from './layout'
 import type { Bounds, IslandLayout, Point } from './layout'
-import { MIN_DENSE_FIT_ZOOM } from './rules'
+import { MIN_DENSE_FIT_ZOOM, nodeKey } from './rules'
 
 /** The Agents panel's canvas on the 2560x720 Edge (derived in layout.dense.test.ts). */
 const PANE = { width: 1130, height: 534 }
@@ -266,6 +266,29 @@ describe('the normal look never wraps', () => {
     })
     // The sessions are alike, so a row that moves none up or down leaves them level.
     for (const { bounds } of out) expect(bounds.y).toBe(out[0]?.bounds.y)
+  })
+})
+
+describe('the normal look, sessions of unlike sizes', () => {
+  // A new session settles around its root on the row's line, y = 0; the row only slides it
+  // sideways. Unlike sizes reach unlike heights above that line, so their tops are not level.
+  const web = [tree('s-1', 2, 3), tree('s-2', 9, 3), tree('s-3', 30, 3)]
+  const first = layoutWeb(web)
+  const rootY = (out: readonly IslandLayout[], sessionId: string): number | undefined =>
+    byId(out, sessionId).positions.get(nodeKey(sessionId, 1))?.y
+
+  it('puts every new root on one line, not every top', () => {
+    for (const { sessionId } of web) expect(rootY(first, sessionId), sessionId).toBe(0)
+    expect(new Set(first.map((l) => l.bounds.y)).size).toBe(web.length)
+  })
+
+  it('moves no survivor up or down as one grows and another arrives, rooted on the line', () => {
+    const out = layoutWeb([tree('s-1', 14, 3), ...web.slice(1), tree('n', 6, 3)], {
+      previous: positions(first),
+    })
+    const after = positions(out)
+    for (const [key, point] of positions(first)) expect(after.get(key)?.y, key).toBe(point.y)
+    expect(rootY(out, 'n')).toBe(0)
   })
 })
 

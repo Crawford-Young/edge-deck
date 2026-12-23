@@ -731,7 +731,9 @@ describe('ObsPanel', () => {
       ['Muted', { mic: { name: 'Mic Placeholder', muted: true } }],
     ])('keeps the "%s" colour under the mouse', (text, state) => {
       const { region } = show(live(state))
-      expectColourHeld(within(region).getByText(text))
+      const badge = within(region).getByText(text)
+      // "Muted" sits in its source's toggle, which tints its own surface on hover.
+      expectColourHeld(badge, badge.closest('button') ?? undefined)
     })
   })
 
