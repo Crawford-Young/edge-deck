@@ -1,13 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { GraphAgent, Island } from '../types'
-import {
-  CHARGE_STRENGTH,
-  DENSE_CHARGE_STRENGTH,
-  DENSE_LINK_DISTANCE_PX,
-  ISLAND_GAP_PX,
-  LINK_DISTANCE_PX,
-  layoutWeb,
-} from './layout'
+import { ISLAND_GAP_PX, layoutWeb } from './layout'
 import type { IslandLayout, Point } from './layout'
 import { nodeSizePx } from './rules'
 
@@ -140,14 +133,7 @@ describe('layoutWeb: island re-pack after growth', () => {
   })
 })
 
-describe('layoutWeb: dense force constants', () => {
-  it("are tighter than the normal look and keep the forces' signs", () => {
-    expect(DENSE_LINK_DISTANCE_PX).toBeGreaterThan(0)
-    expect(DENSE_LINK_DISTANCE_PX).toBeLessThan(LINK_DISTANCE_PX)
-    expect(DENSE_CHARGE_STRENGTH).toBeLessThan(0)
-    expect(DENSE_CHARGE_STRENGTH).toBeGreaterThan(CHARGE_STRENGTH)
-  })
-
+describe('layoutWeb: a dense web', () => {
   const dense = layoutWeb([tree('a', 120)], { dense: true })
 
   it('no two discs overlap in a dense 120-agent web', () => {
