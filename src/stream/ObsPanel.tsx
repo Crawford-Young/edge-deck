@@ -23,8 +23,9 @@ const BADGE = 'h-9 px-4 text-xl'
 // Solid Emerald is Start stream's, so no scene or audio toggle takes the library's Emerald hover:
 // a tap leaves the pointer on the control, and a refused scene or a muted source would read as on.
 const QUIET_HOVER = 'hover:bg-surface-raised hover:text-foreground'
+// In forced colours, the library's selected-toggle fill (its `FORCED_FILL`, which it doesn't export).
 const ACTIVE_SCENE =
-  'border-accent bg-accent-subtle text-accent-subtle-foreground hover:bg-accent-subtle hover:text-accent-subtle-foreground forced-colors:border-[color:Highlight]'
+  'border-accent bg-accent-subtle text-accent-subtle-foreground hover:bg-accent-subtle hover:text-accent-subtle-foreground forced-colors:forced-color-adjust-none forced-colors:border-[color:Highlight] forced-colors:bg-[color:Highlight] forced-colors:text-[color:HighlightText] forced-colors:hover:bg-[color:Highlight] forced-colors:hover:text-[color:HighlightText] forced-colors:focus-visible:outline-[color:CanvasText]'
 
 // Hover too: a tap leaves the pointer on the tile.
 const MUTED_LIVE =
