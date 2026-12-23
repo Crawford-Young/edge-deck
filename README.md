@@ -146,7 +146,7 @@ bun install
 bun run tauri dev       # run the app (Vite dev server on strict port 1421)
 ```
 
-Gates (CI runs the same on `windows-latest`):
+Gates (CI runs the same on `windows-latest`, plus `cargo audit` on Linux):
 
 ```sh
 bun run typecheck
