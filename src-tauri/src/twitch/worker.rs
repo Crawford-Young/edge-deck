@@ -981,6 +981,7 @@ mod tests {
     use super::super::{ChatMessage, EventKind, StreamEvent};
     use super::*;
     use serde_json::{Value, json};
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
     use std::time::Instant;
 
@@ -2616,6 +2617,72 @@ mod tests {
         rig.until_auth(&Auth::Unavailable {
             message: "EventSub sent no welcome".into(),
         });
+        assert_eq!(rig.es.attempts(), 2);
+    }
+
+    #[test]
+    fn time_spent_in_calls_does_not_count_against_the_new_welcome() {
+        // The first viewer poll after the move is dialled outlasts the welcome
+        // timeout, and the welcome is not the first frame read after it. All
+        // the frames are waiting from the start.
+        let welcome_timeout = Duration::from_secs(2);
+        let (es, connect) = FakeEventSub::new(POLL);
+        es.greet(
+            EVENTSUB_URL,
+            vec![
+                Frame::Text(welcome("synthetic-session")),
+                Frame::Text(reconnect_to("wss://example.test/ws?moved=1")),
+            ],
+        );
+        es.greet(
+            "moved",
+            vec![
+                Frame::Control,
+                Frame::Text(long_welcome()),
+                Frame::Text(follow("m1")),
+            ],
+        );
+        let slow_next_poll = Arc::new(AtomicBool::new(false));
+        let dialled = Arc::clone(&slow_next_poll);
+        let dial: Connect = Box::new(move |url| {
+            if url.contains("moved") {
+                dialled.store(true, Ordering::SeqCst);
+            }
+            connect(url)
+        });
+        let http = FakeHttp::new();
+        http.reply(VALIDATE_URL, 200, USER);
+        http.reply(STREAMS_URL, 200, OFFLINE);
+        http.reply(SUBSCRIPTIONS_URL, 202, "{}");
+        let rig = Rig::wrapped(
+            Some("synthetic-client"),
+            MemoryStore::with(Some(tokens(1))),
+            MemoryMark::default(),
+            http,
+            |inner| {
+                Box::new(move |request| {
+                    if route_of(request) == STREAMS_URL
+                        && slow_next_poll.swap(false, Ordering::SeqCst)
+                    {
+                        thread::sleep(welcome_timeout + Duration::from_millis(100));
+                    }
+                    inner(request)
+                })
+            },
+            (es, dial),
+            Timing {
+                viewers_every: Duration::ZERO,
+                welcome_timeout,
+                ..stalled()
+            },
+        );
+        let _old = rig.es.accept();
+        let _moved = rig.es.accept();
+        let state = rig.until("the follow or an outage", |s| {
+            !s.events.is_empty() || matches!(s.auth, Auth::Unavailable { .. })
+        });
+        assert_eq!(state.auth, signed_in());
+        assert_eq!(event_ids(&state), ["m1"]);
         assert_eq!(rig.es.attempts(), 2);
     }
 
