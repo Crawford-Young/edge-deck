@@ -100,9 +100,9 @@ pub enum Auth {
     Unavailable {
         message: String,
     },
-    /// The user signed out but the credential store kept the tokens. They are
-    /// never used again: sign-out retries the delete, and only a new sign-in's
-    /// tokens replace them.
+    /// The user signed out, or Twitch refused the tokens, but the credential
+    /// store kept them. They are never used again: sign-out retries the delete,
+    /// and only a new sign-in's tokens replace them.
     SignOutFailed {
         message: String,
     },

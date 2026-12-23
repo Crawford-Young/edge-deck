@@ -1,7 +1,7 @@
 //! The worker thread: sign-in, the EventSub session, the viewer poll, and the
 //! shared state it publishes.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -266,22 +266,22 @@ enum Phase {
     /// A session or the credential store failed: the saved tokens are kept
     /// and retried, and sign-in retries them at once.
     Unavailable(String),
-    /// The store refused to delete the tokens on sign-out: sign-out tries
-    /// again, sign-in starts a new code.
+    /// The store refused to delete the tokens on sign-out, or once Twitch
+    /// refused them: sign-out tries again, sign-in starts a new code.
     SignOutFailed(String),
 }
 
 /// Why a call that needs the tokens gave up.
 enum Fail {
-    /// Twitch no longer accepts them; they are forgotten.
-    SignedOut,
+    /// Twitch no longer accepts them: where forgetting them put us.
+    Revoked(Phase),
     Error(String),
 }
 
 impl From<Fail> for Phase {
     fn from(fail: Fail) -> Self {
         match fail {
-            Fail::SignedOut => Phase::SignedOut,
+            Fail::Revoked(phase) => phase,
             Fail::Error(message) => Phase::Unavailable(message),
         }
     }
@@ -304,10 +304,10 @@ struct Worker<'a> {
     viewer_failures: u32,
     /// Rotated tokens the store refused; used (and saved) before the store's.
     unsaved: RefCell<Option<Tokens>>,
-    /// The user signed out but the store kept the tokens: every path that would
-    /// read them retries the delete instead, until a new sign-in's are saved.
-    /// `mark` carries it across a restart.
-    forget: bool,
+    /// The user signed out, or Twitch refused the tokens, but the store kept
+    /// them: every path that would read them retries the delete instead, until
+    /// a new sign-in's are saved. `mark` carries it across a restart.
+    forget: Cell<bool>,
 }
 
 /// Most frames read off a replaced socket before it is dropped.
@@ -386,7 +386,7 @@ fn work(shared: &Shared, deps: Deps, first: Option<Phase>, sink: &dyn Fn(TwitchS
         failures: 0,
         viewer_failures: 0,
         unsaved: RefCell::new(None),
-        forget,
+        forget: Cell::new(forget),
     };
     let mut phase = first;
     while let Some(next) = worker.step(phase) {
@@ -427,9 +427,9 @@ impl Worker<'_> {
 
     /// Where the tokens put us: rotated ones the store could not take (saved
     /// now, or kept for the next try), else the saved ones; after a refused
-    /// sign-out, none: the delete is retried.
-    fn saved(&mut self) -> Phase {
-        if self.forget {
+    /// delete, none: it is retried.
+    fn saved(&self) -> Phase {
+        if self.forget.get() {
             return self.sign_out();
         }
         let unsaved = self.unsaved.take();
@@ -446,10 +446,10 @@ impl Worker<'_> {
     }
 
     /// Forget the tokens; if the store refuses, never use them again.
-    fn sign_out(&mut self) -> Phase {
+    fn sign_out(&self) -> Phase {
         self.unsaved.take();
         let phase = forget(self.store.as_ref(), self.mark.as_ref());
-        self.forget = matches!(phase, Phase::SignOutFailed(_));
+        self.forget.set(matches!(phase, Phase::SignOutFailed(_)));
         phase
     }
 
@@ -536,7 +536,7 @@ impl Worker<'_> {
                     self.unsaved.take();
                     return Some(match self.store.save(&tokens) {
                         Ok(()) => {
-                            self.forget = false;
+                            self.forget.set(false);
                             let _ = self.mark.clear();
                             Phase::SignedIn(tokens)
                         }
@@ -551,13 +551,9 @@ impl Worker<'_> {
         }
     }
 
-    /// Twitch no longer accepts the tokens: forget them.
+    /// Twitch no longer accepts the tokens: forget them, as a sign-out does.
     fn revoked(&self) -> Fail {
-        self.unsaved.take();
-        match self.store.clear() {
-            Ok(()) => Fail::SignedOut,
-            Err(message) => Fail::Error(message),
-        }
+        Fail::Revoked(self.sign_out())
     }
 
     /// Swap `tokens` for fresh ones and save them. The refresh token is one-time,
@@ -619,7 +615,7 @@ impl Worker<'_> {
                 self.viewer_failures = 0;
                 viewers
             }
-            Err(Fail::SignedOut) => return Err(Fail::SignedOut),
+            Err(fail @ Fail::Revoked(_)) => return Err(fail),
             Err(Fail::Error(_)) => {
                 self.viewer_failures = self.viewer_failures.saturating_add(1);
                 if self.viewer_failures < VIEWER_POLL_FAILURES {
@@ -712,14 +708,14 @@ impl Worker<'_> {
                 let now = Instant::now();
                 if now >= next_viewers {
                     next_viewers = now + self.timing.viewers_every;
-                    if let Err(Fail::SignedOut) = self.viewers(&mut tokens, &user.user_id) {
-                        return Some(Phase::SignedOut);
+                    if let Err(Fail::Revoked(phase)) = self.viewers(&mut tokens, &user.user_id) {
+                        return Some(phase);
                     }
                 }
                 if now >= next_validate {
                     next_validate = now + self.timing.validate_every;
-                    if let Err(Fail::SignedOut) = self.validate(&mut tokens) {
-                        return Some(Phase::SignedOut);
+                    if let Err(Fail::Revoked(phase)) = self.validate(&mut tokens) {
+                        return Some(phase);
                     }
                 }
                 let spent = now.elapsed();
@@ -3114,6 +3110,122 @@ mod tests {
         assert!(!rig.mark.is_set());
         assert_eq!(rig.http.count(VALIDATE_URL), 0);
         assert_eq!(rig.es.attempts(), 0);
+    }
+
+    /// Wait for the hold after Twitch refused tokens the store would not
+    /// delete, then check that `held`, still stored, is never used again.
+    fn assert_revoked_tokens_held(rig: &Rig, held: &Tokens) {
+        let state = rig.until_auth(&sign_out_failed("synthetic store locked"));
+        assert_eq!(
+            state,
+            TwitchState::empty(sign_out_failed("synthetic store locked"))
+        );
+        assert!(rig.mark.is_set());
+        let requests = rig.http.total();
+        rig.assert_quiet();
+        assert_eq!(rig.http.total(), requests);
+        assert_eq!(rig.store.tokens().as_ref(), Some(held));
+    }
+
+    #[test]
+    fn hourly_validation_holds_a_revoked_token_the_store_will_not_delete() {
+        let rig = Rig::signed_in(Timing {
+            validate_every: Duration::from_millis(50),
+            ..fast()
+        });
+        let conn = rig.welcome("synthetic-session");
+        rig.until_requests(SUBSCRIPTIONS_URL, SUBS);
+        rig.store.fail_clears(Some("synthetic store locked"));
+        rig.http.set(REFRESH, 400, "");
+        rig.http.set(VALIDATE_URL, 401, "");
+        assert_revoked_tokens_held(&rig, &tokens(1));
+        rig.until_closed(&conn);
+        // Try again finishes it.
+        rig.store.fail_clears(None);
+        rig.twitch.sign_out();
+        rig.until_auth(&Auth::SignedOut);
+        assert_eq!(rig.store.tokens(), None);
+        assert!(!rig.mark.is_set());
+    }
+
+    #[test]
+    fn a_viewer_poll_holds_a_revoked_token_the_store_will_not_delete() {
+        let rig = Rig::signed_in(Timing {
+            viewers_every: Duration::from_millis(30),
+            ..fast()
+        });
+        let conn = rig.welcome("synthetic-session");
+        rig.until_requests(SUBSCRIPTIONS_URL, SUBS);
+        rig.store.fail_clears(Some("synthetic store locked"));
+        // The refresh is granted (and saved), but its token is rejected too.
+        rig.http.set(REFRESH, 200, &token_body(2));
+        rig.http.set(STREAMS_URL, 401, "");
+        assert_revoked_tokens_held(&rig, &tokens(2));
+        rig.until_closed(&conn);
+    }
+
+    #[test]
+    fn a_revocation_holds_tokens_the_store_will_not_delete() {
+        let rig = Rig::signed_in(fast());
+        let conn = rig.welcome("synthetic-session");
+        rig.until_requests(SUBSCRIPTIONS_URL, SUBS);
+        rig.store.fail_clears(Some("synthetic store locked"));
+        rig.http.set(REFRESH, 400, "");
+        conn.send(
+            json!({"metadata":{"message_type":"revocation"},
+                "payload":{"subscription":{"status":"authorization_revoked"}}})
+            .to_string(),
+        );
+        assert_revoked_tokens_held(&rig, &tokens(1));
+    }
+
+    #[test]
+    fn saved_tokens_twitch_refuses_and_the_store_keeps_are_held_across_a_restart() {
+        let store = MemoryStore::with(Some(tokens(1)));
+        store.fail_clears(Some("synthetic store locked"));
+        let http = FakeHttp::new();
+        http.reply(VALIDATE_URL, 401, "");
+        http.reply(REFRESH, 400, "");
+        let rig = Rig::with(Some("synthetic-client"), store, http, fast());
+        assert_revoked_tokens_held(&rig, &tokens(1));
+        assert_eq!(rig.http.count(VALIDATE_URL), 1);
+        let (store, mark) = (rig.store.clone(), rig.mark.clone());
+        drop(rig);
+        store.fail_clears(None);
+        let rig = Rig::wrapped(
+            Some("synthetic-client"),
+            store,
+            mark,
+            FakeHttp::new(),
+            |h| h,
+            FakeEventSub::new(POLL),
+            fast(),
+        );
+        assert_eq!(rig.twitch.current(), TwitchState::empty(Auth::SignedOut));
+        assert_eq!(rig.store.tokens(), None);
+        assert!(!rig.mark.is_set());
+        rig.assert_quiet();
+        assert_eq!(rig.http.total(), 0);
+    }
+
+    #[test]
+    fn a_new_sign_in_replaces_revoked_tokens_the_store_would_not_delete() {
+        let store = MemoryStore::with(Some(tokens(1)));
+        store.fail_clears(Some("synthetic store locked"));
+        let http = FakeHttp::new();
+        http.reply(VALIDATE_URL, 401, "");
+        http.reply(REFRESH, 400, "");
+        let rig = Rig::with(Some("synthetic-client"), store, http, fast());
+        assert_revoked_tokens_held(&rig, &tokens(1));
+        rig.http.set(VALIDATE_URL, 200, USER);
+        rig.http.reply(STREAMS_URL, 200, OFFLINE);
+        rig.http.reply(SUBSCRIPTIONS_URL, 202, "{}");
+        rig.http.reply(DEVICE_URL, 200, DEVICE);
+        rig.http.reply(DEVICE_GRANT, 200, &token_body(2));
+        rig.twitch.sign_in();
+        rig.until_auth(&signed_in());
+        assert_eq!(rig.store.tokens(), Some(tokens(2)));
+        assert!(!rig.mark.is_set());
     }
 
     #[test]

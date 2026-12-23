@@ -226,6 +226,7 @@ struct StoreInner {
     tokens: Option<Tokens>,
     fail: Option<String>,
     fail_saves: Option<String>,
+    fail_clears: Option<String>,
     calls: usize,
 }
 
@@ -256,6 +257,11 @@ impl MemoryStore {
         self.inner.lock().unwrap().fail_saves = message.map(String::from);
     }
 
+    /// Fail only `clear` with `message` (or stop failing with `None`).
+    pub fn fail_clears(&self, message: Option<&str>) {
+        self.inner.lock().unwrap().fail_clears = message.map(String::from);
+    }
+
     pub fn calls(&self) -> usize {
         self.inner.lock().unwrap().calls
     }
@@ -283,6 +289,9 @@ impl TokenStore for MemoryStore {
     }
 
     fn clear(&self) -> Result<(), String> {
+        if let Some(message) = self.inner.lock().unwrap().fail_clears.clone() {
+            return Err(message);
+        }
         self.call(|stored| *stored = None)
     }
 }
