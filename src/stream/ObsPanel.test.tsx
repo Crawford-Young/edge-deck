@@ -12,11 +12,13 @@ vi.mock('../api', () => ({
   obsSetMute: vi.fn(),
   obsStream: vi.fn(),
   obsRecord: vi.fn(),
+  obsDismissDrop: vi.fn(),
 }))
 
 const idle = (connection: ObsConnection): ObsState => ({
   connection,
   streaming: false,
+  streamDropped: false,
   reconnecting: false,
   recording: false,
   streamPending: null,
@@ -73,6 +75,7 @@ beforeEach(() => {
   vi.mocked(api.obsSetMute).mockResolvedValue(undefined)
   vi.mocked(api.obsStream).mockResolvedValue(undefined)
   vi.mocked(api.obsRecord).mockResolvedValue(undefined)
+  vi.mocked(api.obsDismissDrop).mockResolvedValue(undefined)
 })
 
 afterEach(() => {
@@ -701,6 +704,50 @@ describe('ObsPanel', () => {
       expect(within(header(region)).getByText('Not sending')).toBeInTheDocument()
       for (const name of ['Scene Alpha', 'End stream', 'Start recording'])
         expect(within(region).getByRole('button', { name })).toBeInTheDocument()
+    })
+  })
+
+  describe('a dropped stream', () => {
+    const states: [string, ObsState][] = [
+      ['connected', live({ streamDropped: true })],
+      ['off', { ...idle('off'), streamDropped: true }],
+      ['connecting', { ...idle('connecting'), streamDropped: true }],
+      ['auth-failed', { ...idle('auth-failed'), streamDropped: true }],
+    ]
+
+    it.each(states)('is announced and dismissed by touch while %s', (_, state) => {
+      const { region, rerender } = show(state)
+      expect(within(region).getByRole('alert')).toHaveTextContent('Stream dropped')
+      const dismiss = within(region).getByRole('button', { name: 'Dismiss' })
+      expect(dismiss.className).toMatch(TOUCH)
+      fireEvent.click(dismiss)
+      expect(api.obsDismissDrop).toHaveBeenCalledTimes(1)
+      // It stays up until the backend has cleared it.
+      expect(within(region).getByRole('alert')).toBeInTheDocument()
+      rerender(<ObsPanel obs={{ ...state, streamDropped: false }} />)
+      expect(screen.queryByRole('alert')).toBeNull()
+      expect(screen.queryByRole('button', { name: 'Dismiss' })).toBeNull()
+    })
+
+    it.each(states)('stays outside the scroller while %s', (_, state) => {
+      const { region } = show(state)
+      const scroller = within(region).getByRole('group', { name: 'OBS' })
+      expect(scroller).not.toContainElement(within(region).getByRole('alert'))
+    })
+
+    it('leaves Start stream and a refusal in view', () => {
+      const { region } = show(live({ streamDropped: true, refusal: 'Synthetic refusal' }))
+      expect(within(region).getByRole('button', { name: 'Start stream' })).toBeEnabled()
+      expect(within(region).getAllByRole('alert')).toHaveLength(2)
+      expect(within(region).getByText('Synthetic refusal')).toBeInTheDocument()
+    })
+
+    it('says why a dismissal failed', async () => {
+      vi.mocked(api.obsDismissDrop).mockRejectedValue('synthetic failure')
+      const { region } = show(live({ streamDropped: true }))
+      fireEvent.click(within(region).getByRole('button', { name: 'Dismiss' }))
+      await act(async () => {})
+      expect(within(region).getByText('synthetic failure')).toHaveAttribute('role', 'alert')
     })
   })
 

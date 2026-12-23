@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useReducer } from 'react'
-import { obsState, onObsState } from './api'
+import { obsState, onObsState, type ObsState } from './api'
 import {
   DEFAULT_SETUP,
   initialState,
@@ -12,10 +12,12 @@ import {
 
 const STORAGE_KEY = 'edge-deck.setup'
 
-type Action = { type: 'tap'; setup: Setup } | { type: 'obs'; streaming: boolean }
+type Action = { type: 'tap'; setup: Setup } | { type: 'obs'; streaming: boolean; dropped: boolean }
 
 function reduce(state: SetupsState, action: Action): SetupsState {
-  return action.type === 'tap' ? tap(state, action.setup) : obs(state, action.streaming)
+  return action.type === 'tap'
+    ? tap(state, action.setup)
+    : obs(state, action.streaming, action.dropped)
 }
 
 function readResting(): Setup {
@@ -33,20 +35,20 @@ export function useSetups(): { selected: Setup; select: (setup: Setup) => void }
   useEffect(() => {
     let active = true
     let unlisten: (() => void) | undefined
-    const apply = (streaming: boolean) => {
-      if (active) dispatch({ type: 'obs', streaming })
+    const apply = ({ streaming, streamDropped: dropped }: ObsState) => {
+      if (active) dispatch({ type: 'obs', streaming, dropped })
     }
     // Subscribe first, then read; a read that lands after an event is stale and dropped.
     let seen = false
     void onObsState((s) => {
       seen = true
-      apply(s.streaming)
+      apply(s)
     }).then((fn) => {
       if (!active) return fn()
       unlisten = fn
       obsState().then(
         (s) => {
-          if (!seen) apply(s.streaming)
+          if (!seen) apply(s)
         },
         () => {},
       )

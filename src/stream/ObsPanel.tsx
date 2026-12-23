@@ -13,6 +13,7 @@ import {
 import { Panel } from '../code/Panel'
 import { CommandAlert } from './CommandAlert'
 import { ConfirmButton } from './ConfirmButton'
+import { DropAlarm } from './DropAlarm'
 import { Notice } from './Notice'
 import { streamFlags } from './streamFlags'
 import { useCommand } from './useCommand'
@@ -312,7 +313,12 @@ function ConnectedPanel({ obs }: { obs: ObsState }) {
     <Panel
       title="OBS"
       count={<Status obs={obs} />}
-      footer={message !== null && <CommandAlert>{message}</CommandAlert>}
+      footer={
+        <>
+          {streamFlags(obs).dropped && <DropAlarm />}
+          {message !== null && <CommandAlert>{message}</CommandAlert>}
+        </>
+      }
     >
       <Controls obs={obs} run={run} />
     </Panel>
@@ -351,13 +357,12 @@ function Status({ obs }: { obs: ObsState }) {
 /** Scenes, mic and desktop mute, stream and recording, over obs-websocket. */
 export function ObsPanel({ obs }: { obs: ObsState }) {
   if (obs.connection === 'connected') return <ConnectedPanel obs={obs} />
+  const { lost, dropped } = streamFlags(obs)
   const [title, recovery] =
     // A refused password still needs its own fix, live or not.
-    streamFlags(obs).lost && obs.connection !== 'auth-failed'
-      ? LOST_LIVE
-      : NOT_CONNECTED[obs.connection]
+    lost && obs.connection !== 'auth-failed' ? LOST_LIVE : NOT_CONNECTED[obs.connection]
   return (
-    <Panel title="OBS">
+    <Panel title="OBS" footer={dropped && <DropAlarm />}>
       <Notice title={title}>{recovery}</Notice>
     </Panel>
   )

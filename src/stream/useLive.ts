@@ -57,6 +57,7 @@ export function useLive<T>(subscribe: Subscribe<T>, read: () => Promise<T>, init
 export const OBS_CONNECTING: ObsState = {
   connection: 'connecting',
   streaming: false,
+  streamDropped: false,
   reconnecting: false,
   recording: false,
   streamPending: null,

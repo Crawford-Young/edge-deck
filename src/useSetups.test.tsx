@@ -14,6 +14,7 @@ let unlisten: ReturnType<typeof vi.fn>
 const obsOff: ObsState = {
   connection: 'off',
   streaming: false,
+  streamDropped: false,
   reconnecting: false,
   recording: false,
   streamPending: null,
@@ -111,6 +112,28 @@ describe('useSetups', () => {
     }
     act(() => cb(ev(false)))
     expect(result.current.selected).toBe('code')
+  })
+
+  it('stays on stream after a dropped stream until the alarm is dismissed', async () => {
+    const { result } = await mount()
+    act(() => cb(ev(true)))
+    for (const connection of ['connected', 'off', 'connecting'] as const) {
+      act(() => cb({ ...obsOff, connection, streamDropped: true }))
+      expect(result.current.selected, connection).toBe('stream')
+    }
+    act(() => cb(ev(false)))
+    expect(result.current.selected).toBe('code')
+  })
+
+  it('a tap away from a dropped stream holds, and a new stream switches as ever', async () => {
+    const { result } = await mount()
+    act(() => cb(ev(true)))
+    act(() => cb({ ...obsOff, streamDropped: true }))
+    act(() => result.current.select('code'))
+    act(() => cb({ ...obsOff, connection: 'connecting', streamDropped: true }))
+    expect(result.current.selected).toBe('code')
+    act(() => cb(ev(true)))
+    expect(result.current.selected).toBe('stream')
   })
 
   it('a tap away from a lost stream holds when OBS comes back live', async () => {

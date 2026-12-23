@@ -64,6 +64,11 @@ export interface ObsState {
    * reported: true means the link to OBS dropped mid-stream, not that the stream ended.
    */
   streaming: boolean
+  /**
+   * The stream ended without a stop from here or from OBS. Holds, whatever the connection
+   * does, until `obsDismissDrop` or a new stream.
+   */
+  streamDropped: boolean
   /** OBS lost the streaming server and is trying to get it back. */
   reconnecting: boolean
   recording: boolean
@@ -108,6 +113,11 @@ export function obsStream(active: boolean): Promise<void> {
 /** Start (`true`) or stop recording. */
 export function obsRecord(active: boolean): Promise<void> {
   return invoke<undefined>('obs_record', { active })
+}
+
+/** Clear `streamDropped`, whether or not OBS is connected. */
+export function obsDismissDrop(): Promise<void> {
+  return invoke<undefined>('obs_dismiss_drop')
 }
 
 /**

@@ -19,6 +19,7 @@ const health = (extra: Partial<ObsHealth> = {}): ObsHealth => ({
 const obs = (extra: Partial<ObsState> = {}): ObsState => ({
   connection: 'connected',
   streaming: true,
+  streamDropped: false,
   reconnecting: false,
   recording: false,
   streamPending: null,

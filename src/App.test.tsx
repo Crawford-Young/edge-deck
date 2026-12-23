@@ -45,6 +45,7 @@ const live = (): CodeSnapshot => ({
 const obsOff: ObsState = {
   connection: 'off',
   streaming: false,
+  streamDropped: false,
   reconnecting: false,
   recording: false,
   streamPending: null,
