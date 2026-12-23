@@ -4,6 +4,7 @@ import { Handle, Position, useViewportStore, type Node, type NodeProps } from '@
 import { LabelBadge } from '../../LabelBadge'
 import type { CloudNode as CloudSession, CloudStatus } from '../types'
 import { cloudState } from './cloudLayout'
+import { LABEL_SIDE_PX } from './layout'
 import {
   BLOCKED_TAG,
   DENSE_FORCED_COLORS,
@@ -41,6 +42,12 @@ const STATUS: Record<CloudStatus, { words: string; variant: NonNullable<BadgePro
     completed: { words: 'completed', variant: 'secondary' },
     failed: { words: 'failed', variant: 'destructive' },
   }
+
+/**
+ * Normal look: the ring shrinks to its disc's width, so the title is held to one line instead,
+ * ellipsised within the footprint layout.ts keeps (`--label-width`).
+ */
+const NORMAL_NAME = '[&_[data-slot=name]]:max-w-(--label-width) [&_[data-slot=name]]:truncate'
 
 // Both ends sit on the disc's centre, hidden, so a straight edge runs centre to centre.
 const HANDLE_STYLE = { top: '50%' }
@@ -109,11 +116,14 @@ export function CloudNode({ data }: NodeProps<CloudFlowNode>) {
           size={node.depth === 0 ? 'root' : 'default'}
           // The name hangs clear of the halo's reach (the ring's own gap is a flat 8px);
           // layout.ts counts it, once, in LABEL_BELOW_PX.
-          className="[&>:first-child]:mb-(--halo-label-extra)"
+          className={`[&>:first-child]:mb-(--halo-label-extra) ${NORMAL_NAME}`}
           style={
-            haloWidth === undefined
-              ? undefined
-              : ({ '--halo-label-extra': `${haloLabelExtraPx(haloWidth)}px` } as CSSProperties)
+            {
+              '--label-width': `${size + 2 * LABEL_SIDE_PX}px`,
+              ...(haloWidth !== undefined && {
+                '--halo-label-extra': `${haloLabelExtraPx(haloWidth)}px`,
+              }),
+            } as CSSProperties
           }
         />
       )}
