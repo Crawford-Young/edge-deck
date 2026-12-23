@@ -54,6 +54,11 @@ describe('layoutWeb: settle ticks', () => {
     expect(counter.ticks).toBeGreaterThan(0)
   })
 
+  it('never ticks a dense island, where a simulation of hundreds stalls the window', () => {
+    layoutWeb([star('s-1', 30)], { dense: true })
+    expect(counter.ticks).toBe(0)
+  })
+
   it('does not tick an island whose every node is in previous, and returns previous', () => {
     const islands = [star('s-1', 4), star('s-2', 3)]
     const fresh = layoutWeb(islands)
