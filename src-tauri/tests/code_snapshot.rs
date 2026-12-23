@@ -16,7 +16,8 @@
 //!     gh: strate_core::cloud::Runner) -> strate_core::engine::Config
 //!     // root, db = store_path(app_data), poll.every = POLL_EVERY, registry =
 //!     // cli_runner(claude) when given, cloud = CLOUD_ROSTER read through `gh`
-//!     // every cloud::EVERY, github and hooks off, debounce default
+//!     // every cloud::EVERY, github and hooks off, debounce default,
+//!     // history_since a week before now
 //! pub fn start(config: Config, on_change: impl FnMut() + Send + 'static)
 //!     -> Result<Engine, String>             // Err, never a panic
 //! pub fn snapshot(conn: &rusqlite::Connection, now_ms: i64)
@@ -60,18 +61,19 @@
 
 use std::cmp::Ordering;
 use std::ffi::OsString;
+use std::io::Write;
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
-use std::time::Duration;
+use std::time::{Duration, Instant, SystemTime};
 
 use edge_deck_lib::agents;
 use rusqlite::{Connection, params};
 use serde_json::{Value, json};
 use strate_core::cloud;
 use strate_core::discovery::{AgentRef, Graph, Link, SubagentMeta, SubagentNode};
-use strate_core::engine::{DEBOUNCE, Engine};
+use strate_core::engine::{DEBOUNCE, Engine, Status};
 use strate_core::hooks::{Hook, HookEvent};
 use strate_core::registry::{PollOptions, RegistryEvent, parse_snapshot};
 use strate_core::store::Store;
@@ -1617,4 +1619,289 @@ fn a_blocked_cloud_session_is_a_cloud_wait_with_its_page() {
         assert_eq!(local["url"], Value::Null, "{local}");
         assert!(local["focus"].is_object(), "{local}");
     }
+}
+
+// ---- the history bound ----
+
+const DAY_MS: i64 = 86_400_000;
+/// How far back `engine_config` has the engine read: a week.
+const BOUND: Duration = Duration::from_secs(7 * 86_400);
+/// `reply` with 1000 input tokens and nothing cached, on haiku.
+const REQUEST_USD: f64 = 0.0015;
+
+fn epoch_ms() -> i64 {
+    let since = SystemTime::UNIX_EPOCH.elapsed().expect("after 1970");
+    i64::try_from(since.as_millis()).expect("in range")
+}
+
+/// `ms` as a transcript's RFC 3339 stamp.
+fn stamp(ms: i64) -> String {
+    Connection::open_in_memory()
+        .expect("sqlite")
+        .query_row(
+            "SELECT strftime('%Y-%m-%dT%H:%M:%fZ', ?1 / 1000.0, 'unixepoch')",
+            [ms],
+            |r| r.get(0),
+        )
+        .expect("stamp")
+}
+
+fn request_at(uuid: &str, ms: i64, dispatches: &[&str]) -> Value {
+    reply(uuid, &stamp(ms), 1000, 0, dispatches)
+}
+
+fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
+    let deadline = Instant::now() + WAIT;
+    while !done() {
+        assert!(Instant::now() < deadline, "timed out waiting for {what}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// A synthetic config dir, as of `now`:
+/// - `s-long`: listed busy, started 10 days ago, last written now.
+/// - `s-idle`: listed idle, untouched for 20 days, with a finished worker.
+/// - `s-asks`: listed waiting on `permission`, untouched for 12 days.
+/// - `s-spent`: not listed (it ended), one request now.
+/// - `s-gone`: not listed, one request 30 days ago.
+struct Home {
+    root: Scratch,
+    now: i64,
+}
+
+impl Home {
+    fn new(tag: &str) -> Self {
+        let now = epoch_ms();
+        let home = Self {
+            root: scratch(tag),
+            now,
+        };
+        let long = [
+            request_at("long-1", now - 10 * DAY_MS, &[]),
+            request_at("long-2", now, &[]),
+        ];
+        home.write("s-long.jsonl", &long, now);
+        let idle = now - 20 * DAY_MS;
+        let dispatch = request_at("idle-1", idle, &["toolu_w1"]);
+        home.write("s-idle.jsonl", &[dispatch], idle);
+        let meta = json!({"agentType": "implementer", "description": "Lorem w1",
+                          "toolUseId": "toolu_w1", "finished": true});
+        home.write("s-idle/subagents/agent-w1.meta.json", &[meta], idle);
+        let worker = request_at("w1-1", idle, &[]);
+        home.write("s-idle/subagents/agent-w1.jsonl", &[worker], idle);
+        let asks = now - 12 * DAY_MS;
+        home.write("s-asks.jsonl", &[request_at("asks-1", asks, &[])], asks);
+        home.write("s-spent.jsonl", &[request_at("spent-1", now, &[])], now);
+        let gone = now - 30 * DAY_MS;
+        home.write("s-gone.jsonl", &[request_at("gone-1", gone, &[])], gone);
+        home
+    }
+
+    fn path(&self, rel: &str) -> PathBuf {
+        self.root.join("projects/-work-alpha").join(rel)
+    }
+
+    /// Writes `rel`, last modified at `modified` (epoch ms).
+    fn write(&self, rel: &str, records: &[Value], modified: i64) {
+        let path = self.path(rel);
+        std::fs::create_dir_all(path.parent().expect("parent")).expect("dirs");
+        let text: String = records.iter().map(|r| format!("{r}\n")).collect();
+        std::fs::write(&path, text).expect("write");
+        let modified = Duration::from_millis(modified.unsigned_abs());
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .expect("open")
+            .set_modified(SystemTime::UNIX_EPOCH + modified)
+            .expect("mtime");
+    }
+
+    /// Appends `record` to `rel`, which modifies it now.
+    fn append(&self, rel: &str, record: &Value) {
+        let mut file = std::fs::File::options()
+            .append(true)
+            .open(self.path(rel))
+            .expect("open");
+        writeln!(file, "{record}").expect("append");
+    }
+
+    /// The engine `engine_config` sets up, with this home's registry and
+    /// short intervals, once it is live; `all` lifts the bound.
+    fn run(&self, app_data: &Path, all: bool) -> Run {
+        let listed = |pid: u32, session: &str, days: i64, status: &str| {
+            json!({"pid": pid, "cwd": "/work/alpha", "kind": "interactive",
+                   "startedAt": self.now - days * DAY_MS, "sessionId": session,
+                   "name": session, "status": status})
+        };
+        let mut asks = listed(4103, "s-asks", 12, "waiting");
+        asks["waitingFor"] = "permission".into();
+        let registry = json!([
+            listed(4101, "s-long", 10, "busy"),
+            listed(4102, "s-idle", 20, "idle"),
+            asks,
+        ])
+        .to_string();
+        let mut config = agents::engine_config(self.root.to_path_buf(), app_data, None, no_gh());
+        config.registry = Some(Box::new(move || Ok(registry.clone().into_bytes())));
+        config.poll.every = Duration::from_millis(50);
+        config.tail.rescan_every = Duration::from_millis(100);
+        config.debounce = Duration::from_millis(50);
+        if all {
+            config.history_since = None;
+        }
+        let db = config.db.clone();
+        let engine = agents::start(config, || {}).expect("engine starts");
+        let progress = engine.progress();
+        wait_for("live", || progress.status() == Status::Live);
+        Run { engine, db }
+    }
+}
+
+struct Run {
+    engine: Engine,
+    db: PathBuf,
+}
+
+impl Run {
+    /// What the Code setup shows of this PC, less what differs between two
+    /// stores of the same sessions: row ids and when a poll first saw a wait.
+    fn shown(&self, now_ms: i64) -> Value {
+        let snap = read_snapshot(&self.db, now_ms).expect("snapshot");
+        let mut snap = serde_json::to_value(snap).expect("json");
+        for graph in snap["graphs"].as_array_mut().expect("graphs") {
+            graph["edges"] = json!(graph["edges"].as_array().map(Vec::len));
+            let agents = graph["agents"].as_array_mut().expect("agents");
+            for agent in agents.iter_mut() {
+                agent["id"].take();
+                agent["parent"] = json!(!agent["parent"].is_null());
+            }
+            agents.sort_by_key(ToString::to_string);
+        }
+        for wait in snap["needsYou"].as_array_mut().expect("needsYou") {
+            wait["sinceMs"].take();
+        }
+        json!({"graphs": snap["graphs"], "needsYou": snap["needsYou"], "header": snap["header"]})
+    }
+
+    fn today(&self, now_ms: i64) -> f64 {
+        let snap = read_snapshot(&self.db, now_ms).expect("snapshot");
+        snap.header.today_usd
+    }
+
+    /// Whether today's spend at `now_ms` is that of `requests` requests.
+    fn spent(&self, now_ms: i64, requests: f64) -> bool {
+        (self.today(now_ms) - requests * REQUEST_USD).abs() < 1e-9
+    }
+
+    /// How many transcripts were read, and how many of `s-gone`'s records.
+    fn read(&self) -> (i64, i64) {
+        Store::open_reader(&self.db)
+            .expect("reader")
+            .query_row(
+                "SELECT (SELECT count(*) FROM offsets),
+                        (SELECT count(*) FROM events WHERE session_id = 's-gone')",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .expect("counts")
+    }
+
+    /// Waits until every live session is drawn whole.
+    fn settled(&self, now_ms: i64) -> Value {
+        wait_for("the three live sessions, whole", || {
+            let shown = self.shown(now_ms);
+            let whole = |session: &str, agents: usize, requests: f64| {
+                shown["graphs"].as_array().is_some_and(|graphs| {
+                    graphs.iter().any(|g| {
+                        g["sessionId"] == session
+                            && agents_of(g).len() == agents
+                            && close(&g["sessionCostUsd"], requests * REQUEST_USD)
+                    })
+                })
+            };
+            whole("s-long", 1, 2.0) && whole("s-idle", 2, 2.0) && whole("s-asks", 1, 1.0)
+        });
+        self.shown(now_ms)
+    }
+}
+
+#[test]
+fn the_engine_reads_a_week_of_history() {
+    let before = SystemTime::now();
+    let config = agents::engine_config(
+        PathBuf::from("/cfg/root"),
+        Path::new("/app-data/edge-deck"),
+        None,
+        no_gh(),
+    );
+    let since = config.history_since.expect("history is bounded");
+    assert!(since >= before - BOUND && since <= SystemTime::now() - BOUND);
+}
+
+#[test]
+fn the_bound_leaves_out_only_what_the_code_setup_does_not_show() {
+    let home = Home::new("bound");
+    let (all_data, week_data) = (scratch("bound-all"), scratch("bound-week"));
+    let all = home.run(&all_data, true);
+    let week = home.run(&week_data, false);
+    let shown = week.settled(home.now);
+    assert_eq!(week.read(), (5, 0), "every transcript but s-gone's");
+    wait_for("every transcript, unbounded", || all.read() == (6, 1));
+    assert_eq!(shown, all.settled(home.now));
+
+    let idle = agents_of(graph_of(&shown, "s-idle"));
+    assert!(
+        idle.iter()
+            .any(|a| a["kind"] == "subagent" && a["state"] == "done"),
+        "the idle session's finished worker: {shown}"
+    );
+    assert_eq!(shown["needsYou"].as_array().map(Vec::len), Some(1));
+    assert_eq!(shown["needsYou"][0]["waitingFor"], "permission");
+    assert_eq!(shown["needsYou"][0]["focus"]["sessionId"], "s-asks");
+    assert!(week.spent(home.now, 2.0), "s-long's and s-spent's");
+    all.engine.stop();
+    week.engine.stop();
+}
+
+#[test]
+fn a_store_filled_without_the_bound_keeps_its_rows_and_reads_on_from_them() {
+    let home = Home::new("upgrade");
+    let app_data = scratch("upgrade-data");
+    let all = home.run(&app_data, true);
+    wait_for("every transcript", || all.read() == (6, 1));
+    let before = all.settled(home.now);
+    all.engine.stop();
+
+    let week = home.run(&app_data, false);
+    assert_eq!(week.settled(home.now), before);
+    assert_eq!(week.read(), (6, 1), "nothing stored is removed");
+
+    home.append("s-gone.jsonl", &request_at("gone-2", home.now, &[]));
+    wait_for("the resumed session's new request", || {
+        week.spent(home.now, 3.0)
+    });
+    assert_eq!(week.read(), (6, 2), "its old request is not read twice");
+    week.engine.stop();
+}
+
+/// The bound is fixed when the engine starts, so a later day is inside it.
+/// Two days on, as a day can be 25 hours long.
+#[test]
+fn an_engine_left_running_past_midnight_counts_the_new_day() {
+    let home = Home::new("midnight");
+    let app_data = scratch("midnight-data");
+    let week = home.run(&app_data, false);
+    week.settled(home.now);
+    assert_eq!(week.read(), (5, 0), "s-gone is left out");
+    let later = home.now + 2 * DAY_MS;
+    assert!(week.spent(later, 0.0), "a new day starts at nothing");
+
+    home.append("s-long.jsonl", &request_at("long-3", later, &[]));
+    home.append("s-gone.jsonl", &request_at("gone-2", later, &[]));
+    wait_for("both requests, one of a session left out until now", || {
+        week.spent(later, 2.0)
+    });
+    assert_eq!(week.read(), (6, 2), "s-gone is read whole");
+    assert!(week.spent(home.now, 2.0), "the day before is unchanged");
+    week.engine.stop();
 }

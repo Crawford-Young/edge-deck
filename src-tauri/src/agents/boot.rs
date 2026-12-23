@@ -1,12 +1,12 @@
 //! The Code engine's start, off the Tauri setup thread.
 //!
-//! `Engine::start` opens the store, and a store open can re-read every
-//! rollup once (a strate-core `ROLLUP_VERSION` bump), so the start runs on a
-//! thread of its own and the window is placed meanwhile. Until it settles,
-//! [`Boot::reader`] is `Ok(None)`, which `code_snapshot` returns as `null`:
-//! the webview's loading state. Once it settles, `on_settled` runs after the
-//! new state is published, so the `code-changed` it emits makes the webview
-//! read the engine's store, or its start error.
+//! `Engine::start` opens the store, which runs any migration a new
+//! strate-core brings, so the start runs on a thread of its own and the
+//! window is placed meanwhile. Until it settles, [`Boot::reader`] is
+//! `Ok(None)`, which `code_snapshot` returns as `null`: the webview's loading
+//! state. Once it settles, `on_settled` runs after the new state is
+//! published, so the `code-changed` it emits makes the webview read the
+//! engine's store, or its start error.
 
 use std::any::Any;
 use std::io;
@@ -32,7 +32,7 @@ impl Halt for Engine {
 
 /// Where the start stands.
 enum State<E> {
-    /// The engine is still starting (its store may be re-reading rollups).
+    /// The engine is still starting (its store may be migrating).
     Starting,
     /// Up: its store's reader, and the engine until [`Boot::stop`] takes it.
     Up {

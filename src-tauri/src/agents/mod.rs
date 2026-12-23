@@ -11,7 +11,7 @@ mod snapshot;
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use strate_core::cloud;
 use strate_core::discovery::resolve_config_dir;
@@ -27,6 +27,15 @@ pub use snapshot::{
 /// How often the engine polls `claude agents --json --all`. Left at the
 /// engine's default (1 s) until latency is measured on the Edge.
 pub const POLL_EVERY: Duration = Duration::from_secs(1);
+
+/// How far back from its start the engine reads history: a session with no
+/// transcript modified since is read only if the registry lists it as not
+/// finished, a kept session's `/clear` chain needs it, or it is written to
+/// later. Any two days are past local midnight in every time zone, so today's
+/// spend is whole; the rest of the week keeps a session together with a
+/// recent one that launched it or that it resumes (strate-core's
+/// `Config::history_since` says what can differ across the bound).
+pub const HISTORY: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
 /// The event emitted, with no payload, each time the store changed.
 pub const CHANGED_EVENT: &str = "code-changed";
@@ -53,8 +62,9 @@ pub fn config_root(claude_config_dir: Option<OsString>, home: Option<PathBuf>) -
 /// [`store_path`], the registry on when a `claude` binary is given, polled
 /// every [`POLL_EVERY`], and the cloud lane reading [`CLOUD_ROSTER`]
 /// through `gh` (the GitHub panel's own `gh`, so edge-deck holds no token)
-/// every [`cloud::EVERY`]. GitHub issues and hooks stay off; debounce and
-/// tail keep the engine defaults.
+/// every [`cloud::EVERY`], and history read from [`HISTORY`] before now, a
+/// bound fixed for the engine's life. GitHub issues and hooks stay off;
+/// debounce and tail keep the engine defaults.
 pub fn engine_config(
     root: PathBuf,
     app_data: &Path,
@@ -67,6 +77,7 @@ pub fn engine_config(
     Config {
         registry: claude.map(cli_runner),
         cloud: Some(cloud::Options::new(source, gh)),
+        history_since: Some(SystemTime::now() - HISTORY),
         poll: PollOptions {
             every: POLL_EVERY,
             ..PollOptions::default()
