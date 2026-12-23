@@ -3,7 +3,7 @@
 use std::collections::VecDeque;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, Weak};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use super::http::{Http, Request, Response};
 use super::mark::SignOutMark;
@@ -31,7 +31,26 @@ type Reply = Result<Response, String>;
 #[derive(Default)]
 struct HttpInner {
     routes: Vec<(String, VecDeque<Reply>)>,
-    log: Vec<Request>,
+    /// Each request with when the worker made it.
+    log: Vec<(Instant, Request)>,
+}
+
+impl HttpInner {
+    fn push(&mut self, route: &str, reply: Reply) {
+        match self.routes.iter_mut().find(|(r, _)| r == route) {
+            Some((_, queue)) => queue.push_back(reply),
+            None => self
+                .routes
+                .push((route.to_string(), VecDeque::from([reply]))),
+        }
+    }
+}
+
+fn response(status: u16, body: &str) -> Reply {
+    Ok(Response {
+        status,
+        body: body.into(),
+    })
 }
 
 /// Answers each route from its queue; the last reply repeats once the queue
@@ -47,24 +66,12 @@ impl FakeHttp {
     }
 
     fn push(&self, route: &str, reply: Reply) {
-        let mut inner = self.inner.lock().unwrap();
-        match inner.routes.iter_mut().find(|(r, _)| r == route) {
-            Some((_, queue)) => queue.push_back(reply),
-            None => inner
-                .routes
-                .push((route.to_string(), VecDeque::from([reply]))),
-        }
+        self.inner.lock().unwrap().push(route, reply);
     }
 
     /// Queue `status` and `body` on `route`.
     pub fn reply(&self, route: &str, status: u16, body: &str) {
-        self.push(
-            route,
-            Ok(Response {
-                status,
-                body: body.into(),
-            }),
-        );
+        self.push(route, response(status, body));
     }
 
     /// Queue a transport failure on `route`.
@@ -72,21 +79,19 @@ impl FakeHttp {
         self.push(route, Err(message.into()));
     }
 
-    /// Drop every queued reply on `route`, then queue `status` and `body`.
+    /// Drop every queued reply on `route`, then queue `status` and `body`, with
+    /// no request answered in between.
     pub fn set(&self, route: &str, status: u16, body: &str) {
-        self.inner
-            .lock()
-            .unwrap()
-            .routes
-            .retain(|(r, _)| r != route);
-        self.reply(route, status, body);
+        let mut inner = self.inner.lock().unwrap();
+        inner.routes.retain(|(r, _)| r != route);
+        inner.push(route, response(status, body));
     }
 
     pub fn transport(&self) -> Http {
         let inner = Arc::clone(&self.inner);
         Box::new(move |request| {
             let mut inner = inner.lock().unwrap();
-            inner.log.push(request.clone());
+            inner.log.push((Instant::now(), request.clone()));
             let route = route_of(request);
             match inner.routes.iter_mut().find(|(r, _)| *r == route) {
                 Some((_, queue)) if queue.len() > 1 => queue.pop_front().unwrap(),
@@ -103,8 +108,20 @@ impl FakeHttp {
             .unwrap()
             .log
             .iter()
-            .filter(|r| route_of(r) == route)
-            .cloned()
+            .filter(|(_, r)| route_of(r) == route)
+            .map(|(_, r)| r.clone())
+            .collect()
+    }
+
+    /// When each request on `route` was made.
+    pub fn times(&self, route: &str) -> Vec<Instant> {
+        self.inner
+            .lock()
+            .unwrap()
+            .log
+            .iter()
+            .filter(|(_, r)| route_of(r) == route)
+            .map(|(at, _)| *at)
             .collect()
     }
 
@@ -123,6 +140,8 @@ pub struct Conn {
     tx: Sender<Frame>,
     /// Dies with the worker's end of the socket.
     alive: Weak<()>,
+    /// Told when the worker first reads the close.
+    close_read: Receiver<()>,
 }
 
 impl Conn {
@@ -135,6 +154,13 @@ impl Conn {
         let _ = self.tx.send(Frame::Control);
     }
 
+    /// Wait until the worker has read this socket's close.
+    pub fn until_close_read(&self) {
+        self.close_read
+            .recv_timeout(WAIT)
+            .expect("the close was never read");
+    }
+
     /// Whether the worker still holds its end.
     pub fn is_open(&self) -> bool {
         self.alive.strong_count() > 0
@@ -145,23 +171,38 @@ struct FakeSocket {
     rx: Receiver<Frame>,
     poll: Duration,
     _alive: Arc<()>,
+    /// `None` once the close was read: it stays closed.
+    close_read: Option<Sender<()>>,
 }
 
 impl Socket for FakeSocket {
     fn read(&mut self) -> Frame {
+        if self.close_read.is_none() {
+            return Frame::Closed;
+        }
         match self.rx.recv_timeout(self.poll) {
+            Ok(Frame::Closed) | Err(RecvTimeoutError::Disconnected) => {
+                if let Some(read) = self.close_read.take() {
+                    let _ = read.send(());
+                }
+                Frame::Closed
+            }
             Ok(frame) => frame,
             Err(RecvTimeoutError::Timeout) => Frame::Idle,
-            Err(RecvTimeoutError::Disconnected) => Frame::Closed,
         }
     }
 }
+
+/// Frames waiting on each socket opened to a URL containing the text.
+type Greetings = Arc<Mutex<Vec<(String, Vec<Frame>)>>>;
 
 /// Hands each socket the worker opens to the test; dropping a `Conn` closes it.
 pub struct FakeEventSub {
     conns: Receiver<Conn>,
     refuse: Arc<Mutex<Option<String>>>,
-    attempts: Arc<Mutex<Vec<String>>>,
+    /// When each dial was made.
+    attempts: Arc<Mutex<Vec<Instant>>>,
+    greetings: Greetings,
 }
 
 impl FakeEventSub {
@@ -169,24 +210,36 @@ impl FakeEventSub {
         let (tx, conns) = mpsc::channel();
         let refuse = Arc::new(Mutex::new(None::<String>));
         let attempts = Arc::new(Mutex::new(Vec::new()));
+        let greetings = Greetings::default();
         let (refused, tried) = (Arc::clone(&refuse), Arc::clone(&attempts));
+        let greeted = Arc::clone(&greetings);
         let tx = Mutex::new(tx);
         let connect: Connect = Box::new(move |url| {
-            tried.lock().unwrap().push(url.to_string());
+            tried.lock().unwrap().push(Instant::now());
             if let Some(message) = refused.lock().unwrap().clone() {
                 return Err(message);
             }
             let (server, rx) = mpsc::channel();
             let alive = Arc::new(());
+            let (read, close_read) = mpsc::channel();
+            for (part, frames) in greeted.lock().unwrap().iter() {
+                if url.contains(part.as_str()) {
+                    for frame in frames {
+                        let _ = server.send(frame.clone());
+                    }
+                }
+            }
             let _ = tx.lock().unwrap().send(Conn {
                 url: url.to_string(),
                 tx: server,
                 alive: Arc::downgrade(&alive),
+                close_read,
             });
             Ok(Box::new(FakeSocket {
                 rx,
                 poll,
                 _alive: alive,
+                close_read: Some(read),
             }) as Box<dyn Socket>)
         });
         (
@@ -194,9 +247,19 @@ impl FakeEventSub {
                 conns,
                 refuse,
                 attempts,
+                greetings,
             },
             connect,
         )
+    }
+
+    /// Put `frames` on each socket opened from now on to a URL containing
+    /// `part`, so the worker reads them however late the test thread runs.
+    pub fn greet(&self, part: &str, frames: Vec<Frame>) {
+        self.greetings
+            .lock()
+            .unwrap()
+            .push((part.to_string(), frames));
     }
 
     /// The next socket the worker opens, failing the test after five seconds.
@@ -218,6 +281,11 @@ impl FakeEventSub {
 
     pub fn attempts(&self) -> usize {
         self.attempts.lock().unwrap().len()
+    }
+
+    /// When each dial was made.
+    pub fn dialled(&self) -> Vec<Instant> {
+        self.attempts.lock().unwrap().clone()
     }
 }
 
