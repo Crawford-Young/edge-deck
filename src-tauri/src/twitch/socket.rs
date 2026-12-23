@@ -16,8 +16,10 @@ use tungstenite::{Message, WebSocket};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Frame {
     Text(String),
-    /// Nothing within the poll interval, or a control or binary frame.
+    /// Nothing within the poll interval.
     Idle,
+    /// A ping, pong or binary frame: nothing to read, but more may be waiting.
+    Control,
     /// The server closed the socket or it broke.
     Closed,
 }
@@ -128,7 +130,7 @@ impl Socket for Tungstenite {
         match self.0.read() {
             Ok(Message::Text(text)) => Frame::Text(text.as_str().to_string()),
             Ok(Message::Close(_)) => Frame::Closed,
-            Ok(_) => Frame::Idle,
+            Ok(_) => Frame::Control,
             Err(tungstenite::Error::Io(e))
                 if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) =>
             {
@@ -218,6 +220,9 @@ mod tests {
         assert_eq!(socket.read(), Frame::Idle);
         assert!(began.elapsed() < Duration::from_secs(1));
         go_tx.send(()).unwrap();
+        // The ping and the binary frame.
+        assert_eq!(next(&mut socket), Frame::Control);
+        assert_eq!(next(&mut socket), Frame::Control);
         assert_eq!(next(&mut socket), Frame::Text(r#"{"metadata":{}}"#.into()));
         assert_eq!(next(&mut socket), Frame::Closed);
         drop(socket);
