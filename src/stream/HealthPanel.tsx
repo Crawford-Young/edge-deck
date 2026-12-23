@@ -1,7 +1,6 @@
-import { StatTile } from '@crawfordyoung/ui'
+import { Badge, StatTile } from '@crawfordyoung/ui'
 import type { ReactNode } from 'react'
 import type { ObsHealth, ObsState } from '../api'
-import { LabelBadge } from '../LabelBadge'
 import { Panel } from '../code/Panel'
 import { runningTime } from '../code/format'
 import { Notice } from './Notice'
@@ -51,9 +50,9 @@ function Tiles({
         )}
         hint={
           stalled ? (
-            <LabelBadge asChild variant="destructive" className="text-base">
+            <Badge asChild variant="destructive" className="text-base">
               <span>Not sending</span>
-            </LabelBadge>
+            </Badge>
           ) : undefined
         }
       />
@@ -63,9 +62,9 @@ function Tiles({
         {...live(`${health.droppedPct.toFixed(1)}%`)}
         hint={
           dropping ? (
-            <LabelBadge asChild variant="warning" className="text-base">
+            <Badge asChild variant="warning" className="text-base">
               <span>{`Over ${health.droppedWarnPct}%`}</span>
-            </LabelBadge>
+            </Badge>
           ) : undefined
         }
       />

@@ -151,7 +151,7 @@ describe('Rail', () => {
       const tile = within(show(obs).status).getByText(text)
       const tone = badgeVariants({ variant })
         .split(' ')
-        .filter((t) => t.includes(variant) && !t.startsWith('hover:'))
+        .filter((t) => t.includes(variant) && !t.includes('hover:'))
       for (const t of tone) expect(tile).toHaveClass(t)
     })
 

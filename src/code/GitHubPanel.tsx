@@ -1,7 +1,6 @@
 import { Badge, type BadgeProps } from '@crawfordyoung/ui'
 import type { ReactNode } from 'react'
 import type { Checks, GithubIssue, GithubStatus, PullRequest } from '../api'
-import { LabelBadge } from '../LabelBadge'
 import { Panel } from './Panel'
 import { useGithub } from './useGithub'
 
@@ -29,9 +28,9 @@ function CheckBadge({ checks }: { checks: Checks }) {
   if (checks === 'none') return null
   const { label, variant } = CHECKS[checks]
   return (
-    <LabelBadge variant={variant} className={BADGE}>
+    <Badge variant={variant} className={BADGE}>
       {label}
-    </LabelBadge>
+    </Badge>
   )
 }
 

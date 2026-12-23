@@ -1,7 +1,6 @@
 import type { CSSProperties } from 'react'
-import { AgentNodeRing, type AgentNodeState, type BadgeProps } from '@crawfordyoung/ui'
+import { AgentNodeRing, Badge, type AgentNodeState, type BadgeProps } from '@crawfordyoung/ui'
 import { Handle, Position, useViewportStore, type Node, type NodeProps } from '@xyflow/react'
-import { LabelBadge } from '../../LabelBadge'
 import type { CloudNode as CloudSession, CloudStatus } from '../types'
 import { cloudState } from './cloudLayout'
 import { LABEL_SIDE_PX } from './layout'
@@ -87,9 +86,9 @@ export function CloudNode({ data }: NodeProps<CloudFlowNode>) {
     // badge stay legible at a whole-web fit.
     stateLabel: (
       <>
-        <LabelBadge asChild variant={variant} className="text-[18px]">
+        <Badge asChild variant={variant} className="text-[18px]">
           <span>{words}</span>
-        </LabelBadge>
+        </Badge>
         <span className="sr-only">, cloud{node.model === null ? '' : `, ${node.model}`}</span>
       </>
     ),

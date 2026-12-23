@@ -1,6 +1,7 @@
 import { badgeVariants } from '@crawfordyoung/ui'
 import { render, screen, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { expectColourHeld } from '../../tests/badge'
 import type { Checks, GithubIssue, GithubState, GithubStatus, PullRequest } from '../api'
 import { GitHubPanel } from './GitHubPanel'
 import { useGithub } from './useGithub'
@@ -51,7 +52,7 @@ function rowOf(region: HTMLElement, title: string, others: string[]): HTMLElemen
 const toneTokens = (variant: 'destructive' | 'warning') =>
   badgeVariants({ variant })
     .split(' ')
-    .filter((t) => t.includes(variant) && !t.startsWith('hover:'))
+    .filter((t) => t.includes(variant) && !t.includes('hover:'))
 
 function classesAround(label: HTMLElement, row: HTMLElement): string {
   const classes: string[] = []
@@ -139,9 +140,7 @@ describe('GitHubPanel', () => {
     const row = rowOf(region, 'Red PR', [])
     const classes = classesAround(label, row)
     for (const token of toneTokens('destructive')) expect(classes).toContain(token)
-    // A label, not a control: its colour holds under the mouse.
-    expect(classes.split(/\s+/)).toContain('hover:bg-destructive')
-    expect(classes).not.toContain('hover:bg-destructive-hover')
+    expectColourHeld(label)
   })
 
   it('labels a passing PR "Checks passing" in a tone of its own, not destructive or warning', () => {
@@ -157,8 +156,7 @@ describe('GitHubPanel', () => {
       for (const token of toneTokens(variant)) expect(classes).not.toContain(token)
     }
     expect(classes.split(/\s+/)).toContain('bg-success')
-    // A label, not a control: it does not fade under the mouse.
-    expect(classes).not.toContain('hover:bg-success/')
+    expectColourHeld(label)
     const red = rowOf(region, 'Red PR', titles)
     expect(classes).not.toBe(classesAround(within(red).getByText('Checks failing'), red))
   })
@@ -170,13 +168,12 @@ describe('GitHubPanel', () => {
     })
     const titles = ['Wait PR', 'Green PR']
     const wait = rowOf(region, 'Wait PR', titles)
-    const waitClasses = classesAround(within(wait).getByText('Checks pending'), wait)
+    const waiting = within(wait).getByText('Checks pending')
+    const waitClasses = classesAround(waiting, wait)
     for (const token of toneTokens('destructive')) expect(waitClasses).not.toContain(token)
     for (const token of toneTokens('warning')) expect(waitClasses).not.toContain(token)
     expect(waitClasses.split(/\s+/)).not.toContain('bg-success')
-    // A label, not a control: its colour holds under the mouse.
-    expect(waitClasses.split(/\s+/)).toContain('hover:bg-secondary')
-    expect(waitClasses).not.toContain('hover:bg-secondary/')
+    expectColourHeld(waiting)
     const green = rowOf(region, 'Green PR', titles)
     expect(waitClasses).not.toBe(classesAround(within(green).getByText('Checks passing'), green))
   })

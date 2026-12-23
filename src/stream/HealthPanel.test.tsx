@@ -48,7 +48,7 @@ const stat = (region: HTMLElement, label: string) => {
 const tokens = (variant: 'warning' | 'destructive') =>
   badgeVariants({ variant })
     .split(' ')
-    .filter((t) => t.includes(variant) && !t.startsWith('hover:'))
+    .filter((t) => t.includes(variant) && !t.includes('hover:'))
 
 describe('HealthPanel', () => {
   it('keeps both warning badges their colour under the mouse', () => {
