@@ -221,7 +221,7 @@ export interface TwitchState {
   chat: TwitchChatMessage[]
   /** The last 50 follows and the last 50 other events, together newest first. */
   events: TwitchEvent[]
-  /** Live viewers; null when offline or not signed in. */
+  /** Live viewers, or null (offline, or no recent answer). Show it only while signed in. */
   viewers: number | null
   /** EventSub subscriptions the session was refused for good, in request order. */
   refused: TwitchRefusal[]
