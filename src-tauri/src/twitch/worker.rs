@@ -1948,13 +1948,54 @@ mod tests {
         );
     }
 
+    /// Records when it is dropped. Held by the worker's transport, that is when
+    /// the worker thread ends.
+    struct MarkOnDrop(Arc<Mutex<Vec<Instant>>>);
+
+    impl Drop for MarkOnDrop {
+        fn drop(&mut self) {
+            lock(&self.0).push(Instant::now());
+        }
+    }
+
     #[test]
     fn stop_is_not_held_up_by_the_remaining_subscription_calls() {
-        let (rig, release) = held_subscribe(1, fast());
+        let http = FakeHttp::new();
+        http.reply(VALIDATE_URL, 200, USER);
+        http.reply(STREAMS_URL, 200, OFFLINE);
+        http.reply(SUBSCRIPTIONS_URL, 202, "{}");
+        let (release, held) = mpsc::channel::<()>();
+        // When the held call returned, then when the worker thread ended.
+        let marks = Arc::new(Mutex::new(Vec::new()));
+        let (resumed, ended) = (Arc::clone(&marks), MarkOnDrop(Arc::clone(&marks)));
+        let rig = Rig::wrapped(
+            Some("synthetic-client"),
+            MemoryStore::with(Some(tokens(1))),
+            MemoryMark::default(),
+            http,
+            |inner| {
+                let held = Mutex::new(held);
+                Box::new(move |request| {
+                    let _until_the_worker_ends = &ended;
+                    let reply = inner(request);
+                    if route_of(request) == SUBSCRIPTIONS_URL {
+                        let _ = lock(&held).recv_timeout(WAIT);
+                        lock(&resumed).push(Instant::now());
+                    }
+                    reply
+                })
+            },
+            FakeEventSub::new(POLL),
+            fast(),
+        );
         let _conn = rig.welcome("synthetic-session");
         rig.until_requests(SUBSCRIPTIONS_URL, 1);
         stop_while_held(&rig, || release.send(()).unwrap());
         assert_eq!(rig.http.count(SUBSCRIPTIONS_URL), 1);
+        // Both timed on the worker thread.
+        let marks = lock(&marks).clone();
+        let waited = marks[1] - marks[0];
+        assert!(waited < Duration::from_millis(350), "{waited:?}");
     }
 
     #[test]
@@ -2314,8 +2355,12 @@ mod tests {
         let rig = Rig::signed_in(stalled());
         let conn = rig.welcome("synthetic-session");
         rig.until_requests(SUBSCRIPTIONS_URL, SUBS);
-        drop(conn);
+        conn.close();
+        let closed = conn.until_close_read();
         let again = rig.welcome("synthetic-session-2");
+        // Both timed on the worker thread.
+        let waited = rig.es.dialled()[1] - closed;
+        assert!(waited < Duration::from_millis(500), "{waited:?}");
         assert_eq!(again.url, EVENTSUB_URL);
         rig.until_requests(SUBSCRIPTIONS_URL, 2 * SUBS);
     }
@@ -2520,8 +2565,6 @@ mod tests {
                 "reconnect_url":url}}})
         .to_string()
     }
-
-    /// `fast`, with keepalives that never lapse while a test takes its time.
 
     #[test]
     fn session_reconnect_keeps_the_old_socket_until_the_new_one_welcomes() {

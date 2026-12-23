@@ -141,7 +141,7 @@ pub struct Conn {
     /// Dies with the worker's end of the socket.
     alive: Weak<()>,
     /// Told when the worker first reads the close.
-    close_read: Receiver<()>,
+    close_read: Receiver<Instant>,
 }
 
 impl Conn {
@@ -154,11 +154,17 @@ impl Conn {
         let _ = self.tx.send(Frame::Control);
     }
 
-    /// Wait until the worker has read this socket's close.
-    pub fn until_close_read(&self) {
+    /// Close from the server's end, keeping the `Conn` to watch the close.
+    pub fn close(&self) {
+        let _ = self.tx.send(Frame::Closed);
+    }
+
+    /// Wait until the worker has read this socket's close: when it did, on its
+    /// own thread.
+    pub fn until_close_read(&self) -> Instant {
         self.close_read
             .recv_timeout(WAIT)
-            .expect("the close was never read");
+            .expect("the close was never read")
     }
 
     /// Whether the worker still holds its end.
@@ -172,7 +178,7 @@ struct FakeSocket {
     poll: Duration,
     _alive: Arc<()>,
     /// `None` once the close was read: it stays closed.
-    close_read: Option<Sender<()>>,
+    close_read: Option<Sender<Instant>>,
 }
 
 impl Socket for FakeSocket {
@@ -183,7 +189,7 @@ impl Socket for FakeSocket {
         match self.rx.recv_timeout(self.poll) {
             Ok(Frame::Closed) | Err(RecvTimeoutError::Disconnected) => {
                 if let Some(read) = self.close_read.take() {
-                    let _ = read.send(());
+                    let _ = read.send(Instant::now());
                 }
                 Frame::Closed
             }
