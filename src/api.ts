@@ -190,8 +190,9 @@ export function onGithubState(cb: (state: GithubState) => void): Promise<Unliste
  * "unavailable": a session or the credential store failed; the backend keeps the
  * saved tokens and retries them on its own.
  * "sign-out-failed": the credential store refused to delete the tokens on
- * sign-out; the backend never uses them again, `twitchSignOut()` retries the
- * delete and only a new sign-in's tokens replace them.
+ * sign-out, or once Twitch refused them; the backend never uses them again,
+ * `twitchSignOut()` retries the delete and only a new sign-in's tokens replace
+ * them.
  */
 export type TwitchAuth =
   | { status: 'not-configured' }
