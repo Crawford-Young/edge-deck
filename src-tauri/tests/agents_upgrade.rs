@@ -196,3 +196,29 @@ fn a_store_from_the_last_pin_opens_with_every_row_it_had() {
 
     assert_whole(&dir, &before);
 }
+
+/// Each stops the update partway: a table holding the name a migration needs,
+/// and the version the store is left at.
+const BLOCKERS: [(&str, i64); 2] = [("cloud_launches", 28), ("events_session_requests", 29)];
+
+#[test]
+fn an_update_cut_short_is_finished_by_the_next_start() {
+    for (name, stopped_at) in BLOCKERS {
+        let dir = old_store();
+        let before = tables(&open(&dir), &Tables::new());
+        open(&dir)
+            .execute_batch(&format!("CREATE TABLE {name} (x INTEGER) STRICT"))
+            .expect("blocker");
+
+        let error = run(&dir).expect_err("the update stops at the blocker");
+        assert!(error.contains(name), "{error}");
+        assert_eq!(version(&agents::store_path(&dir)), stopped_at);
+
+        open(&dir)
+            .execute_batch(&format!("DROP TABLE {name}"))
+            .expect("unblock");
+        run(&dir).expect("the next start finishes it");
+
+        assert_whole(&dir, &before);
+    }
+}
