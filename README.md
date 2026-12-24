@@ -130,6 +130,8 @@ The first read of the transcripts waits for the first registry poll that succeed
 
 strate-core is a git dependency in `src-tauri/Cargo.toml`, pinned by `rev`, so a strate-core change reaches edge-deck only by bumping that rev.
 
+A rev that adds migrations changes the store at the next start. Before that, `src-tauri/src/agents/backup.rs` copies the store to `edge-deck-agents.db.backup-before-v<new version>` beside it; if it can't (a full disk, a damaged store), nothing is migrated and the Code setup says why. The copy goes at the first later start that has nothing to migrate, so it is there for the whole session after an update. To go back to it, quit edge-deck, delete `edge-deck-agents.db` with its `-wal` and `-shm`, give the copy that name and run the older build. A copy found with no store beside it is renamed to `edge-deck-agents.db.backup-kept-<n>` and never deleted. A bump that adds migrations moves `SCHEMA_VERSION` in `backup.rs`; a test fails until it does.
+
 ## Prerequisites
 
 - Windows 11 with WebView2 (preinstalled on Windows 11)
