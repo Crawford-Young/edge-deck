@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use edge_deck_lib::agents;
 use rusqlite::Connection;
 use strate_core::cloud;
-use strate_core::engine::Status;
+use strate_core::engine::{Engine, Status};
 
 const OLD_STORE: &str = include_str!("fixtures/agents-v27.sql");
 const OLD_VERSION: i64 = 27;
@@ -103,11 +103,23 @@ fn version(db: &Path) -> i64 {
         .expect("user_version")
 }
 
-/// Starts the engine on `dir`'s store as the app does, lets it catch up, and
-/// stops it.
-fn run(dir: &Path) -> Result<(), String> {
-    // `gh` answers nothing until the run is over: a reply would rewrite the
-    // roster rows, which is the cloud lane's work and not an update's.
+/// A copy of the app running on a store.
+struct App {
+    engine: Engine,
+    /// `gh` answers nothing until this is gone: a reply would rewrite the
+    /// roster rows, which is the cloud lane's work and not an update's.
+    over: mpsc::Sender<()>,
+}
+
+impl App {
+    fn stop(self) {
+        self.engine.stop();
+        drop(self.over);
+    }
+}
+
+/// Starts the engine on `dir`'s store as the app does, and lets it catch up.
+fn start(dir: &Path) -> Result<App, String> {
     let (over, wait) = mpsc::channel::<()>();
     let wait = std::sync::Mutex::new(wait);
     let gh: cloud::Runner = Box::new(move |_| {
@@ -124,9 +136,12 @@ fn run(dir: &Path) -> Result<(), String> {
         assert!(Instant::now() < deadline, "the engine never caught up");
         std::thread::sleep(Duration::from_millis(10));
     }
-    engine.stop();
-    drop(over);
-    Ok(())
+    Ok(App { engine, over })
+}
+
+/// [`start`], then stops it.
+fn run(dir: &Path) -> Result<(), String> {
+    start(dir).map(App::stop)
 }
 
 fn strings(conn: &Connection, sql: &str) -> Vec<String> {
@@ -266,7 +281,7 @@ fn stub(path: &Path, version: i64) {
 }
 
 #[test]
-fn a_new_store_ends_at_the_schema_version_a_backup_is_named_by() {
+fn a_new_store_ends_at_the_versions_the_backup_goes_by() {
     let dir = scratch();
     let db = agents::store_path(&dir);
     drop(strate_core::store::Store::open(&db).expect("new store"));
@@ -274,6 +289,11 @@ fn a_new_store_ends_at_the_schema_version_a_backup_is_named_by() {
         version(&db),
         agents::SCHEMA_VERSION,
         "a strate-core pin that adds migrations needs SCHEMA_VERSION moved with it"
+    );
+    assert_eq!(
+        strings(&open(&dir), "SELECT value FROM meta WHERE key = 'model'"),
+        [agents::MODEL_VERSION],
+        "a strate-core pin that moves its model version needs MODEL_VERSION moved with it"
     );
 }
 
@@ -394,13 +414,11 @@ fn a_copy_kept_from_an_older_builds_update_is_renamed_for_this_one() {
 
 #[test]
 fn a_copy_of_no_use_is_replaced() {
-    // Left by an update that finished, taken before one that never began, or
-    // no store at all.
-    let finished = (backup_name(OLD_VERSION), Some(OLD_VERSION - 1));
+    // Taken before an update that never began, or no store at all.
     let never_began = (current_backup(), Some(OLD_VERSION));
     let unnumbered = (current_backup(), Some(0));
     let junk = (current_backup(), None);
-    for (name, old) in [finished, never_began, unnumbered, junk] {
+    for (name, old) in [never_began, unnumbered, junk] {
         let dir = old_store();
         let before = tables(&open(&dir), &Tables::new());
         match old {
@@ -414,6 +432,166 @@ fn a_copy_of_no_use_is_replaced() {
         let copy = Connection::open(dir.join(current_backup())).expect("open backup");
         assert_eq!(tables(&copy, &Tables::new()), before, "{name} at {old:?}");
     }
+}
+
+#[test]
+fn a_copy_from_an_earlier_update_stays_until_this_one_is_finished() {
+    let dir = old_store();
+    let both = [backup_name(OLD_VERSION), current_backup()];
+    stub(&dir.join(&both[0]), OLD_VERSION - 1);
+    let (blocker, _) = BLOCKERS[0];
+    open(&dir)
+        .execute_batch(&format!("CREATE TABLE {blocker} (x INTEGER) STRICT"))
+        .expect("blocker");
+    run(&dir).expect_err("the update stops at the blocker");
+    assert_eq!(backups(&dir), both);
+
+    open(&dir)
+        .execute_batch(&format!("DROP TABLE {blocker}"))
+        .expect("unblock");
+    run(&dir).expect("finishes");
+    assert_eq!(backups(&dir), both);
+    run(&dir).expect("starts with nothing to update");
+    assert_eq!(backups(&dir), [""; 0]);
+}
+
+/// What an update owes the store once its migrations are done, each with a
+/// table that work writes to and a query that finds it still owed.
+const OWED: [(&str, &str); 2] = [
+    (
+        "edges",
+        "SELECT value FROM meta WHERE key = 'model' AND value = '3'",
+    ),
+    (
+        "audit_cells",
+        "SELECT key FROM meta WHERE key LIKE 'rollup_stale:%'",
+    ),
+];
+
+/// Makes every write of a row to `table` fail, until [`unbreak`].
+fn break_writes(dir: &Path, table: &str) {
+    open(dir)
+        .execute_batch(&format!(
+            "CREATE TRIGGER broken BEFORE INSERT ON {table}
+             BEGIN SELECT RAISE(ABORT, 'lorem'); END"
+        ))
+        .expect("trigger");
+}
+
+fn unbreak(dir: &Path) {
+    open(dir)
+        .execute_batch("DROP TRIGGER broken")
+        .expect("unbreak");
+}
+
+#[test]
+fn an_update_whose_last_work_fails_keeps_the_copy_until_the_start_after_it_is_done() {
+    for (table, owed) in OWED {
+        let dir = old_store();
+        let before = tables(&open(&dir), &Tables::new());
+        break_writes(&dir, table);
+        for _ in 0..3 {
+            run(&dir).expect("starts: the migrations themselves are done");
+            assert_eq!(version(&agents::store_path(&dir)), agents::SCHEMA_VERSION);
+            assert!(!strings(&open(&dir), owed).is_empty(), "{table}: not owed");
+            assert_eq!(backups(&dir), [current_backup()], "{table}");
+        }
+        assert_eq!(version(&dir.join(current_backup())), OLD_VERSION);
+
+        unbreak(&dir);
+        run(&dir).expect("finishes");
+        assert!(strings(&open(&dir), owed).is_empty(), "{table}: still owed");
+        assert_eq!(backups(&dir), [current_backup()], "{table}");
+        run(&dir).expect("starts with nothing to update");
+        assert_eq!(backups(&dir), [""; 0], "{table}");
+        assert_whole(&dir, &before);
+    }
+}
+
+#[test]
+fn an_update_stopped_before_it_wrote_down_what_it_owes_keeps_the_copy() {
+    // strate-core notes a re-read of the events in a transaction after the
+    // migrations, so until the next start the store looks finished.
+    let dir = old_store();
+    run(&dir).expect("updates");
+    open(&dir)
+        .execute_batch("UPDATE meta SET value = '5' WHERE key = 'rollup'")
+        .expect("a re-read not noted yet");
+    let (table, owed) = OWED[1];
+    break_writes(&dir, table);
+    assert!(strings(&open(&dir), owed).is_empty());
+
+    run(&dir).expect("starts");
+
+    assert!(!strings(&open(&dir), owed).is_empty());
+    assert_eq!(backups(&dir), [current_backup()]);
+}
+
+#[test]
+fn a_second_copy_of_the_app_leaves_the_backup_to_the_first() {
+    let dir = old_store();
+    let first = start(&dir).expect("updates");
+    for _ in 0..2 {
+        run(&dir).expect("a second copy starts beside it");
+        assert_eq!(backups(&dir), [current_backup()]);
+    }
+
+    first.stop();
+    run(&dir).expect("starts with nothing to update");
+    assert_eq!(backups(&dir), [""; 0]);
+}
+
+fn lock_path(dir: &Path) -> PathBuf {
+    dir.join("edge-deck-agents.db.lock")
+}
+
+#[test]
+fn a_store_another_copy_of_the_app_has_open_is_neither_backed_up_nor_updated() {
+    let dir = old_store();
+    let db = agents::store_path(&dir);
+    let bytes = std::fs::read(&db).expect("store");
+    let other = std::fs::File::create(lock_path(&dir)).expect("lock file");
+    other.try_lock().expect("lock");
+
+    let error = run(&dir).expect_err("the other copy has it");
+
+    assert!(error.contains("did not start"), "{error}");
+    assert!(
+        error.contains("another copy of the app is running"),
+        "{error}"
+    );
+    assert_eq!(std::fs::read(&db).expect("store"), bytes);
+    assert_eq!(backups(&dir), [""; 0]);
+
+    // Nor is a store made where the other copy is about to make one.
+    std::fs::remove_file(&db).expect("no store");
+    stub(&dir.join(current_backup()), OLD_VERSION);
+    run(&dir).expect_err("the other copy has it");
+    assert!(!db.exists());
+    assert_eq!(backups(&dir), [current_backup()]);
+
+    drop(other);
+    std::fs::remove_file(dir.join(current_backup())).expect("no copy");
+    std::fs::write(&db, bytes).expect("store");
+    run(&dir).expect("updates once the other copy is gone");
+    assert_eq!(backups(&dir), [current_backup()]);
+}
+
+#[test]
+fn a_lock_that_cannot_be_taken_stops_an_update_and_nothing_else() {
+    let dir = old_store();
+    std::fs::create_dir(lock_path(&dir)).expect("in the way");
+    let error = run(&dir).expect_err("no lock, no update");
+    assert!(error.contains("lock"), "{error}");
+    assert!(!error.contains("another copy"), "{error}");
+    assert_eq!(version(&agents::store_path(&dir)), OLD_VERSION);
+
+    std::fs::remove_dir(lock_path(&dir)).expect("clear the way");
+    run(&dir).expect("updates");
+    std::fs::remove_file(lock_path(&dir)).expect("the lock file");
+    std::fs::create_dir(lock_path(&dir)).expect("in the way");
+    run(&dir).expect("starts with nothing to update");
+    assert_eq!(backups(&dir), [current_backup()]);
 }
 
 #[test]

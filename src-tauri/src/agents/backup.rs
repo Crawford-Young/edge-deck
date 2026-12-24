@@ -1,12 +1,19 @@
 //! A copy of the store from before an update migrates it, beside the store as
 //! `<store>.backup-before-v<version it is migrated to>`.
 //!
-//! One is kept until the first start after the migration that has nothing to
-//! migrate, so it outlasts the whole session that migrated. It is only a
-//! safety net: nothing here puts it back.
+//! It is deleted by the first start that finds the whole update done: nothing
+//! to migrate, the agent model rebuilt and no session's rollup stale. The
+//! engine does the last two on its own thread after the migrations, and only
+//! logs a failure, so the store is asked. The session that finishes an update
+//! never deletes its copy, and an update that is never finished keeps it.
+//!
+//! Only the app that holds `<store>.lock` backs up, migrates or deletes: with a
+//! second one running, the first may still be in the session that migrated.
+//!
+//! The copy is only a safety net: nothing here puts it back.
 
 use std::error::Error;
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, ErrorKind, Read};
 use std::path::{Path, PathBuf};
 
@@ -17,25 +24,86 @@ use rusqlite::{Connection, OpenFlags};
 /// so a test holds this to the pin.
 pub const SCHEMA_VERSION: i64 = 30;
 
+/// The meta `model` a finished rebuild of strate-core's agent model leaves, held
+/// to the pin by the same test.
+pub const MODEL_VERSION: &str = "4";
+
 const SUFFIX: &str = ".backup-before-v";
 
-/// Before the engine opens the store: backs it up when the engine is about to
-/// migrate it, and says whether it is. On an error the store must not be
-/// opened, for then a migration would run with no copy to go back to.
-pub(super) fn before_start(db: &Path) -> Result<bool, String> {
-    prepare(db).map_err(|e| format!("its store could not be backed up first: {e}"))
+/// What [`before_start`] found.
+pub(super) struct Before {
+    /// To be held for as long as the engine runs; `None` when another copy of
+    /// the app holds it, or it cannot be taken.
+    pub(super) lock: Option<File>,
+    /// Whether the copies may go once the engine is up ([`after_start`]).
+    pub(super) finished: bool,
 }
 
-/// After a start that had nothing to migrate: the copies are of no more use. One
-/// that cannot be deleted waits for the next start.
+/// Before the engine opens the store: takes the lock, and backs the store up
+/// when the engine is about to migrate it. On an error the store must not be
+/// opened, for then a migration would run with no copy to go back to, or beside
+/// another copy of the app.
+pub(super) fn before_start(db: &Path) -> Result<Before, String> {
+    // Before the store is read: the app that holds it may be migrating.
+    let lock = lock(db);
+    let finished = prepare(db, lock.as_ref().err())
+        .map_err(|e| format!("its store could not be backed up first: {e}"))?;
+    Ok(Before {
+        finished: finished && lock.is_ok(),
+        lock: lock.ok(),
+    })
+}
+
+/// Once the engine is up on a store that was [`Before::finished`]: the copies
+/// are of no more use. One that cannot be deleted waits for the next start.
 pub(super) fn after_start(db: &Path) {
+    // Asked again, for the engine's start is what notes a re-read of the events
+    // that this build owes the store.
+    if !open(db).is_ok_and(|store| finished(&store)) {
+        return;
+    }
     match backups(db) {
         Ok(old) => old.iter().for_each(|backup| remove(&backup.path)),
         Err(e) => eprintln!("the Code engine's old store backups were not listed: {e}"),
     }
 }
 
-fn prepare(db: &Path) -> Result<bool, Box<dyn Error>> {
+/// Takes the lock, or says why not. The file stays when the lock goes: deleting
+/// it could let two apps each lock a file of that name.
+fn lock(db: &Path) -> Result<File, String> {
+    let file = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(named(db, ".lock"))
+        .map_err(|e| format!("its lock file could not be opened: {e}"))?;
+    match file.try_lock() {
+        Ok(()) => Ok(file),
+        Err(TryLockError::WouldBlock) => {
+            Err("another copy of the app is running; quit it, then start this one again".into())
+        }
+        Err(TryLockError::Error(e)) => Err(format!("its lock file could not be locked: {e}")),
+    }
+}
+
+/// Whether nothing of an update is left to do on a migrated store. A model of
+/// another version is still to be rebuilt, and strate-core deletes a session's
+/// mark in the transaction that stores its rollup. `false` when it cannot be
+/// read.
+fn finished(store: &Connection) -> bool {
+    store
+        .query_row(
+            "SELECT EXISTS (SELECT 1 FROM meta WHERE key = 'model' AND value = ?1)
+                 AND NOT EXISTS (SELECT 1 FROM meta WHERE key GLOB 'rollup_stale:*')",
+            [MODEL_VERSION],
+            |row| row.get(0),
+        )
+        .unwrap_or(false)
+}
+
+/// Backs up a store that is to be migrated, unless it is `locked_out` (and why);
+/// else says whether it is [`finished`].
+fn prepare(db: &Path, locked_out: Option<&String>) -> Result<bool, Box<dyn Error>> {
     let source = if db.try_exists()? {
         Some(open(db)?)
     } else {
@@ -45,6 +113,10 @@ fn prepare(db: &Path) -> Result<bool, Box<dyn Error>> {
         Some(conn) => conn.query_row("PRAGMA user_version", [], |row| row.get(0))?,
         None => 0,
     };
+    // A store yet to be made too: the other copy of the app is about to make it.
+    if let Some(why) = locked_out.filter(|_| version < SCHEMA_VERSION) {
+        return Err(why.as_str().into());
+    }
     let Some(source) = source.filter(|_| version > 0) else {
         // There is no store, so a copy is the only one: the user may have
         // cleared the store away to put it back.
@@ -54,12 +126,11 @@ fn prepare(db: &Path) -> Result<bool, Box<dyn Error>> {
         return Ok(false);
     };
     if version >= SCHEMA_VERSION {
-        return Ok(false);
+        return Ok(finished(&source));
     }
 
     let target = named(db, &format!("{SUFFIX}{SCHEMA_VERSION}"));
-    let old = backups(db)?;
-    for backup in &old {
+    for backup in backups(db)? {
         // A copy from before a migration that stopped halfway, at this version,
         // is the one to keep: a new one would hold a half-migrated store.
         if version < backup.target && (1..version).contains(&user_version(&backup.path)?) {
@@ -68,7 +139,7 @@ fn prepare(db: &Path) -> Result<bool, Box<dyn Error>> {
                 // it is still known for what it is if this one stops too.
                 fs::rename(&backup.path, &target)?;
             }
-            return Ok(true);
+            return Ok(false);
         }
     }
 
@@ -81,10 +152,7 @@ fn prepare(db: &Path) -> Result<bool, Box<dyn Error>> {
         // It may be what filled the disk.
         let _ = fs::remove_file(&temp);
     })?;
-    old.iter()
-        .filter(|backup| backup.path != target)
-        .for_each(|backup| remove(&backup.path));
-    Ok(true)
+    Ok(false)
 }
 
 /// Copies the store to `temp`, then gives the finished copy its name.
