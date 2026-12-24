@@ -235,8 +235,9 @@ pub struct Reader {
 
 /// A log line for #16's timed probe each time the live-agent count crosses
 /// between zero and more than zero, stamped with the time since the reader
-/// was made. Stale rows from the last run, their removal by the first
-/// registry poll and the poll that brings them back each show as one line.
+/// was made. Stale rows from the last run, their removal at strate-core's
+/// baseline (the second good registry poll) and the poll that brings them back
+/// each show as one line.
 pub fn live_change_line(
     was_live: &mut bool,
     live_agents: usize,
@@ -597,7 +598,7 @@ mod tests {
         assert_eq!(
             live_change_line(&mut was_live, 0, ms(1_200)).as_deref(),
             Some("edge-deck: live agents now 0, 1200 ms after start"),
-            "the first poll marks them gone"
+            "the baseline marks them gone"
         );
         assert_eq!(
             live_change_line(&mut was_live, 2, ms(64_000)).as_deref(),
