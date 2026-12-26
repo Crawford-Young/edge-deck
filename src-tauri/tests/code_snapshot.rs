@@ -36,6 +36,7 @@
 //!   one per live root session on this PC (never a cloud one), oldest root
 //!   (smallest `startedAtMs`, null last, then sessionId) first. Finished
 //!   workers stay, `state` `done`; `header.liveAgents` never counts them.
+//!   A session started with `claude --cloud` is in no local graph or count.
 //! - `agents[]`: `{ id, parent, kind, role, chargeKey, name, state, costUsd,
 //!   contextPct, depth, focus }`; `depth` is 0 on the root orchestrator.
 //! - `edges[]`: `{ parent, child, kind }`.
@@ -127,13 +128,18 @@ fn read_snapshot(db: &Path, now_ms: i64) -> Result<agents::Snapshot, String> {
 // ---- synthetic store, built through strate-core's public store API ----
 
 fn batch(rel: &str, records: &[Value]) -> Batch {
+    batch_at(rel, 0, records)
+}
+
+/// [`batch`] of records that follow `from` others in the same transcript.
+fn batch_at(rel: &str, from: u64, records: &[Value]) -> Batch {
     let path: Arc<Path> = Path::new(PROJECT).join(rel).into();
     let events = records
         .iter()
         .enumerate()
         .map(|(i, value)| TailEvent::Record {
             path: path.clone(),
-            offset: i as u64 * 100,
+            offset: (from + i as u64) * 100,
             value: value.clone(),
         })
         .collect();
@@ -392,7 +398,7 @@ fn an_island_carries_its_agents_edges_cost_and_depth() {
 fn every_agent_field_matches_the_live_graph_view_in_camel_case() {
     let (snap, db, _dir) = fixture("fields");
     let conn = Store::open_reader(&db).expect("reader");
-    let tabs = views::workstreams(&conn).expect("tabs");
+    let tabs = views::tabs(&conn).expect("tabs");
     let alpha_tab = tabs
         .iter()
         .find(|w| w.session_id.as_deref() == Some("s-alpha"))
@@ -1619,6 +1625,96 @@ fn a_blocked_cloud_session_is_a_cloud_wait_with_its_page() {
         assert_eq!(local["url"], Value::Null, "{local}");
         assert!(local["focus"].is_object(), "{local}");
     }
+}
+
+// ---- cloud sessions a local agent launched ----
+
+/// What `s-alpha` appends after [`fill`]: a `claude --cloud` Bash call and the
+/// result naming the session it started.
+fn cloud_launch() -> [Value; 2] {
+    let text = "Session ID: session_lorem1\nView: https://claude.ai/code/session_lorem1";
+    [
+        json!({"type": "assistant", "timestamp": "2026-10-08T10:00:30.000Z", "message": {
+            "role": "assistant", "content": [{"type": "tool_use", "id": "toolu_cloud",
+                "name": "Bash", "input": {"command": "claude --cloud 'Lorem ipsum'"}}]}}),
+        json!({"type": "user", "timestamp": "2026-10-08T10:00:35.000Z", "message": {
+            "role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_cloud",
+                "content": text}]},
+            "toolUseResult": {"stdout": text, "stderr": "", "interrupted": false}}),
+    ]
+}
+
+/// The snapshot of the [`fill`] sessions, after [`cloud_launch`] when
+/// `launched`, with a roster listing `session_lorem1` as working when
+/// `listed`.
+fn launch_fixture(tag: &str, launched: bool, listed: bool) -> Value {
+    let dir = scratch(tag);
+    let db = dir.join("launch.db");
+    let mut store = Store::open(&db).expect("store");
+    fill(&mut store);
+    if launched {
+        store
+            .ingest(&batch_at("s-alpha.jsonl", 3, &cloud_launch()))
+            .expect("launch");
+    }
+    if listed {
+        let mut company = roster(FRESH);
+        company.sessions = vec![session(
+            "session_lorem1",
+            None,
+            "implementer_cloud",
+            cloud::Status::Working,
+            None,
+            None,
+        )];
+        store
+            .cloud_replace(agents::CLOUD_ROSTER, &company, NOW_MS)
+            .expect("roster");
+    }
+    let conn = Store::open_reader(&db).expect("reader");
+    if launched {
+        // strate-core does draw it on the local tab, or these tests pin nothing.
+        let drawn = views::tabs(&conn)
+            .expect("tabs")
+            .iter()
+            .filter(|t| !t.cloud)
+            .filter_map(|t| views::live_graph_with_done(&conn, t.id).expect("graph"))
+            .flat_map(|g| g.agents)
+            .any(|a| a.session_id == "session_lorem1");
+        assert!(drawn, "the launch is in strate-core's local graph");
+    }
+    serde_json::to_value(agents::snapshot(&conn, NOW_MS).expect("snapshot")).expect("json")
+}
+
+#[test]
+fn an_unlisted_cloud_launch_is_not_in_the_local_web_or_header() {
+    let before = launch_fixture("launch-unlisted-before", false, false);
+    let snap = launch_fixture("launch-unlisted", true, false);
+    let alpha = graph_of(&snap, "s-alpha");
+    assert_eq!(agents_of(alpha).len(), 3, "{alpha}");
+    assert_eq!(
+        alpha["edges"].as_array().expect("edges").len(),
+        2,
+        "{alpha}"
+    );
+    assert_eq!(snap["header"]["liveAgents"], 5);
+    assert_eq!(snap["graphs"], before["graphs"]);
+    assert_eq!(snap["header"], before["header"]);
+    assert_eq!(snap["cloud"]["islands"], json!([]));
+}
+
+#[test]
+fn a_listed_cloud_launch_is_only_on_the_cloud_side() {
+    let before = launch_fixture("launch-listed-before", false, true);
+    let snap = launch_fixture("launch-listed", true, true);
+    assert_eq!(agents_of(graph_of(&snap, "s-alpha")).len(), 3);
+    assert_eq!(snap["header"]["liveAgents"], 5);
+    assert_eq!(snap["graphs"], before["graphs"]);
+    assert_eq!(snap["header"], before["header"]);
+    let company = &snap["cloud"]["islands"][0];
+    assert_eq!(company["sessionId"], "session_lorem1", "{snap}");
+    assert_eq!(node(company, "implementer_cloud")["status"], "working");
+    assert_eq!(snap["cloud"], before["cloud"]);
 }
 
 // ---- the history bound ----

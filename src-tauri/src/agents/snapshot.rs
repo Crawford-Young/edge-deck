@@ -13,7 +13,7 @@ use serde::Serialize;
 use strate_core::cloud;
 use strate_core::store::Store;
 use strate_core::store::views::{
-    self, AgentState, CloudRoster, GraphAgent, LiveGraph, NeedsYou, Workstream,
+    self, AgentState, CloudRoster, GraphAgent, LiveGraph, NeedsYou, Tab,
 };
 
 use crate::focus::SessionKind;
@@ -235,8 +235,9 @@ pub struct Reader {
 
 /// A log line for #16's timed probe each time the live-agent count crosses
 /// between zero and more than zero, stamped with the time since the reader
-/// was made. Stale rows from the last run, their removal by the first
-/// registry poll and the poll that brings them back each show as one line.
+/// was made. Stale rows from the last run, their removal at strate-core's
+/// baseline (the second good registry poll) and the poll that brings them back
+/// each show as one line.
 pub fn live_change_line(
     was_live: &mut bool,
     live_agents: usize,
@@ -295,13 +296,14 @@ impl Reader {
 /// The snapshot of the store on `conn`, with today's spend for the local
 /// day `now_ms` falls on.
 pub fn snapshot(conn: &Connection, now_ms: i64) -> strate_core::store::Result<Snapshot> {
-    let tabs = views::workstreams(conn)?;
+    let tabs = views::tabs(conn)?;
     let mut graphs = Vec::new();
     for tab in tabs
         .iter()
         .filter(|t| !t.cloud && t.live && t.director.is_none())
     {
-        if let Some(graph) = views::live_graph_with_done(conn, tab.id)? {
+        if let Some(mut graph) = views::live_graph_with_done(conn, tab.id)? {
+            drop_cloud_launches(&mut graph);
             graphs.push(graph);
         }
     }
@@ -352,6 +354,19 @@ pub fn snapshot(conn: &Connection, now_ms: i64) -> strate_core::store::Result<Sn
     })
 }
 
+/// Takes the `claude --cloud` launches strate-core draws under their launcher,
+/// each a leaf, out of a local tab's graph.
+fn drop_cloud_launches(graph: &mut LiveGraph) {
+    let launched: Vec<i64> = graph
+        .agents
+        .iter()
+        .filter(|a| a.cloud.is_some())
+        .map(|a| a.id)
+        .collect();
+    graph.agents.retain(|a| !launched.contains(&a.id));
+    graph.edges.retain(|e| !launched.contains(&e.child));
+}
+
 /// The cloud side: the roster's standing at `now_ms` and its trees.
 fn cloud_side(roster: Option<&CloudRoster>, trees: &[LiveGraph], now_ms: i64) -> Cloud {
     let (status, reason) = match roster {
@@ -387,7 +402,8 @@ fn cloud_island(tree: &LiveGraph) -> CloudIsland {
                 Some(CloudNode {
                     id: a.id,
                     title: a.name.clone().unwrap_or_else(|| a.session_id.clone()),
-                    status: roster.status.into(),
+                    // A session with no status is one the roster does not list.
+                    status: roster.status?.into(),
                     model: a.model.clone(),
                     url: roster.url.clone(),
                     depth: depth(a.id, &parents),
@@ -431,7 +447,7 @@ fn cloud_wait(row: &NeedsYou, trees: &[LiveGraph]) -> Wait {
 /// Each drawn session's terminal: its tab's pid and kind (a background
 /// session by its bg id), titled by its orchestrator's name, else the
 /// tab's name.
-fn focus_by_session(tabs: &[Workstream], graphs: &[LiveGraph]) -> HashMap<String, Focus> {
+fn focus_by_session(tabs: &[Tab], graphs: &[LiveGraph]) -> HashMap<String, Focus> {
     // A session outside every live graph (a parked background job) has no
     // graph agent, so it falls back to the tab's name.
     let names: HashMap<String, String> = graphs
@@ -582,7 +598,7 @@ mod tests {
         assert_eq!(
             live_change_line(&mut was_live, 0, ms(1_200)).as_deref(),
             Some("edge-deck: live agents now 0, 1200 ms after start"),
-            "the first poll marks them gone"
+            "the baseline marks them gone"
         );
         assert_eq!(
             live_change_line(&mut was_live, 2, ms(64_000)).as_deref(),
