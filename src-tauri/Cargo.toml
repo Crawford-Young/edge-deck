@@ -14,6 +14,8 @@ tauri-build = { version = "2.7.3", features = [] }
 
 [dependencies]
 tauri = { version = "2.12.1", features = [] }
+# A second start raises the running window and exits (`instance.rs` covers where it lets one run).
+tauri-plugin-single-instance = "2.5.5"
 base64 = "0.23.1"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"

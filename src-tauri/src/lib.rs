@@ -3,6 +3,7 @@ mod clock;
 mod cursor;
 mod focus;
 mod github;
+mod instance;
 mod obs;
 mod open;
 mod placement;
@@ -70,6 +71,50 @@ fn start_cursor_restore(app: &tauri::App, placement: &Placement) {
             app.manage(restorer);
         }
         Err(e) => eprintln!("cursor restore off: {e}"),
+    }
+}
+
+/// Bring the running window forward for a second start, leaving its place and
+/// size alone. There is no window yet while the first is still building it.
+fn raise_main_window(app: &tauri::AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        // `set_focus` passes over a minimized window; on any other,
+        // `unminimize` does nothing.
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+    }
+}
+
+/// What [`instance_lock`] found: an error when it cannot be told whether another
+/// copy runs, and the Code store must then stay closed.
+struct OnlyCopy(Result<(), String>);
+
+/// The check for a second start the single-instance plugin let through. A plugin
+/// too, so it runs before the window and its webview are made.
+fn instance_lock() -> tauri::plugin::TauriPlugin<tauri::Wry> {
+    tauri::plugin::Builder::new("instance-lock")
+        .setup(|app, _api| {
+            app.manage(OnlyCopy(claim_instance(app)));
+            Ok(())
+        })
+        .build()
+}
+
+/// Takes the instance lock and keeps it. Ends the process when another copy
+/// holds it.
+fn claim_instance(app: &tauri::AppHandle) -> Result<(), String> {
+    let data = app.path().app_data_dir().map_err(|e| e.to_string())?;
+    match instance::claim(&data) {
+        instance::Claim::Sole(lock) => {
+            // Held until the process ends.
+            app.manage(lock);
+            Ok(())
+        }
+        instance::Claim::Taken => {
+            app.cleanup_before_exit();
+            std::process::exit(0);
+        }
+        instance::Claim::Unknown(why) => Err(why),
     }
 }
 
@@ -195,13 +240,17 @@ fn start_code_engine(app: &tauri::AppHandle) -> Result<(PathBuf, Engine), String
 
 /// Manage the Code engine and start it off the setup thread, so the window
 /// is placed while its store opens. `code-changed` once it is up (or failed)
-/// makes the webview read again.
-fn manage_code_engine(app: &tauri::App) {
+/// makes the webview read again. It opens no store when `sole`, the
+/// [`OnlyCopy`] finding, is an error.
+fn manage_code_engine(app: &tauri::App, sole: Result<(), String>) {
     let boot = agents::Boot::<Engine>::new();
     let handle = app.handle().clone();
     let settled = app.handle().clone();
     boot.start(
-        move || start_code_engine(&handle),
+        move || {
+            sole.map_err(|why| format!("the Code engine did not start: {why}"))?;
+            start_code_engine(&handle)
+        },
         move || {
             let _ = settled.emit(agents::CHANGED_EVENT, ());
         },
@@ -256,6 +305,12 @@ fn start_twitch(app: &tauri::App) {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        // These two stay first: a second start ends in one of them, before any
+        // window, `setup`, a worker or the Code store.
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            raise_main_window(app)
+        }))
+        .plugin(instance_lock())
         .invoke_handler(tauri::generate_handler![
             obs_state,
             obs_set_scene,
@@ -272,10 +327,11 @@ pub fn run() {
             twitch_sign_out
         ])
         .setup(|app| {
+            let sole = app.state::<OnlyCopy>().0.clone();
             start_obs_watcher(app);
             start_github_refresher(app);
             start_twitch(app);
-            manage_code_engine(app);
+            manage_code_engine(app, sole);
             let placement = place_main_window(app)?;
             start_cursor_restore(app, &placement);
             Ok(())

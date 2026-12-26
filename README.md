@@ -53,6 +53,15 @@ A background thread (`src-tauri/src/github/`) runs the GitHub CLI, so `gh` must 
 
 Every failure is retried on the next tick, so signing in or getting the network back recovers without a restart. Installing `gh` recovers without a restart only for the default install location (`%ProgramFiles%\GitHub CLI`): the app looks for `gh` on the `PATH` it started with, and falls back to that location; `gh` installed elsewhere is found after an app restart. The thread stops when the app exits, which can wait for a `gh` run in flight: on the first refresh that is about 2 x 20 seconds (the login run, then the search run), later about 20 seconds.
 
+## One copy at a time
+
+Starting edge-deck while it runs brings the running window forward, and the second copy exits. The window is not moved or resized; a minimized one is restored. Two things see to it:
+
+- `tauri-plugin-single-instance` ends the second start before it makes a window, starts a worker or opens the Code store. On Windows it holds a named mutex in the logon session.
+- The plugin lets a second start run when it cannot see the first: the running copy is elevated and the new one is not, or it is in another logon session of the same user. So a second plugin, right after it and also before any window, takes a lock on `instance.lock` in the app data dir (`src-tauri/src/instance.rs`). While another copy holds it, the second one exits, without raising the first. If the lock fails for any other reason, the app runs but never opens the Code store, and the Code setup says why; the rest of the app runs as usual.
+
+A development build and an installed one share one identifier, so they are the same app: `bun run tauri dev` beside a running installed copy only raises that copy. Quit it first. A start while the old copy is still shutting down (its exit can wait for a `gh` run in flight) does nothing, though on Windows the new process can take up to 10 seconds to go: start again. A build from before this has neither check, so quit it by hand.
+
 ## Window placement
 
 The window starts hidden and is placed before it is shown. If an attached display is exactly 2560x720 physical pixels (horizontal), the app opens borderless and fullscreen on it, wherever Windows positions that display; it is found by size only, never by index, name or position. If two displays match, the leftmost wins, then the topmost. With no such display it opens as a normal decorated window centred on the primary display. The choice, the primary-monitor check and the window calls it implies are pure functions in `src-tauri/src/placement.rs`.
