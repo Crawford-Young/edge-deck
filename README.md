@@ -58,9 +58,9 @@ Every failure is retried on the next tick, so signing in or getting the network 
 Starting edge-deck while it runs brings the running window forward, and the second copy exits. The window is not moved or resized; a minimized one is restored. Two things see to it:
 
 - `tauri-plugin-single-instance` ends the second start before it makes a window, starts a worker or opens the Code store. On Windows it holds a named mutex in the logon session.
-- The plugin lets a second start run when it cannot see the first: the running copy is elevated and the new one is not, or it is in another logon session of the same user. So before anything else `setup` takes a lock on `instance.lock` in the app data dir (`src-tauri/src/instance.rs`). While another copy holds it, the second one exits, without raising the first. If the lock fails for any other reason, the app runs but never opens the Code store, and the Code setup says why.
+- The plugin lets a second start run when it cannot see the first: the running copy is elevated and the new one is not, or it is in another logon session of the same user. So a second plugin, right after it and also before any window, takes a lock on `instance.lock` in the app data dir (`src-tauri/src/instance.rs`). While another copy holds it, the second one exits, without raising the first. If the lock fails for any other reason, the app runs but never opens the Code store, and the Code setup says why; the rest of the app runs as usual.
 
-A development build and an installed one share one identifier, so they are the same app: `bun run tauri dev` beside a running installed copy only raises that copy. Quit it first. A start while the old copy is still shutting down (its exit can wait for a `gh` run in flight) does nothing: start again. A build from before this has neither check, so quit it by hand.
+A development build and an installed one share one identifier, so they are the same app: `bun run tauri dev` beside a running installed copy only raises that copy. Quit it first. A start while the old copy is still shutting down (its exit can wait for a `gh` run in flight) does nothing, though on Windows the new process can take up to 10 seconds to go: start again. A build from before this has neither check, so quit it by hand.
 
 ## Window placement
 
