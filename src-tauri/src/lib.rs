@@ -85,11 +85,24 @@ fn raise_main_window(app: &tauri::AppHandle) {
     }
 }
 
-/// Make sure this is the only copy before anything touches stored data, for a
-/// start the single-instance plugin let through. Ends the process when another
-/// copy holds the lock. An error when that cannot be told, and the Code store
-/// must then stay closed.
-fn claim_instance(app: &tauri::App) -> Result<(), String> {
+/// What [`instance_lock`] found: an error when it cannot be told whether another
+/// copy runs, and the Code store must then stay closed.
+struct OnlyCopy(Result<(), String>);
+
+/// The check for a second start the single-instance plugin let through. A plugin
+/// too, so it runs before the window and its webview are made.
+fn instance_lock() -> tauri::plugin::TauriPlugin<tauri::Wry> {
+    tauri::plugin::Builder::new("instance-lock")
+        .setup(|app, _api| {
+            app.manage(OnlyCopy(claim_instance(app)));
+            Ok(())
+        })
+        .build()
+}
+
+/// Takes the instance lock and keeps it. Ends the process when another copy
+/// holds it.
+fn claim_instance(app: &tauri::AppHandle) -> Result<(), String> {
     let data = app.path().app_data_dir().map_err(|e| e.to_string())?;
     match instance::claim(&data) {
         instance::Claim::Sole(lock) => {
@@ -227,8 +240,8 @@ fn start_code_engine(app: &tauri::AppHandle) -> Result<(PathBuf, Engine), String
 
 /// Manage the Code engine and start it off the setup thread, so the window
 /// is placed while its store opens. `code-changed` once it is up (or failed)
-/// makes the webview read again. It opens no store when `sole`, from
-/// [`claim_instance`], is an error.
+/// makes the webview read again. It opens no store when `sole`, the
+/// [`OnlyCopy`] finding, is an error.
 fn manage_code_engine(app: &tauri::App, sole: Result<(), String>) {
     let boot = agents::Boot::<Engine>::new();
     let handle = app.handle().clone();
@@ -292,11 +305,12 @@ fn start_twitch(app: &tauri::App) {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
-        // First, so a second start ends here: before any window, `setup`, a
-        // worker or the Code store.
+        // These two stay first: a second start ends in one of them, before any
+        // window, `setup`, a worker or the Code store.
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             raise_main_window(app)
         }))
+        .plugin(instance_lock())
         .invoke_handler(tauri::generate_handler![
             obs_state,
             obs_set_scene,
@@ -313,8 +327,7 @@ pub fn run() {
             twitch_sign_out
         ])
         .setup(|app| {
-            // Before the workers and the store.
-            let sole = claim_instance(app);
+            let sole = app.state::<OnlyCopy>().0.clone();
             start_obs_watcher(app);
             start_github_refresher(app);
             start_twitch(app);

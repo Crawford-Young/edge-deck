@@ -64,6 +64,7 @@ mod tests {
         let data = temp("instance-first").join("not-yet-there");
         assert!(matches!(claim(&data), Claim::Sole(_)));
         assert!(data.join(LOCK_FILE).is_file());
+        fs::remove_dir_all(data.parent().unwrap()).unwrap();
     }
 
     #[test]
@@ -74,6 +75,7 @@ mod tests {
         assert!(matches!(claim(&data), Claim::Taken));
         drop(first);
         assert!(matches!(claim(&data), Claim::Sole(_)));
+        fs::remove_dir_all(&data).unwrap();
     }
 
     #[test]
@@ -89,5 +91,6 @@ mod tests {
             why.starts_with("the instance lock could not be taken: "),
             "{why}"
         );
+        fs::remove_dir_all(&data).unwrap();
     }
 }
