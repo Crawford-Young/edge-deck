@@ -105,6 +105,44 @@ describe('AgentsPanel tabs', () => {
     expect(within(region()).getByText('Reading the cloud roster…')).toBeInTheDocument()
   })
 
+  it('shows no count on either tab while the snapshot loads', () => {
+    render(<AgentsPanel islands={[]} liveAgents={0} cloud={OFF} loading />)
+    expect(within(region()).queryByText('0')).toBeNull()
+    fireEvent.click(tab('Local'))
+    expect(within(region()).queryByText('0')).toBeNull()
+  })
+
+  it('says both tabs were not read, with no count, after a read that gave nothing', () => {
+    render(<AgentsPanel islands={[]} liveAgents={0} cloud={OFF} unread />)
+    expect(tab('Cloud')).toBeChecked()
+    expect(within(region()).getByText('Cloud roster not read')).toBeInTheDocument()
+    expect(within(region()).queryByText('Reading the cloud roster…')).toBeNull()
+    expect(within(region()).queryByText('0')).toBeNull()
+    fireEvent.click(tab('Local'))
+    expect(within(region()).getByText('Local agents not read')).toBeInTheDocument()
+    expect(within(region()).queryByText('No agents running')).toBeNull()
+    expect(within(region()).queryByText('Loading…')).toBeNull()
+    expect(within(region()).queryByText('0')).toBeNull()
+  })
+
+  it.each([
+    ['off', OFF],
+    ['unavailable with no good read', cloud({ ...OFF, status: 'unavailable', reason: 'no gh' })],
+  ])('shows no cloud count while the roster was never read (%s)', (_, roster) => {
+    render(<AgentsPanel islands={[]} liveAgents={0} cloud={roster} />)
+    fireEvent.click(tab('Cloud'))
+    expect(within(region()).queryByText('0')).toBeNull()
+    fireEvent.click(tab('Local'))
+    expect(within(region()).getByText('0')).toBeInTheDocument()
+  })
+
+  it('keeps the cloud count of the last good roster while unavailable', () => {
+    const roster = cloud({ status: 'unavailable', reason: 'no gh', liveCloud: 0, islands: [] })
+    render(<AgentsPanel islands={[]} liveAgents={0} cloud={roster} />)
+    fireEvent.click(tab('Cloud'))
+    expect(within(region()).getByText('0')).toBeInTheDocument()
+  })
+
   it('makes both tabs 96px touch targets', () => {
     render(<AgentsPanel islands={[]} liveAgents={0} cloud={cloud()} />)
     // 96px = Tailwind h-24 / min-w-24 (happy-dom has no layout; real size is live QA).

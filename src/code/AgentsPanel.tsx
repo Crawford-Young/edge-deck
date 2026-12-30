@@ -5,6 +5,7 @@ import { AgentWeb } from './graph/AgentWeb'
 import { CloudWeb } from './graph/CloudWeb'
 import { isDense, webCounts } from './graph/rules'
 import { Panel } from './Panel'
+import { neverRead } from './roster'
 import type { CloudData, Island } from './types'
 import { useNow } from './useNow'
 
@@ -16,6 +17,8 @@ interface AgentsPanelProps {
   cloud: CloudData
   /** No snapshot yet: Local says so rather than that no agents run. */
   loading?: boolean
+  /** The read failed with no snapshot: both tabs say so, and neither counts. */
+  unread?: boolean
 }
 
 /** The line beside the switch: words that may truncate, then a roster age that never does. */
@@ -72,7 +75,13 @@ function Pane({ name, shown, children }: { name: Tab; shown: boolean; children: 
   )
 }
 
-export function AgentsPanel({ islands, liveAgents, cloud, loading = false }: AgentsPanelProps) {
+export function AgentsPanel({
+  islands,
+  liveAgents,
+  cloud,
+  loading = false,
+  unread = false,
+}: AgentsPanelProps) {
   const now = useNow()
   const [tab, setTab] = useState<Tab>('cloud')
   // The first roster read decides the opening tab: unavailable opens on Local. A later failure,
@@ -87,17 +96,23 @@ export function AgentsPanel({ islands, liveAgents, cloud, loading = false }: Age
   const localCount = isDense(total)
     ? `${total} total · ${working} working · ${finished} finished · ${depth} deep`
     : String(liveAgents)
-  const localNote = total > 0 ? null : { text: loading ? 'Loading…' : 'No agents running' }
-  const note: Note | null = tab === 'cloud' ? cloudNote(cloud, now) : localNote
+  const emptyLocal = loading ? 'Loading…' : unread ? 'Local agents not read' : 'No agents running'
+  const localNote = total > 0 ? null : { text: emptyLocal }
+  const cloudLine = unread ? { text: 'Cloud roster not read' } : cloudNote(cloud, now)
+  const note: Note | null = tab === 'cloud' ? cloudLine : localNote
+  // A roster never read has no count to give: its zero would be no answer.
+  const counted = !loading && !unread && !(tab === 'cloud' && neverRead(cloud))
   const cloudNodes = cloud.islands.some((i) => i.nodes.length > 0)
 
   return (
     <Panel
       title="Agents"
       count={
-        <span className="font-mono tabular-nums normal-case">
-          {tab === 'cloud' ? cloud.liveCloud : localCount}
-        </span>
+        counted && (
+          <span className="font-mono tabular-nums normal-case">
+            {tab === 'cloud' ? cloud.liveCloud : localCount}
+          </span>
+        )
       }
       scroll={false}
     >

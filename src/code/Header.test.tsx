@@ -25,16 +25,17 @@ afterEach(() => {
 })
 
 describe('Header', () => {
-  it('says "No live session" when there is no data', () => {
+  it('says the agents were not read, not that there is no session, with no data', () => {
     render(<Header data={null} />)
-    expect(screen.getByText('No live session')).toBeInTheDocument()
-    expect(screen.queryByText(/agent/)).toBeNull()
+    expect(screen.getByText('Agents not read')).toBeInTheDocument()
+    expect(screen.queryByText('No live session')).toBeNull()
+    expect(screen.queryByText(/\d/)).toBeNull()
   })
 
-  it('says the agents are loading, not that there is no session, while it loads', () => {
+  it('says the agents are loading, not unread, while it loads', () => {
     render(<Header data={null} loading />)
     expect(screen.getByText('Loading agents…')).toBeInTheDocument()
-    expect(screen.queryByText('No live session')).toBeNull()
+    expect(screen.queryByText('Agents not read')).toBeNull()
   })
 
   it('ignores loading once there is data', () => {
@@ -46,7 +47,7 @@ describe('Header', () => {
   it('shows running time from startedAtMs as h:mm:ss', () => {
     render(<Header data={data({ startedAtMs: NOW - (3600 + 125) * 1000 })} />)
     expect(screen.getByText('1:02:05')).toBeInTheDocument()
-    expect(screen.queryByText('No live session')).toBeNull()
+    expect(screen.queryByText('Agents not read')).toBeNull()
   })
 
   it('ticks the running time each second', () => {
