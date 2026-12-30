@@ -46,7 +46,11 @@ describe('right-to-left text', () => {
   })
 
   it('does the same for a GitHub title', () => {
+    // The fields of a whole GitHub answer that counts its matches; spread in, so that the mock
+    // typechecks against a `GithubState` with or without them.
+    const whole = { prTotal: 0, issueTotal: 1, partial: false }
     vi.mocked(useGithub).mockReturnValue({
+      ...whole,
       status: 'ok',
       prs: [],
       issues: [{ repo: 'octo/widgets', number: 1, title: NAME, url: 'https://example.test/1' }],
