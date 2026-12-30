@@ -5,6 +5,8 @@ export interface CodeSnapshotState {
   /** Null before the first snapshot: the first read is in flight or the engine is still starting. */
   snapshot: CodeSnapshot | null
   error: string | null
+  /** Epoch ms of the last read that gave `snapshot`; absent while there is none. */
+  readAtMs?: number
 }
 
 /** The backend's Code snapshot, re-read on every `code-changed` event; no polling. */
@@ -22,12 +24,14 @@ export function useCodeSnapshot(): CodeSnapshotState {
       const mine = ++latest
       codeSnapshot().then(
         (snapshot) => {
-          if (active && mine === latest) setState({ snapshot, error: listenError })
+          if (!active || mine !== latest) return
+          const readAtMs = snapshot === null ? undefined : Date.now()
+          setState({ snapshot, error: listenError, readAtMs })
         },
         (e: unknown) => {
           if (active && mine === latest)
             setState((prev) => ({
-              snapshot: prev.snapshot,
+              ...prev,
               error: e instanceof Error ? e.message : String(e),
             }))
         },

@@ -58,7 +58,7 @@ describe('useCodeSnapshot', () => {
     expect(result.current).toEqual({ snapshot: null, error: null })
     vi.mocked(api.codeSnapshot).mockResolvedValue(snap(2))
     await act(async () => changed())
-    expect(result.current).toEqual({ snapshot: snap(2), error: null })
+    expect(result.current).toEqual({ snapshot: snap(2), error: null, readAtMs: expect.any(Number) })
   })
 
   it('re-reads on every code-changed event', async () => {
@@ -139,6 +139,21 @@ describe('useCodeSnapshot', () => {
     await act(async () => changed())
     expect(result.current.error).toBeNull()
     expect(result.current.snapshot).toEqual(snap(4))
+  })
+
+  it('times each good read, and keeps that time through a failed one', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(1_000)
+    const { result } = await mount()
+    expect(result.current.readAtMs).toBe(1_000)
+    vi.setSystemTime(5_000)
+    vi.mocked(api.codeSnapshot).mockRejectedValue('boom')
+    await act(async () => changed())
+    expect(result.current.readAtMs).toBe(1_000)
+    vi.setSystemTime(9_000)
+    vi.mocked(api.codeSnapshot).mockResolvedValue(snap(1))
+    await act(async () => changed())
+    expect(result.current.readAtMs).toBe(9_000)
   })
 
   it('never lets a stale in-flight read overwrite a newer one', async () => {

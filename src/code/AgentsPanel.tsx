@@ -1,5 +1,5 @@
 import { ToggleGroup, ToggleGroupItem } from '@crawfordyoung/ui'
-import { useState, type ReactNode } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import { age } from './format'
 import { AgentWeb } from './graph/AgentWeb'
 import { CloudWeb } from './graph/CloudWeb'
@@ -11,6 +11,14 @@ import { useNow } from './useNow'
 
 type Tab = 'cloud' | 'local'
 
+export interface TabChoice {
+  tab: Tab
+  /** The opening tab is decided (by the first roster read or a tap): nothing moves it again. */
+  settled: boolean
+}
+
+const OPENING: TabChoice = { tab: 'cloud', settled: false }
+
 interface AgentsPanelProps {
   islands: readonly Island[]
   liveAgents: number
@@ -19,6 +27,10 @@ interface AgentsPanelProps {
   loading?: boolean
   /** The read failed with no snapshot: both tabs say so, and neither counts. */
   unread?: boolean
+  /** The choice an earlier mount reported through `onTabChoice`. */
+  tabChoice?: TabChoice
+  /** Reports the choice, so the caller can keep it while the panel is unmounted. */
+  onTabChoice?: (choice: TabChoice) => void
 }
 
 /** The line beside the switch: words that may truncate, then a roster age that never does. */
@@ -81,16 +93,18 @@ export function AgentsPanel({
   cloud,
   loading = false,
   unread = false,
+  tabChoice = OPENING,
+  onTabChoice,
 }: AgentsPanelProps) {
   const now = useNow()
-  const [tab, setTab] = useState<Tab>('cloud')
+  const [choice, setChoice] = useState(tabChoice)
+  const { tab, settled } = choice
   // The first roster read decides the opening tab: unavailable opens on Local. A later failure,
   // or anything after the user picks a tab, never moves it.
-  const [settled, setSettled] = useState(false)
   if (!settled && cloud.status !== 'off') {
-    setSettled(true)
-    if (cloud.status === 'unavailable') setTab('local')
+    setChoice({ tab: cloud.status === 'unavailable' ? 'local' : tab, settled: true })
   }
+  useEffect(() => onTabChoice?.(choice), [choice, onTabChoice])
 
   const { total, working, finished, depth } = webCounts(islands)
   const localCount = isDense(total)
@@ -135,10 +149,7 @@ export function AgentsPanel({
           className="pointer-events-auto shrink-0"
           disallowDeselect
           value={tab}
-          onValueChange={(value) => {
-            setSettled(true)
-            setTab(value as Tab)
-          }}
+          onValueChange={(value) => setChoice({ tab: value as Tab, settled: true })}
         >
           <ToggleGroupItem value="cloud">Cloud</ToggleGroupItem>
           <ToggleGroupItem value="local">Local</ToggleGroupItem>

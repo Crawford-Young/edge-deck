@@ -140,6 +140,49 @@ describe('App', () => {
     expect(screen.getByRole('region', { name: 'Agents' })).toBeInTheDocument()
   })
 
+  const agentsTab = (name: 'Cloud' | 'Local') => screen.getByRole('radio', { name })
+  const roster = (status: 'ok' | 'unavailable'): CodeSnapshot => ({
+    ...live(),
+    cloud: { status, reason: null, writtenAtMs: null, liveCloud: 0, islands: [] },
+  })
+
+  async function tapSetup(name: 'Stream' | 'Code') {
+    fireEvent.click(screen.getByRole('radio', { name }))
+    await act(async () => {})
+  }
+
+  it('keeps the chosen Agents tab across setup switches, tapped or at stream start', async () => {
+    await mount()
+    fireEvent.click(agentsTab('Local'))
+    await tapSetup('Stream')
+    await tapSetup('Code')
+    expect(agentsTab('Local')).toBeChecked()
+    act(() => cb(ev(true)))
+    expect(screen.queryByRole('region', { name: 'Agents' })).toBeNull()
+    act(() => cb(ev(false)))
+    expect(agentsTab('Local')).toBeChecked()
+  })
+
+  it('keeps a tapped Cloud tab when the roster is unavailable on the way back', async () => {
+    vi.mocked(api.codeSnapshot).mockResolvedValue(roster('unavailable'))
+    await mount()
+    expect(agentsTab('Local')).toBeChecked()
+    fireEvent.click(agentsTab('Cloud'))
+    await tapSetup('Stream')
+    await tapSetup('Code')
+    expect(agentsTab('Cloud')).toBeChecked()
+  })
+
+  it('does not let a roster that fails while away move the opening tab', async () => {
+    vi.mocked(api.codeSnapshot).mockResolvedValue(roster('ok'))
+    await mount()
+    await tapSetup('Stream')
+    vi.mocked(api.codeSnapshot).mockResolvedValue(roster('unavailable'))
+    await act(async () => codeChanged())
+    await tapSetup('Code')
+    expect(agentsTab('Cloud')).toBeChecked()
+  })
+
   it('switches to Stream while OBS streams and back when it stops', async () => {
     await mount()
     act(() => cb(ev(true)))
