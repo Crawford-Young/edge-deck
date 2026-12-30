@@ -247,10 +247,7 @@ fn manage_code_engine(app: &tauri::App, sole: Result<(), String>) {
     let handle = app.handle().clone();
     let settled = app.handle().clone();
     boot.start(
-        move || {
-            sole.map_err(|why| format!("the Code engine did not start: {why}"))?;
-            start_code_engine(&handle)
-        },
+        move || instance::when_sole(sole, || start_code_engine(&handle)),
         move || {
             let _ = settled.emit(agents::CHANGED_EVENT, ());
         },

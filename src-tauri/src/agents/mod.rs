@@ -6,6 +6,7 @@
 //! commit; the host turns that into one [`CHANGED_EVENT`], and the webview
 //! answers it with the `code_snapshot` command ([`Reader`]).
 
+mod backup;
 mod boot;
 mod snapshot;
 
@@ -18,6 +19,7 @@ use strate_core::discovery::resolve_config_dir;
 use strate_core::engine::{Config, Engine};
 use strate_core::registry::{PollOptions, cli_runner};
 
+pub use backup::{MODEL_VERSION, SCHEMA_VERSION};
 pub use boot::{Boot, Halt};
 pub use snapshot::{
     Agent, Cloud, CloudEdge, CloudIsland, CloudNode, CloudStatus, Edge, Focus, Header, Island,
@@ -87,7 +89,25 @@ pub fn engine_config(
 }
 
 /// Starts the engine; a store that cannot open or a source that cannot
-/// start is an error message, never a panic.
-pub fn start(config: Config, on_change: impl FnMut() + Send + 'static) -> Result<Engine, String> {
-    Engine::start(config, on_change).map_err(|e| format!("the Code engine did not start: {e}"))
+/// start is an error message, never a panic. A store this build is about to
+/// migrate is backed up first ([`backup`]), and left alone when it cannot be
+/// or when another copy of the app is running.
+pub fn start(
+    config: Config,
+    mut on_change: impl FnMut() + Send + 'static,
+) -> Result<Engine, String> {
+    let failed = |e: String| format!("the Code engine did not start: {e}");
+    let db = config.db.clone();
+    let backup::Before { lock, finished } = backup::before_start(&db).map_err(failed)?;
+    let on_change = move || {
+        // Held here because the engine drops this closure when it stops (or
+        // does not start), and only then.
+        let _held = &lock;
+        on_change();
+    };
+    let engine = Engine::start(config, on_change).map_err(|e| failed(e.to_string()))?;
+    if finished {
+        backup::after_start(&db);
+    }
+    Ok(engine)
 }

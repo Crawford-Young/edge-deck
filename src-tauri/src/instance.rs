@@ -38,6 +38,17 @@ pub fn claim(app_data: &Path) -> Claim {
     }
 }
 
+/// Runs `start`, which starts the Code engine, unless `sole` says why it cannot
+/// be told that no other copy runs. The store is backed up, migrated and its
+/// backups deleted only from inside `start`.
+pub fn when_sole<T>(
+    sole: Result<(), String>,
+    start: impl FnOnce() -> Result<T, String>,
+) -> Result<T, String> {
+    sole.map_err(|why| format!("the Code engine did not start: {why}"))?;
+    start()
+}
+
 fn open(app_data: &Path) -> std::io::Result<File> {
     fs::create_dir_all(app_data)?;
     OpenOptions::new()
@@ -92,5 +103,20 @@ mod tests {
             "{why}"
         );
         fs::remove_dir_all(&data).unwrap();
+    }
+
+    #[test]
+    fn the_engine_starts_only_when_no_other_copy_can_be_running() {
+        let mut started = 0;
+        let mut start = || {
+            started += 1;
+            Ok(())
+        };
+        assert_eq!(
+            when_sole(Err("no lock".into()), &mut start),
+            Err("the Code engine did not start: no lock".to_string())
+        );
+        assert_eq!(when_sole(Ok(()), &mut start), Ok(()));
+        assert_eq!(started, 1);
     }
 }
