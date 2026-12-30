@@ -54,6 +54,16 @@ describe('NeedsYouPanel', () => {
     const region = screen.getByRole('region', { name: 'Needs you' })
     expect(within(region).getByText('Loading…')).toBeInTheDocument()
     expect(within(region).queryByText('Nothing needs you')).toBeNull()
+    expect(within(region).queryByText('0')).toBeNull()
+  })
+
+  it('says the waits were not read, with no count, after a read that gave nothing', () => {
+    render(<NeedsYouPanel waits={[]} unread />)
+    const region = screen.getByRole('region', { name: 'Needs you' })
+    expect(within(region).getByText('Waits not read')).toBeInTheDocument()
+    expect(within(region).queryByText('Nothing needs you')).toBeNull()
+    expect(within(region).queryByText('Loading…')).toBeNull()
+    expect(within(region).queryByText('0')).toBeNull()
   })
 
   it('shows the number of waits as the count and hides the empty state', () => {

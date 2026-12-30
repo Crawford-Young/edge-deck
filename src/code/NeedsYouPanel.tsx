@@ -69,19 +69,22 @@ export interface NeedsYouPanelProps {
   waits: readonly Wait[]
   /** No snapshot yet: say so rather than that nothing needs you. */
   loading?: boolean
+  /** The read failed with no snapshot: say so; `waits` is then no answer. */
+  unread?: boolean
 }
 
-export function NeedsYouPanel({ waits, loading = false }: NeedsYouPanelProps) {
+export function NeedsYouPanel({ waits, loading = false, unread = false }: NeedsYouPanelProps) {
   const now = useNow()
   const [failed, setFailed] = useState<{ row: string; message: string } | null>(null)
   const sorted = [...waits].sort(longestFirst)
   // The alert belongs to its row. Cleared, not hidden, so a later wait cannot bring it back.
   if (failed !== null && !sorted.some((w) => rowId(w) === failed.row)) setFailed(null)
+  const empty = loading ? 'Loading…' : unread ? 'Waits not read' : 'Nothing needs you'
 
   return (
     <Panel
       title="Needs you"
-      count={<span className="font-mono tabular-nums">{waits.length}</span>}
+      count={!loading && !unread && <span className="font-mono tabular-nums">{waits.length}</span>}
       footer={
         failed !== null && (
           <p role="alert" className="text-xl text-destructive-text">
@@ -91,9 +94,7 @@ export function NeedsYouPanel({ waits, loading = false }: NeedsYouPanelProps) {
       }
     >
       {sorted.length === 0 ? (
-        <p className="text-xl text-muted-foreground">
-          {loading ? 'Loading…' : 'Nothing needs you'}
-        </p>
+        <p className="text-xl text-muted-foreground">{empty}</p>
       ) : (
         <ul className="flex flex-col gap-3">
           {sorted.map((w, i) => {
