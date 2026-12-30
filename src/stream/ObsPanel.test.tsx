@@ -102,12 +102,19 @@ describe('ObsPanel', () => {
 
   it.each<[ObsConnection, RegExp]>([
     ['off', /OBS isn't running/],
+    ['no-settings', /No link to OBS/],
     ['auth-failed', /OBS refused the password/],
     ['connecting', /Connecting to OBS/],
   ])('when %s it says so and offers no controls', (connection, text) => {
     const { region } = show(idle(connection))
     expect(within(region).getByText(text)).toBeInTheDocument()
     expect(within(region).queryAllByRole('button')).toEqual([])
+  })
+
+  it('does not claim OBS is closed when its settings are what failed', () => {
+    const { region } = show(idle('no-settings'))
+    expect(within(region).queryByText(/isn't running/)).toBeNull()
+    expect(within(region).getByText(/WebSocket Server Settings/)).toBeInTheDocument()
   })
 
   it('names how each not-connected state recovers', () => {
@@ -118,13 +125,13 @@ describe('ObsPanel', () => {
     expect(screen.getByText(/WebSocket Server Settings/)).toBeInTheDocument()
   })
 
-  it.each<ObsConnection>(['off', 'connecting'])(
+  it.each<ObsConnection>(['off', 'no-settings', 'connecting'])(
     'says OBS was live, and that it reconnects, when the link drops mid-stream (%s)',
     (connection) => {
       const { region } = show({ ...idle(connection), streaming: true })
       expect(within(region).getByText('Lost OBS, was live')).toBeInTheDocument()
       expect(within(region).getByText(/reconnects on its own/i)).toBeInTheDocument()
-      expect(within(region).queryByText(/isn't running|Connecting to OBS/)).toBeNull()
+      expect(within(region).queryByText(/isn't running|Connecting to OBS|No link/)).toBeNull()
       // "Live" would claim more than is known.
       expect(within(region).queryByText('Live')).toBeNull()
       expect(within(region).queryAllByRole('button')).toEqual([])
@@ -774,6 +781,7 @@ describe('ObsPanel', () => {
     const states: [string, ObsState][] = [
       ['connected', live({ streamDropped: true })],
       ['off', { ...idle('off'), streamDropped: true }],
+      ['no-settings', { ...idle('no-settings'), streamDropped: true }],
       ['connecting', { ...idle('connecting'), streamDropped: true }],
       ['auth-failed', { ...idle('auth-failed'), streamDropped: true }],
     ]

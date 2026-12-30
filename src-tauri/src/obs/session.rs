@@ -30,7 +30,7 @@ pub enum Update {
 #[derive(Debug, Clone, Copy)]
 pub struct Carried {
     /// OBS was streaming when last heard from: the new connection starts from it
-    /// instead of "not streaming".
+    /// instead of "not streaming", as `Model::connected` says.
     pub was_live: bool,
     /// The stop that was on its way then.
     pub stop: Option<Stop>,
