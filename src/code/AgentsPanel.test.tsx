@@ -289,7 +289,9 @@ describe('AgentsPanel cloud roster states', () => {
     render(<AgentsPanel islands={[]} liveAgents={0} cloud={down} />)
     expect(tab('Local')).toBeChecked()
     fireEvent.click(tab('Cloud'))
-    expect(within(region()).getByText('Cloud roster unavailable: gh is signed out')).toBeVisible()
+    expect(
+      within(region()).getByText(line('Cloud roster unavailable: gh is signed out')),
+    ).toBeVisible()
   })
 
   it('says the roster is unavailable without a reason', () => {
@@ -328,13 +330,14 @@ describe('AgentsPanel cloud roster states', () => {
     const down = cloud({ status: 'unavailable', reason, writtenAtMs: null, islands: [] })
     render(<AgentsPanel islands={[]} liveAgents={0} cloud={down} />)
     fireEvent.click(tab('Cloud'))
-    const line = within(region()).getByText(`Cloud roster unavailable: ${reason}`)
-    expect(line).toHaveClass('truncate', 'min-w-0')
-    expect(line).not.toHaveAttribute('title')
-    expect(line.parentElement).toHaveClass('flex', 'min-w-0')
-    expect(line.parentElement).not.toHaveAttribute('title')
+    const cut = within(region()).getByText(reason)
+    expect(cut).toHaveClass('truncate', 'min-w-0')
+    expect(cut).not.toHaveAttribute('title')
+    expect(cut.parentElement).toHaveTextContent(`Cloud roster unavailable: ${reason}`)
+    expect(cut.parentElement).toHaveClass('flex', 'min-w-0')
+    expect(cut.parentElement).not.toHaveAttribute('title')
     // The band ends 128px from the right: Re-fit is 96px plus React Flow's 15px panel margin.
-    expect(line.parentElement?.parentElement).toHaveClass('right-32')
+    expect(cut.parentElement?.parentElement).toHaveClass('right-32')
   })
 
   it('stays on Cloud when the roster was fine at open and fails later, saying why', () => {
@@ -349,7 +352,7 @@ describe('AgentsPanel cloud roster states', () => {
       />,
     )
     expect(tab('Cloud')).toBeChecked()
-    expect(within(region()).getByText('Cloud roster unavailable: gh missing')).toBeVisible()
+    expect(within(region()).getByText(line('Cloud roster unavailable: gh missing'))).toBeVisible()
   })
 
   it('stays on Cloud when the first read is stale and a later one fails', () => {
@@ -397,7 +400,7 @@ describe('AgentsPanel cloud roster states', () => {
     const down = cloud({ status: 'unavailable', reason: 'gh missing' })
     render(<AgentsPanel islands={[]} liveAgents={0} cloud={down} />)
     fireEvent.click(tab('Cloud'))
-    expect(within(region()).getByText(/^Cloud roster unavailable: gh missing/)).toBeVisible()
+    expect(within(region()).getByText('gh missing')).toBeVisible()
     expect(screen.getByRole('button', { name: /^Director/ })).toBeVisible()
   })
 })

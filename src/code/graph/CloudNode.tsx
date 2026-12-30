@@ -112,6 +112,12 @@ export function CloudNode({ data }: NodeProps<CloudFlowNode>) {
       ) : (
         <AgentNodeRing
           {...ring}
+          // The name is its own cut box, so a right-to-left one is cut at its end.
+          name={
+            <span dir="auto" className="block truncate">
+              {node.title}
+            </span>
+          }
           size={node.depth === 0 ? 'root' : 'default'}
           // The name hangs clear of the halo's reach (the ring's own gap is a flat 8px);
           // layout.ts counts it, once, in LABEL_BELOW_PX.
@@ -140,7 +146,7 @@ export function CloudNode({ data }: NodeProps<CloudFlowNode>) {
             transformOrigin: 'top center',
           }}
         >
-          <span className="truncate" style={{ maxWidth: lineMax }}>
+          <span dir="auto" className="truncate" style={{ maxWidth: lineMax }}>
             {node.title}
           </span>
           {shown === 'name-and-tag' && (

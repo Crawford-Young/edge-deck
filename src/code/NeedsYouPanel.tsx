@@ -34,7 +34,9 @@ function Row({ wait, now }: { wait: Wait; now: number }) {
       <div className="flex items-baseline justify-between gap-3">
         {/* A long name is cut to one line with an ellipsis; a screen reader still gets all of it. */}
         <span className="flex min-w-0 items-baseline gap-3">
-          <span className="min-w-0 truncate text-[26px] font-semibold">{wait.label}</span>
+          <span dir="auto" className="min-w-0 truncate text-[26px] font-semibold">
+            {wait.label}
+          </span>
           {wait.source === 'cloud' && (
             <Badge asChild variant="outline" className="text-lg">
               <span>cloud</span>
@@ -45,7 +47,7 @@ function Row({ wait, now }: { wait: Wait; now: number }) {
           {wait.sinceMs === null ? UNKNOWN : age(now - wait.sinceMs)}
         </span>
       </div>
-      <span className="text-[22px] text-muted-foreground wrap-anywhere">
+      <span dir="auto" className="text-[22px] text-muted-foreground wrap-anywhere">
         {wait.waitingFor ?? UNKNOWN}
       </span>
     </div>

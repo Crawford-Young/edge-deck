@@ -124,6 +124,12 @@ export function AgentNode({ data }: NodeProps<AgentFlowNode>) {
       ) : (
         <AgentNodeRing
           {...ring}
+          // The name is its own cut box, so a right-to-left one is cut at its end.
+          name={
+            <span dir="auto" className="block truncate">
+              {name}
+            </span>
+          }
           size={agent.depth === 0 ? 'root' : 'default'}
           // The name hangs clear of the halo's reach (the ring's own gap is a flat 8px);
           // layout.ts counts it, once, in LABEL_BELOW_PX.
@@ -152,7 +158,7 @@ export function AgentNode({ data }: NodeProps<AgentFlowNode>) {
             transformOrigin: 'top center',
           }}
         >
-          <span className="truncate" style={{ maxWidth: lineMax }}>
+          <span dir="auto" className="truncate" style={{ maxWidth: lineMax }}>
             {name}
           </span>
           {shown === 'name-and-tag' && (

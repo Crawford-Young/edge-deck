@@ -122,6 +122,10 @@ describe('CloudWeb surface', () => {
     expect(flowProps().className?.split(' ')).toContain(
       '[--xy-edge-stroke:rgb(var(--muted-foreground)/0.5)]',
     )
+    // Forced colours paint over a half-strength line: the system's text colour keeps it visible.
+    expect(flowProps().className?.split(' ')).toContain(
+      'forced-colors:[--xy-edge-stroke:CanvasText]',
+    )
   })
 
   it('keeps edges decorative and the flow non-editable, panning and zooming', () => {

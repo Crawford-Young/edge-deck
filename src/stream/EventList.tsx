@@ -60,7 +60,12 @@ function FollowRow({ event }: { event: TwitchEvent }) {
       size="touch"
       className={COMPACT_ROW}
       icon={<Icon aria-hidden="true" className="text-muted-foreground" />}
-      name={<span>{event.user}</span>}
+      name={
+        // Its own cut box, so a right-to-left name is cut at its end.
+        <span dir="auto" className="inline-block max-w-full truncate align-bottom">
+          {event.user}
+        </span>
+      }
       detail={<span className="text-muted-foreground">{KIND_LABELS.follow}</span>}
       timestamp={new Date(event.atMs)}
     />

@@ -36,6 +36,8 @@ interface AgentsPanelProps {
 /** The line beside the switch: words that may truncate, then a roster age that never does. */
 interface Note {
   text: string
+  /** The roster's own words, in any script: it takes its own direction, and is what truncates. */
+  reason?: string
   aged?: { before: string; value: string }
 }
 
@@ -49,14 +51,14 @@ function cloudNote(cloud: CloudData, now: number): Note | null {
     case 'off':
       return { text: 'Reading the cloud roster…' }
     case 'unavailable': {
-      const text =
+      const said =
         cloud.reason === null
-          ? 'Cloud roster unavailable'
-          : `Cloud roster unavailable: ${cloud.reason}`
+          ? { text: 'Cloud roster unavailable' }
+          : { text: 'Cloud roster unavailable: ', reason: cloud.reason }
       // A failed read still draws the last good roster, so say how old it is.
       return cloud.writtenAtMs === null
-        ? { text }
-        : { text, aged: aged(' · roster from ', cloud.writtenAtMs) }
+        ? said
+        : { ...said, aged: aged(' · roster from ', cloud.writtenAtMs) }
     }
     case 'stale':
       return cloud.writtenAtMs === null
@@ -156,7 +158,16 @@ export function AgentsPanel({
         </ToggleGroup>
         {note !== null && (
           <p className="flex min-w-0 text-xl text-muted-foreground">
-            <span className="min-w-0 truncate">{note.text}</span>
+            {note.reason === undefined ? (
+              <span className="min-w-0 truncate">{note.text}</span>
+            ) : (
+              <>
+                <span className="shrink-0 whitespace-pre">{note.text}</span>
+                <span dir="auto" className="min-w-0 truncate">
+                  {note.reason}
+                </span>
+              </>
+            )}
             {note.aged !== undefined && (
               <span className="shrink-0 whitespace-pre">
                 {note.aged.before}

@@ -44,7 +44,9 @@ function Row({ item, children }: { item: PullRequest | GithubIssue; children?: R
         </span>
         <div className="flex shrink-0 gap-2">{children}</div>
       </div>
-      <span className="truncate text-[22px]">{item.title}</span>
+      <span dir="auto" className="truncate text-[22px]">
+        {item.title}
+      </span>
     </li>
   )
 }
