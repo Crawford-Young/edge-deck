@@ -13,7 +13,7 @@ pub struct ParseError;
 #[derive(Deserialize)]
 struct Response {
     data: Option<Data>,
-    errors: Option<Value>,
+    errors: Option<Vec<Value>>,
 }
 
 #[derive(Deserialize)]
@@ -107,7 +107,7 @@ fn nodes<T: DeserializeOwned>(search: Search) -> Result<Vec<T>, ParseError> {
 /// top-level `errors` beside both searches, what arrived is kept as `partial`.
 pub fn parse_snapshot(json: &str) -> Result<Lists, ParseError> {
     let response: Response = serde_json::from_str(json).map_err(|_| ParseError)?;
-    let partial = response.errors.is_some();
+    let partial = response.errors.is_some_and(|errors| !errors.is_empty());
     let data = response.data.ok_or(ParseError)?;
     let (pr_total, issue_total) = (data.prs.issue_count, data.issues.issue_count);
     let prs = nodes::<PrNode>(data.prs)?
@@ -305,6 +305,12 @@ mod tests {
     #[test]
     fn a_full_answer_is_not_partial() {
         assert!(!parse_snapshot(&snapshot(&[], &[])).unwrap().partial);
+    }
+
+    #[test]
+    fn an_empty_errors_list_is_not_partial() {
+        let json = snapshot(&[], &[]).replacen('{', r#"{"errors":[],"#, 1);
+        assert!(!parse_snapshot(&json).unwrap().partial);
     }
 
     #[test]

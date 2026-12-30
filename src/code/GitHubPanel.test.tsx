@@ -135,7 +135,16 @@ describe('GitHubPanel', () => {
     expect(within(region).getByText('2 PRs · 1 issue')).toBeInTheDocument()
   })
 
-  const MISSING = 'Some PRs or issues are missing: GitHub only answered in part.'
+  const MISSING = "Part of GitHub's answer is missing, so PRs, issues or checks may not show."
+
+  it.each<[number, number, string]>([
+    [0, 0, '0+ PRs · 0+ issues'],
+    [1, 1, '1+ PRs · 1+ issues'],
+    [137, 62, '137+ PRs · 62+ issues'],
+  ])('counts a partial answer as at least %i PRs and %i issues', (prTotal, issueTotal, text) => {
+    const region = show({ status: 'ok', partial: true, prTotal, issueTotal })
+    expect(within(region).getByText(text)).toBeInTheDocument()
+  })
 
   it('keeps the rows of a partial answer and says some are missing under them', () => {
     const region = show({ status: 'ok', partial: true, prs: [pr(1, 'One')] })

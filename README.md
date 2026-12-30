@@ -51,7 +51,7 @@ A background thread (`src-tauri/src/github/`) runs the GitHub CLI, so `gh` must 
 - "signed-out": `gh` exits with code 4, asks for `gh auth login`, or reports HTTP 401 (an expired or revoked token) ("Not signed in to GitHub. Run gh auth login.").
 - "error": anything else, such as no network or an unreadable response ("Couldn't reach GitHub. Retrying.").
 
-A partial GraphQL answer (data beside `errors`, as for an organization that requires SAML sign-in; `gh` exits 1 and still prints it) is "ok" with `partial` true: the panel lists what arrived and says "Some PRs or issues are missing: GitHub only answered in part."
+A partial GraphQL answer (data beside `errors`, as for an organization that requires SAML sign-in; `gh` exits 1 and still prints it) is "ok" with `partial` true: the panel lists what arrived, marks both totals as at least ("3+ PRs") and says "Part of GitHub's answer is missing, so PRs, issues or checks may not show."
 
 Every failure is retried on the next tick, so signing in or getting the network back recovers without a restart. Installing `gh` recovers without a restart only for the default install location (`%ProgramFiles%\GitHub CLI`): the app looks for `gh` on the `PATH` it started with, and falls back to that location; `gh` installed elsewhere is found after an app restart. The thread stops when the app exits, which can wait for a `gh` run in flight: on the first refresh that is about 2 x 20 seconds (the login run, then the search run), later about 20 seconds.
 
