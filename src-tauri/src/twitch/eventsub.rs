@@ -28,10 +28,11 @@ pub enum Item {
 pub enum Removal {
     /// The line with this ID.
     Line(String),
-    /// Every line of the chatter with this ID (a ban or timeout).
-    User(String),
-    /// The whole chat.
-    All,
+    /// Every line so far of the chatter `user_id` (a ban or timeout). `id` is
+    /// the message's own, to tell a clear delivered again from a new one.
+    User { id: String, user_id: String },
+    /// The whole chat so far; `id` as for `User`.
+    All { id: String },
 }
 
 /// What one WebSocket text message means.
@@ -48,9 +49,10 @@ pub enum Message {
     Reconnect {
         url: String,
     },
-    /// Twitch dropped a subscription (`authorization_revoked`, `user_removed`,
-    /// `version_removed`).
+    /// Twitch dropped the `subscription` type (`authorization_revoked`,
+    /// `user_removed`, `version_removed`).
     Revocation {
+        subscription: Option<String>,
         status: String,
     },
     /// Unreadable, or nothing the feed shows (e.g. a gifted sub's recipient).
@@ -114,6 +116,7 @@ pub fn parse(text: &str, at_ms: i64) -> Message {
         }
         Some("revocation") => {
             string("/payload/subscription/status").map(|status| Message::Revocation {
+                subscription: string("/payload/subscription/type").map(String::from),
                 status: status.to_string(),
             })
         }
@@ -205,10 +208,11 @@ fn notification(value: &Value, at_ms: i64) -> Option<Item> {
         "channel.chat.message_delete" => Some(Item::Removal(Removal::Line(
             string("message_id")?.to_string(),
         ))),
-        "channel.chat.clear_user_messages" => Some(Item::Removal(Removal::User(
-            string("target_user_id")?.to_string(),
-        ))),
-        "channel.chat.clear" => Some(Item::Removal(Removal::All)),
+        "channel.chat.clear_user_messages" => Some(Item::Removal(Removal::User {
+            user_id: string("target_user_id")?.to_string(),
+            id,
+        })),
+        "channel.chat.clear" => Some(Item::Removal(Removal::All { id })),
         "channel.follow" => item(
             EventKind::Follow,
             string("user_name")?.to_string(),
@@ -339,7 +343,17 @@ mod tests {
         assert_eq!(
             parse(&revocation.to_string(), 0),
             Message::Revocation {
+                subscription: Some("channel.follow".into()),
                 status: "authorization_revoked".into()
+            }
+        );
+        let untyped = json!({"metadata":{"message_type":"revocation"},
+            "payload":{"subscription":{"status":"user_removed"}}});
+        assert_eq!(
+            parse(&untyped.to_string(), 0),
+            Message::Revocation {
+                subscription: None,
+                status: "user_removed".into()
             }
         );
     }
@@ -462,11 +476,16 @@ mod tests {
                 "channel.chat.clear_user_messages",
                 json!({"broadcaster_user_id":"1001","target_user_id":"2002"})
             ),
-            Message::Notification(Item::Removal(Removal::User("2002".into())))
+            Message::Notification(Item::Removal(Removal::User {
+                id: "meta-1".into(),
+                user_id: "2002".into()
+            }))
         );
         assert_eq!(
             removal("channel.chat.clear", json!({"broadcaster_user_id":"1001"})),
-            Message::Notification(Item::Removal(Removal::All))
+            Message::Notification(Item::Removal(Removal::All {
+                id: "meta-1".into()
+            }))
         );
     }
 

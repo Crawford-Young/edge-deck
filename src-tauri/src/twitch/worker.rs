@@ -309,7 +309,8 @@ enum Phase {
     StartDevice,
     Pending(Device),
     SignedIn(Tokens),
-    /// The device flow failed: sign-in starts a new code.
+    /// The device flow failed: sign-in starts a new code. It stays until then
+    /// when no tokens are saved.
     Error(String),
     /// A session or the credential store failed: the saved tokens are kept
     /// and retried, and sign-in retries them at once.
@@ -371,6 +372,17 @@ fn refusal_reason(response: &Response) -> String {
         .ok()
         .and_then(|body| body.get("message")?.as_str().map(String::from))
         .unwrap_or_else(|| format!("HTTP {}", response.status))
+}
+
+/// List a revoked `subscription` with the refused ones, once however often
+/// Twitch says so: it brings nothing more until the next session asks again.
+fn refuse(state: &mut TwitchState, subscription: String, status: &str) {
+    if !state.refused.iter().any(|r| r.subscription == subscription) {
+        state.refused.push(Refusal {
+            subscription,
+            reason: status.replace('_', " "),
+        });
+    }
 }
 
 /// The socket that replaces the current one once that one is read dry.
@@ -570,8 +582,8 @@ impl Worker<'_> {
             ),
             Phase::Pending(device) => self.pending(&device),
             Phase::SignedIn(tokens) => self.signed_in(tokens),
-            Phase::Error(message) => self.retry(Auth::Error { message }),
-            Phase::Unavailable(message) => self.retry(Auth::Unavailable { message }),
+            Phase::Error(message) => self.failed(message),
+            Phase::Unavailable(message) => self.unavailable(message),
             Phase::SignOutFailed(message) => {
                 self.reset(Auth::SignOutFailed { message });
                 match self.shared.wait(None) {
@@ -583,17 +595,43 @@ impl Worker<'_> {
         }
     }
 
-    /// Show `auth` and back off, then retry the saved tokens (or none: signed
-    /// out). Sign-in during a failed device flow starts a new code; during a
-    /// session error it retries the saved tokens at once.
-    fn retry(&mut self, auth: Auth) -> Option<Phase> {
-        let new_code = matches!(auth, Auth::Error { .. });
-        self.set_auth(auth);
+    /// The backoff for one more consecutive error.
+    fn next_backoff(&mut self) -> Duration {
         let delay = backoff(&self.timing, self.failures);
         self.failures = self.failures.saturating_add(1);
+        delay
+    }
+
+    /// Show the failed device flow and back off, then retry the saved tokens (or
+    /// a refused delete). With none saved there is nothing to retry, so the
+    /// reason stays until a command; while the store can't be read there may be
+    /// some, so it stays and the read is retried. Sign-in starts a new code.
+    fn failed(&mut self, message: String) -> Option<Phase> {
+        self.set_auth(Auth::Error { message });
+        let mut delay = Some(self.next_backoff());
+        loop {
+            match self.shared.wait(delay) {
+                Wake::Stop => return None,
+                Wake::Command(Command::SignIn) => return Some(Phase::StartDevice),
+                Wake::Command(Command::SignOut) => return Some(self.sign_out()),
+                Wake::Timeout => {}
+            }
+            let deleting = self.forget.get();
+            delay = match self.saved() {
+                Phase::SignedOut if !deleting => None,
+                Phase::Unavailable(_) => Some(self.next_backoff()),
+                next => return Some(next),
+            };
+        }
+    }
+
+    /// Show the outage and back off, then retry the saved tokens (or none:
+    /// signed out). Sign-in retries them at once.
+    fn unavailable(&mut self, message: String) -> Option<Phase> {
+        self.set_auth(Auth::Unavailable { message });
+        let delay = self.next_backoff();
         match self.shared.wait(Some(delay)) {
             Wake::Stop => None,
-            Wake::Command(Command::SignIn) if new_code => Some(Phase::StartDevice),
             Wake::Command(Command::SignOut) => Some(self.sign_out()),
             Wake::Command(Command::SignIn) | Wake::Timeout => Some(self.saved()),
         }
@@ -941,12 +979,19 @@ impl Worker<'_> {
                             Err(message) => return Some(Phase::Unavailable(message)),
                         }
                     }
-                    EventSub::Revocation { status } if status == "authorization_revoked" => {
+                    EventSub::Revocation { status, .. } if status == "authorization_revoked" => {
                         if let Err(fail) = self.refresh(&mut tokens) {
                             return Some(fail.into());
                         }
                         break;
                     }
+                    // Only this subscription is gone, and for this session.
+                    EventSub::Revocation {
+                        subscription: Some(subscription),
+                        status,
+                    } => self
+                        .shared
+                        .update(|state| refuse(state, subscription, &status), self.sink),
                     EventSub::Revocation { .. } | EventSub::Keepalive | EventSub::Ignored => {}
                 }
             }
@@ -955,8 +1000,7 @@ impl Worker<'_> {
             if subscribed_at.is_some_and(|at| at.elapsed() >= self.timing.stable_after) {
                 self.failures = 0;
             } else {
-                let delay = backoff(&self.timing, self.failures);
-                self.failures = self.failures.saturating_add(1);
+                let delay = self.next_backoff();
                 self.set_auth(Auth::Unavailable {
                     message: "the EventSub session ended early".into(),
                 });
@@ -1415,7 +1459,7 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_device_request_is_an_error_then_signed_out() {
+    fn a_failed_device_request_with_nothing_saved_stays_an_error() {
         let rig = Rig::start(Some("synthetic-client"), None, fast());
         rig.http.fail(DEVICE_URL, "synthetic network down");
         rig.twitch.sign_in();
@@ -1426,7 +1470,9 @@ mod tests {
                 message: "synthetic network down".into()
             }
         );
-        rig.until_auth(&Auth::SignedOut);
+        // `fast` retries within milliseconds, but there are no tokens to retry.
+        rig.assert_quiet();
+        assert_eq!(rig.twitch.current().auth, error.auth);
     }
 
     #[test]
@@ -2178,6 +2224,84 @@ mod tests {
         });
     }
 
+    /// Signed out, then approved on Twitch while the store refuses saves only:
+    /// the failed sign-in, with nothing saved.
+    fn refused_save() -> (Rig, Auth) {
+        let rig = Rig::start(Some("synthetic-client"), None, fast());
+        rig.http.reply(DEVICE_URL, 200, DEVICE);
+        rig.http.reply(DEVICE_GRANT, 200, &token_body(1));
+        rig.store.fail_saves(Some("synthetic store full"));
+        rig.twitch.sign_in();
+        let failed = Auth::Error {
+            message: "synthetic store full".into(),
+        };
+        rig.until_auth(&failed);
+        (rig, failed)
+    }
+
+    #[test]
+    fn a_failed_sign_in_with_nothing_saved_stays_until_a_new_try() {
+        let (rig, failed) = refused_save();
+        rig.assert_quiet();
+        assert_eq!(rig.twitch.current().auth, failed);
+
+        rig.http.reply(VALIDATE_URL, 200, USER);
+        rig.http.reply(STREAMS_URL, 200, OFFLINE);
+        rig.http.reply(SUBSCRIPTIONS_URL, 202, "{}");
+        rig.store.fail_saves(None);
+        rig.twitch.sign_in();
+        rig.until_auth(&pending());
+        rig.until_auth(&signed_in());
+        assert_eq!(rig.store.tokens(), Some(tokens(1)));
+    }
+
+    #[test]
+    fn sign_out_clears_a_failed_sign_in_that_stays() {
+        let (rig, _) = refused_save();
+        rig.assert_quiet();
+        rig.twitch.sign_out();
+        rig.until_auth(&Auth::SignedOut);
+    }
+
+    #[test]
+    fn a_failed_sign_in_with_tokens_saved_goes_back_to_them() {
+        let rig = Rig::start(Some("synthetic-client"), None, fast());
+        rig.http.fail(DEVICE_URL, "synthetic network down");
+        rig.http.reply(VALIDATE_URL, 200, USER);
+        rig.http.reply(STREAMS_URL, 200, OFFLINE);
+        rig.http.reply(SUBSCRIPTIONS_URL, 202, "{}");
+        rig.store.save(&tokens(1)).unwrap();
+        rig.twitch.sign_in();
+        rig.until_auth(&Auth::Error {
+            message: "synthetic network down".into(),
+        });
+        rig.until_auth(&signed_in());
+        assert_eq!(rig.store.tokens(), Some(tokens(1)));
+    }
+
+    #[test]
+    fn a_failed_sign_in_stays_while_the_store_cannot_be_read_and_is_retried() {
+        let rig = Rig::start(Some("synthetic-client"), None, fast());
+        rig.http.reply(DEVICE_URL, 200, DEVICE);
+        rig.http.reply(DEVICE_GRANT, 200, &token_body(2));
+        rig.http.reply(VALIDATE_URL, 200, USER);
+        rig.http.reply(STREAMS_URL, 200, OFFLINE);
+        rig.http.reply(SUBSCRIPTIONS_URL, 202, "{}");
+        rig.store.save(&tokens(1)).unwrap();
+        rig.store.fail(Some("synthetic store locked"));
+        rig.twitch.sign_in();
+        let failed = Auth::Error {
+            message: "synthetic store locked".into(),
+        };
+        rig.until_auth(&failed);
+        // Whether tokens are saved is unknown, so it never claims they are.
+        rig.assert_quiet();
+        assert_eq!(rig.twitch.current().auth, failed);
+        rig.store.fail(None);
+        rig.until_auth(&signed_in());
+        assert_eq!(rig.store.tokens(), Some(tokens(1)));
+    }
+
     #[test]
     fn chat_and_events_join_the_state_and_viewers_follow_the_stream() {
         let timing = Timing {
@@ -2472,6 +2596,46 @@ mod tests {
         conn.send(chat_line("chat-6", "2002"));
         let state = rig.until("chat after the clear", |s| !s.chat.is_empty());
         assert_eq!(chat_ids(&state), ["chat-6"]);
+    }
+
+    #[test]
+    fn a_clear_delivered_again_spares_the_lines_sent_after_it() {
+        for (kind, event) in [
+            ("channel.chat.clear", json!({"broadcaster_user_id":"1001"})),
+            (
+                "channel.chat.clear_user_messages",
+                json!({"broadcaster_user_id":"1001","target_user_id":"2002"}),
+            ),
+        ] {
+            let rig = Rig::signed_in(fast());
+            let conn = rig.welcome("synthetic-session");
+            let clear = |id: &str| notification(id, kind, event.clone());
+            conn.send(chat_line("chat-1", "2002"));
+            rig.until("the line", |s| s.chat.len() == 1);
+            conn.send(clear("m1"));
+            rig.until("the clear", |s| s.chat.is_empty());
+            conn.send(chat_line("chat-2", "2002"));
+            conn.send(clear("m1"));
+            conn.send(chat_line("chat-3", "2002"));
+            let state = rig.until("the last line", |s| {
+                s.chat.last().is_some_and(|line| line.id == "chat-3")
+            });
+            assert_eq!(chat_ids(&state), ["chat-2", "chat-3"], "{kind}");
+
+            // Nor after an outage, which keeps the chat.
+            drop(conn);
+            let conn = rig.welcome("synthetic-session-2");
+            conn.send(clear("m1"));
+            conn.send(chat_line("chat-4", "2002"));
+            let state = rig.until("a line after the outage", |s| {
+                s.chat.last().is_some_and(|line| line.id == "chat-4")
+            });
+            assert_eq!(chat_ids(&state), ["chat-2", "chat-3", "chat-4"], "{kind}");
+
+            // A new clear still applies.
+            conn.send(clear("m2"));
+            rig.until("the new clear", |s| s.chat.is_empty());
+        }
     }
 
     #[test]
@@ -3382,6 +3546,56 @@ mod tests {
         assert_eq!(rig.store.tokens(), Some(tokens(2)));
     }
 
+    fn revocation(kind: &str, status: &str) -> String {
+        json!({"metadata":{"message_type":"revocation","subscription_type":kind},
+            "payload":{"subscription":{"type":kind,"status":status}}})
+        .to_string()
+    }
+
+    #[test]
+    fn a_revoked_subscription_is_named_as_refused_and_the_session_goes_on() {
+        // A long second: the keepalive cannot lapse during the quiet wait.
+        let rig = Rig::signed_in(Timing {
+            second: Duration::from_secs(1),
+            ..fast()
+        });
+        rig.http.set(SUBSCRIPTIONS_URL, 202, "{}");
+        rig.http
+            .reply(SUBSCRIPTIONS_URL, 403, r#"{"message":"missing scope"}"#);
+        rig.http.reply(SUBSCRIPTIONS_URL, 202, "{}");
+        let conn = rig.welcome("synthetic-session");
+        rig.until("the refused subscribe", |s| s.refused.len() == 1);
+        rig.until_requests(SUBSCRIPTIONS_URL, SUBS);
+
+        conn.send(revocation("channel.follow", "version_removed"));
+        let state = rig.until("the revocation", |s| s.refused.len() == 2);
+        let refused = [
+            Refusal {
+                subscription: "channel.chat.message_delete".into(),
+                reason: "missing scope".into(),
+            },
+            Refusal {
+                subscription: "channel.follow".into(),
+                reason: "version removed".into(),
+            },
+        ];
+        assert_eq!(state.refused, refused);
+        assert_eq!(state.auth, signed_in());
+
+        // Delivered again: still one line a feed.
+        conn.send(revocation("channel.follow", "version_removed"));
+        conn.send(revocation("channel.chat.message_delete", "user_removed"));
+        conn.send(chat_line("chat-1", "2002"));
+        let state = rig.until("chat", |s| s.chat.len() == 1);
+        assert_eq!(state.refused, refused);
+        assert_eq!(rig.http.count(REFRESH), 0);
+
+        // A fresh session subscribes again, so Twitch says anew what it refuses.
+        drop(conn);
+        rig.welcome("synthetic-session-2");
+        rig.until("no refusals", |s| s.refused.is_empty());
+    }
+
     #[test]
     fn hourly_validation_signs_out_a_revoked_token() {
         let rig = Rig::signed_in(Timing {
@@ -3944,7 +4158,8 @@ mod tests {
 
     #[test]
     fn stop_interrupts_each_wait() {
-        // Signed out, pending, an unavailable backoff and a refused sign-out all wake on stop.
+        // Signed out, pending, an unavailable backoff, a refused sign-out and a
+        // failed sign-in with nothing to retry all wake on stop.
         let signed_out = Rig::start(Some("synthetic-client"), None, Timing::default());
         let refused = Rig::start(Some("synthetic-client"), None, Timing::default());
         refused.http.reply(DEVICE_URL, 200, DEVICE);
@@ -3962,7 +4177,9 @@ mod tests {
             matches!(s.auth, Auth::Unavailable { .. })
         });
         let not_configured = Rig::start(None, None, Timing::default());
-        for rig in [signed_out, waiting, failing, refused, not_configured] {
+        let (held, _) = refused_save();
+        held.assert_quiet();
+        for rig in [signed_out, waiting, failing, refused, not_configured, held] {
             let began = Instant::now();
             drop(rig.twitch);
             assert!(
