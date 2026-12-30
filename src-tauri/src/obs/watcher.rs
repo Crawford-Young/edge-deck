@@ -991,6 +991,28 @@ mod tests {
     }
 
     #[test]
+    fn a_read_that_fails_for_another_reason_is_redone_too() {
+        for kind in ["GetSceneList", "GetSpecialInputs", "GetInputMute"] {
+            let obs = FakeObs::new();
+            let (_watcher, rx, _config) = start(Some(Settings::new(obs.port, None)), watchful());
+            let mut c = obs.accept();
+            let mut failed = false;
+            let mut once = |c: &mut Client, request: &Value| {
+                if request["d"]["requestType"] == kind && !failed {
+                    failed = true;
+                    fake::fail(c, request, 205);
+                } else {
+                    answer(c, request);
+                }
+            };
+            for request in handshake(&mut c, &rx) {
+                once(&mut c, &request);
+            }
+            serve_until_read(&mut c, &rx, once);
+        }
+    }
+
+    #[test]
     fn commands_reach_obs_only_while_connected() {
         let obs = FakeObs::new();
         let (watcher, rx, _config) = start(Some(Settings::new(obs.port, None)), fast());

@@ -33,7 +33,10 @@ const ACTIVE_SCENE = `border-accent bg-accent-subtle text-accent-subtle-foregrou
 const MUTED_LIVE = `border-warning bg-warning text-warning-foreground hover:bg-warning hover:text-warning-foreground ${FORCED_FILL}`
 
 const NOT_CONNECTED: Record<Exclude<ObsConnection, 'connected'>, [string, string]> = {
-  off: ["OBS isn't running", 'It connects on its own once OBS opens with its WebSocket server on.'],
+  off: [
+    'No answer from OBS',
+    'It may be closed or frozen. It connects on its own once OBS answers, with its WebSocket server on.',
+  ],
   'no-settings': [
     'No link to OBS',
     "Its WebSocket settings are off or can't be read. Turn the server on in Tools > WebSocket Server Settings.",

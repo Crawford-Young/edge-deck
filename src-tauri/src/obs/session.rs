@@ -84,7 +84,7 @@ pub fn run(
     // When the oldest sample OBS has sent nothing since went out. Not the time
     // it was last heard: a system sleep makes that old with nothing owed.
     let mut owed_since: Option<Instant> = None;
-    // OBS was not ready for a read: redo them all with the next sample.
+    // A read failed: redo them all with the next sample.
     let mut reread = false;
     loop {
         if stop() {
@@ -140,7 +140,7 @@ pub fn run(
                     // News before Identified is not trusted.
                     (_, None) => Vec::new(),
                     (_, Some(model)) => {
-                        reread |= incoming == Incoming::NotReady;
+                        reread |= incoming == Incoming::ReadFailed;
                         model.apply(&incoming, now_ms);
                         report(Update::State(Box::new(model.report()), model.stop()));
                         protocol::follow_ups(&incoming)
