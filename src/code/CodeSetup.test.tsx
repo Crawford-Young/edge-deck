@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { focusTerminal, openUrl, type CodeSnapshot, type GithubState } from '../api'
 import { CodeSetup } from './CodeSetup'
@@ -85,6 +85,30 @@ describe('CodeSetup', () => {
     expect(within(needs).getByText('Nothing needs you')).toBeInTheDocument()
     expect(within(needs).getByText('0')).toBeInTheDocument()
     expect(screen.queryByText(/not read/)).toBeNull()
+  })
+
+  it('says how old the data is after a later read fails, until a good read', () => {
+    const aged = (_: string, el: Element | null) =>
+      el?.tagName === 'P' && el.textContent === 'Showing data read 2m 05s ago'
+    const view = render(<CodeSetup snapshot={snapshot()} readAtMs={NOW} />)
+    expect(screen.queryByText(/Showing data/)).toBeNull()
+
+    act(() => vi.advanceTimersByTime(125_000))
+    view.rerender(<CodeSetup snapshot={snapshot()} readAtMs={NOW} error="store locked" />)
+    expect(screen.getByText(aged)).toBeInTheDocument()
+    // Outside the alert, or a screen reader would repeat it every second.
+    expect(screen.getByRole('alert')).toHaveTextContent(/^store locked$/)
+    act(() => vi.advanceTimersByTime(1_000))
+    expect(screen.getByText('2m 06s')).toHaveClass('font-mono', 'tabular-nums')
+
+    view.rerender(<CodeSetup snapshot={snapshot()} readAtMs={Date.now()} />)
+    expect(screen.queryByText(/Showing data/)).toBeNull()
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+
+  it('gives no data age when there is no data to age', () => {
+    render(<CodeSetup snapshot={null} readAtMs={NOW} error="store locked" />)
+    expect(screen.queryByText(/Showing data/)).toBeNull()
   })
 
   it('recovers the counts when a good read follows a roster that was never read', () => {
