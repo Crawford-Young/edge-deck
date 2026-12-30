@@ -152,7 +152,7 @@ describe('StreamSetup', () => {
         programScene: null,
       }),
     )
-    expect(screen.getByText("OBS isn't running")).toBeInTheDocument()
+    expect(screen.getByText('No answer from OBS')).toBeInTheDocument()
     act(() => twitchEvent({ ...twitch, auth: { status: 'signed-out' } }))
     expect(screen.getAllByRole('button', { name: 'Sign in to Twitch' })).toHaveLength(2)
     act(() => obsEvent(obs))

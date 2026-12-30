@@ -101,7 +101,7 @@ describe('ObsPanel', () => {
   })
 
   it.each<[ObsConnection, RegExp]>([
-    ['off', /OBS isn't running/],
+    ['off', /No answer from OBS/],
     ['no-settings', /No link to OBS/],
     ['auth-failed', /OBS refused the password/],
     ['connecting', /Connecting to OBS/],
@@ -111,9 +111,16 @@ describe('ObsPanel', () => {
     expect(within(region).queryAllByRole('button')).toEqual([])
   })
 
+  // "off" also follows an OBS that holds the socket open and never answers.
+  it('does not claim OBS is closed when it only went unanswered', () => {
+    const { region } = show(idle('off'))
+    expect(within(region).queryByText(/isn't running/)).toBeNull()
+    expect(within(region).getByText(/closed or frozen/)).toBeInTheDocument()
+  })
+
   it('does not claim OBS is closed when its settings are what failed', () => {
     const { region } = show(idle('no-settings'))
-    expect(within(region).queryByText(/isn't running/)).toBeNull()
+    expect(within(region).queryByText(/No answer|closed or frozen/)).toBeNull()
     expect(within(region).getByText(/WebSocket Server Settings/)).toBeInTheDocument()
   })
 
@@ -131,7 +138,7 @@ describe('ObsPanel', () => {
       const { region } = show({ ...idle(connection), streaming: true })
       expect(within(region).getByText('Lost OBS, was live')).toBeInTheDocument()
       expect(within(region).getByText(/reconnects on its own/i)).toBeInTheDocument()
-      expect(within(region).queryByText(/isn't running|Connecting to OBS|No link/)).toBeNull()
+      expect(within(region).queryByText(/No answer|Connecting to OBS|No link/)).toBeNull()
       // "Live" would claim more than is known.
       expect(within(region).queryByText('Live')).toBeNull()
       expect(within(region).queryAllByRole('button')).toEqual([])

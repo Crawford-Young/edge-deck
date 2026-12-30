@@ -119,8 +119,9 @@ pub enum Incoming {
         output: Option<Output>,
         message: String,
     },
-    /// OBS answered one of the watcher's own reads with `NotReady`.
-    NotReady,
+    /// One of the watcher's own reads failed and has to be asked again: any read
+    /// OBS was not ready for, or one that no health sample repeats.
+    ReadFailed,
     /// Anything else, including other failed reads and malformed text.
     Ignored,
 }
@@ -224,6 +225,11 @@ fn command_reply(kind: &str, status: &Value) -> Option<Incoming> {
     })
 }
 
+/// A read the health sample does not repeat, so a failed one is lost unless redone.
+fn read_only_once(kind: &str) -> bool {
+    matches!(kind, "GetSceneList" | "GetSpecialInputs" | "GetInputMute")
+}
+
 fn parse_response(kind: &str, id: &str, data: &Value) -> Incoming {
     match kind {
         "GetSceneList" => Incoming::SceneList {
@@ -299,7 +305,7 @@ pub fn parse_incoming(text: &str) -> Incoming {
                     d["requestId"].as_str().unwrap_or(""),
                     &d["responseData"],
                 ),
-                None if status["code"] == NOT_READY => Incoming::NotReady,
+                None if status["code"] == NOT_READY || read_only_once(kind) => Incoming::ReadFailed,
                 None => Incoming::Ignored,
             }
         }
@@ -838,7 +844,7 @@ mod tests {
     }
 
     #[test]
-    fn a_read_obs_is_not_ready_for_is_told_apart_from_other_failures() {
+    fn a_failed_read_that_needs_asking_again_is_told_apart() {
         for kind in [
             "GetSceneList",
             "GetSpecialInputs",
@@ -848,8 +854,23 @@ mod tests {
             "GetStats",
         ] {
             let failed = |code: u64| reply(kind, json!({"result":false,"code":code}));
-            assert_eq!(failed(207), Incoming::NotReady, "{kind}");
-            assert_eq!(failed(600), Incoming::Ignored, "{kind}");
+            assert_eq!(failed(207), Incoming::ReadFailed, "{kind}");
+        }
+        // Nothing else asks for these again, whatever the failure was.
+        for kind in ["GetSceneList", "GetSpecialInputs", "GetInputMute"] {
+            assert_eq!(
+                reply(kind, json!({"result":false,"code":600})),
+                Incoming::ReadFailed,
+                "{kind}"
+            );
+        }
+        // These are asked for again with every sample.
+        for kind in ["GetStreamStatus", "GetRecordStatus", "GetStats"] {
+            assert_eq!(
+                reply(kind, json!({"result":false,"code":600})),
+                Incoming::Ignored,
+                "{kind}"
+            );
         }
     }
 
@@ -1063,7 +1084,7 @@ mod tests {
             Incoming::Reconnecting,
             Incoming::Recording(true),
             Incoming::RecordStatus(true),
-            Incoming::NotReady,
+            Incoming::ReadFailed,
             Incoming::Muted {
                 input: "Mic Placeholder".into(),
                 muted: false,

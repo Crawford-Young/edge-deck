@@ -104,11 +104,16 @@ pub fn respond(client: &mut Client, request: &Value, data: Value) {
 /// OBS answering `request` with `NotReady`: it is starting up or swapping its
 /// scene collection.
 pub fn not_ready(client: &mut Client, request: &Value) {
+    fail(client, request, 207);
+}
+
+/// OBS refusing `request` with `RequestStatus` `code`.
+pub fn fail(client: &mut Client, request: &Value, code: u64) {
     send(
         client,
         json!({"op":7,"d":{"requestType":request["d"]["requestType"],
             "requestId":request["d"]["requestId"],
-            "requestStatus":{"result":false,"code":207}}}),
+            "requestStatus":{"result":false,"code":code}}}),
     );
 }
 
