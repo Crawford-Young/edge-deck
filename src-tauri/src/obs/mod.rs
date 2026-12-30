@@ -30,10 +30,14 @@ pub const STALLED_AFTER_MS: u64 = 3000;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Connection {
-    /// OBS closed, its WebSocket server disabled, or its settings file missing.
+    /// OBS closed or not answering, or its settings file missing.
     #[default]
     Off,
-    /// A socket is open and the Hello/Identify handshake is in progress.
+    /// OBS's settings can't be used (server off, or the file empty, damaged or
+    /// unreadable), so OBS may well be running.
+    NoSettings,
+    /// A socket is open and the Hello/Identify handshake is in progress, or a
+    /// stream carried as live has not been heard of since.
     Connecting,
     /// Identified; the rest of the state is live.
     Connected,
@@ -104,8 +108,8 @@ pub struct Health {
 pub struct ObsState {
     pub connection: Connection,
     /// OBS's stream output is live, reconnecting included. When the link to OBS
-    /// drops this keeps its last value until OBS itself answers again, so a live
-    /// stream is never reported as ended on a guess.
+    /// drops this keeps its last value until OBS itself says whether it is
+    /// streaming, so a live stream is never reported as ended on a guess.
     pub streaming: bool,
     /// The stream ended without a stop from the panel or from OBS itself. Holds,
     /// whatever the connection does, until it is dismissed or a stream is live.
@@ -172,6 +176,7 @@ mod tests {
     fn connection_values_keep_the_webview_spelling() {
         let cases = [
             (Connection::Off, "off"),
+            (Connection::NoSettings, "no-settings"),
             (Connection::Connecting, "connecting"),
             (Connection::Connected, "connected"),
             (Connection::AuthFailed, "auth-failed"),

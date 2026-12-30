@@ -34,6 +34,10 @@ const MUTED_LIVE = `border-warning bg-warning text-warning-foreground hover:bg-w
 
 const NOT_CONNECTED: Record<Exclude<ObsConnection, 'connected'>, [string, string]> = {
   off: ["OBS isn't running", 'It connects on its own once OBS opens with its WebSocket server on.'],
+  'no-settings': [
+    'No link to OBS',
+    "Its WebSocket settings are off or can't be read. Turn the server on in Tools > WebSocket Server Settings.",
+  ],
   'auth-failed': [
     'OBS refused the password',
     'Check Tools > WebSocket Server Settings in OBS. It tries again on its own.',

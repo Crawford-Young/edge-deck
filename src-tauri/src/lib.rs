@@ -262,7 +262,10 @@ fn manage_code_engine(app: &tauri::App, sole: Result<(), String>) {
 fn start_obs_watcher(app: &tauri::App) {
     let handle = app.handle().clone();
     let watcher = Watcher::spawn(
-        || obs::default_config_path().and_then(|path| obs::read_config(&path)),
+        || {
+            obs::default_config_path()
+                .map_or(Err(obs::Connection::Off), |path| obs::read_config(&path))
+        },
         move |state| {
             let _ = handle.emit("obs-state", state);
         },

@@ -74,6 +74,9 @@ pub struct Model {
     /// OBS is stopping, which a Stream Delay can make take minutes.
     stream_due: Option<u64>,
     record_due: Option<u64>,
+    /// The stream was carried over as live and this connection has not heard of
+    /// it yet, so it reads as the lost link did.
+    unheard: bool,
     /// OBS is shutting down: its outputs are over for this connection.
     exiting: bool,
     /// OBS reports the end alone, so what led to it is remembered here.
@@ -96,6 +99,18 @@ fn special(name: Option<&String>, known: Option<&Input>) -> Option<Input> {
     })
 }
 
+/// Whether `incoming` says if the stream is up. STARTING does not: nothing is yet.
+fn speaks_of_the_stream(incoming: &Incoming) -> bool {
+    matches!(
+        incoming,
+        Incoming::Streaming(_)
+            | Incoming::Reconnecting
+            | Incoming::StreamStatus(_)
+            | Incoming::Pending(Output::Stream, Pending::Stopping)
+            | Incoming::Exiting
+    )
+}
+
 fn set_muted(slot: &mut Option<Input>, input: &str, muted: bool) {
     if let Some(slot) = slot.as_mut().filter(|slot| slot.name == input) {
         slot.muted = muted;
@@ -103,7 +118,8 @@ fn set_muted(slot: &mut Option<Input>, input: &str, muted: bool) {
 }
 
 impl Model {
-    /// Identified, nothing read yet. `streaming` is what OBS last reported.
+    /// Identified, nothing read yet. `streaming` is what OBS last reported;
+    /// while true, `report` says "connecting" until OBS speaks of the stream.
     pub fn connected(streaming: bool) -> Self {
         Self {
             state: ObsState {
@@ -116,6 +132,7 @@ impl Model {
             zero_since_ms: None,
             stream_due: None,
             record_due: None,
+            unheard: streaming,
             exiting: false,
             stop: None,
             ended: false,
@@ -156,6 +173,12 @@ impl Model {
     /// The state to publish. A drop shows in one report only: whoever publishes
     /// it holds the alarm, so a dismissed one is not raised again.
     pub fn report(&mut self) -> ObsState {
+        if self.unheard {
+            return ObsState {
+                streaming: true,
+                ..ObsState::only(Connection::Connecting)
+            };
+        }
         let state = self.state.clone();
         self.state.stream_dropped = false;
         state
@@ -244,6 +267,7 @@ impl Model {
     }
 
     fn update(&mut self, incoming: &Incoming, now_ms: u64) {
+        self.unheard &= !speaks_of_the_stream(incoming);
         let state = &mut self.state;
         match incoming {
             Incoming::Exiting => {
@@ -1369,5 +1393,61 @@ mod tests {
         model.apply(&Incoming::Exiting, 0);
         model.apply(&Incoming::RecordStatus(true), 0);
         assert!(!model.state().recording);
+    }
+
+    /// What a connection that began with the stream carried as live publishes
+    /// after `message`.
+    fn after_carried_live(message: Incoming) -> ObsState {
+        let mut model = Model::connected(true);
+        model.apply(&message, 0);
+        model.report()
+    }
+
+    #[test]
+    fn a_carried_stream_reads_as_still_connecting_until_obs_speaks_of_it() {
+        let unheard = ObsState {
+            streaming: true,
+            ..ObsState::only(Connection::Connecting)
+        };
+        assert_eq!(Model::connected(true).report(), unheard);
+        for message in [
+            stats(1.0, 1.0, 0.0, 0.0),
+            Incoming::SceneList {
+                scenes: vec!["Scene One".into()],
+                program: None,
+            },
+            Incoming::Recording(true),
+            Incoming::RecordStatus(true),
+            Incoming::NotReady,
+            // Not up yet, so no word that the carried stream is.
+            Incoming::Pending(Output::Stream, Pending::Starting),
+            Incoming::Pending(Output::Record, Pending::Stopping),
+        ] {
+            assert_eq!(after_carried_live(message.clone()), unheard, "{message:?}");
+        }
+    }
+
+    #[test]
+    fn any_word_on_the_stream_ends_the_wait() {
+        for message in [
+            live(0.0, 0.0, 0.0, 0.0),
+            Incoming::StreamStatus(StreamStatus::default()),
+            Incoming::Streaming(true),
+            Incoming::Streaming(false),
+            Incoming::Reconnecting,
+            Incoming::Pending(Output::Stream, Pending::Stopping),
+            Incoming::Exiting,
+        ] {
+            let state = after_carried_live(message.clone());
+            assert_eq!(state.connection, Connection::Connected, "{message:?}");
+        }
+    }
+
+    #[test]
+    fn what_was_read_while_waiting_shows_once_the_stream_is_heard() {
+        let mut model = Model::connected(true);
+        model.apply(&Incoming::RecordStatus(true), 0);
+        model.apply(&live(0.0, 0.0, 0.0, 0.0), 0);
+        assert!(model.report().recording);
     }
 }
