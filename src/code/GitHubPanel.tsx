@@ -51,11 +51,11 @@ function Row({ item, children }: { item: PullRequest | GithubIssue; children?: R
 
 /** Open PRs with their checks, then in-progress issues, from the GitHub refresher. */
 export function GitHubPanel() {
-  const { status, prs, issues } = useGithub()
+  const { status, prs, issues, prTotal, issueTotal } = useGithub()
   const listed = status === 'ok' && prs.length + issues.length > 0
   const count = status === 'ok' && (
     <span className="font-mono tabular-nums normal-case">
-      {`${plural(prs.length, 'PR', 'PRs')} · ${plural(issues.length, 'issue', 'issues')}`}
+      {`${plural(prTotal, 'PR', 'PRs')} · ${plural(issueTotal, 'issue', 'issues')}`}
     </span>
   )
   return (

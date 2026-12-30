@@ -4,7 +4,7 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
 
-use super::{Checks, GithubStatus, Issue, PullRequest};
+use super::{Checks, GithubStatus, Issue, Lists, PullRequest};
 
 /// The GraphQL response could not be used.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -24,7 +24,9 @@ struct Data {
 
 /// Search results are a union; nodes of the other type arrive as `{}`.
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct Search {
+    issue_count: u64,
     nodes: Vec<Option<Map<String, Value>>>,
 }
 
@@ -99,13 +101,14 @@ fn nodes<T: DeserializeOwned>(search: Search) -> Result<Vec<T>, ParseError> {
         .collect()
 }
 
-/// Parse `{"data":{"prs":{"nodes":[..]},"issues":{"nodes":[..]}}}`.
-pub fn parse_snapshot(json: &str) -> Result<(Vec<PullRequest>, Vec<Issue>), ParseError> {
+/// Parse `{"data":{"prs":{"issueCount":n,"nodes":[..]},"issues":{..}}}`.
+pub fn parse_snapshot(json: &str) -> Result<Lists, ParseError> {
     let response: Response = serde_json::from_str(json).map_err(|_| ParseError)?;
     if response.errors.is_some() {
         return Err(ParseError);
     }
     let data = response.data.ok_or(ParseError)?;
+    let (pr_total, issue_total) = (data.prs.issue_count, data.issues.issue_count);
     let prs = nodes::<PrNode>(data.prs)?
         .into_iter()
         .map(|node| PullRequest {
@@ -126,7 +129,12 @@ pub fn parse_snapshot(json: &str) -> Result<(Vec<PullRequest>, Vec<Issue>), Pars
             url: node.url,
         })
         .collect();
-    Ok((prs, issues))
+    Ok(Lists {
+        prs,
+        issues,
+        pr_total,
+        issue_total,
+    })
 }
 
 /// Map a failed `gh` run to the status the panel shows.
@@ -137,7 +145,11 @@ pub fn classify_failure(
 ) -> GithubStatus {
     if spawn_not_found {
         GithubStatus::GhMissing
-    } else if exit_code == Some(4) || stderr.contains("gh auth login") {
+    } else if exit_code == Some(4)
+        || stderr.contains("gh auth login")
+        // An expired or revoked token: `gh api` gives no login hint.
+        || stderr.contains("(HTTP 401)")
+    {
         GithubStatus::SignedOut
     } else {
         GithubStatus::Error
@@ -161,8 +173,10 @@ mod tests {
 
     fn snapshot(prs: &[String], issues: &[String]) -> String {
         format!(
-            r#"{{"data":{{"prs":{{"nodes":[{}]}},"issues":{{"nodes":[{}]}}}}}}"#,
+            r#"{{"data":{{"prs":{{"issueCount":{},"nodes":[{}]}},"issues":{{"issueCount":{},"nodes":[{}]}}}}}}"#,
+            prs.len(),
             prs.join(","),
+            issues.len(),
             issues.join(",")
         )
     }
@@ -175,14 +189,14 @@ mod tests {
 
     fn checks_of(state: &str) -> Checks {
         let json = snapshot(&[pr_node(1, "octo/widgets", &rollup(state))], &[]);
-        parse_snapshot(&json).unwrap().0[0].checks
+        parse_snapshot(&json).unwrap().prs[0].checks
     }
 
     #[test]
     fn maps_every_field_of_a_pr_and_an_issue() {
         let pr = r#"{"number":42,"title":"Add a gizmo","url":"https://example.test/octo/widgets/pull/42","isDraft":true,"repository":{"nameWithOwner":"octo/widgets"},"commits":{"nodes":[{"commit":{"statusCheckRollup":{"state":"SUCCESS"}}}]}}"#;
         let json = snapshot(&[pr.to_string()], &[issue_node(9, "octo/gadgets")]);
-        let (prs, issues) = parse_snapshot(&json).unwrap();
+        let Lists { prs, issues, .. } = parse_snapshot(&json).unwrap();
         assert_eq!(
             prs,
             vec![PullRequest {
@@ -217,10 +231,10 @@ mod tests {
     #[test]
     fn null_rollup_and_empty_commits_are_none() {
         let json = snapshot(&[pr_node(1, "octo/widgets", "null")], &[]);
-        assert_eq!(parse_snapshot(&json).unwrap().0[0].checks, Checks::None);
+        assert_eq!(parse_snapshot(&json).unwrap().prs[0].checks, Checks::None);
         let no_commits = r#"{"number":2,"title":"t","url":"u","isDraft":false,"repository":{"nameWithOwner":"octo/widgets"},"commits":{"nodes":[]}}"#;
         let json = snapshot(&[no_commits.to_string()], &[]);
-        assert_eq!(parse_snapshot(&json).unwrap().0[0].checks, Checks::None);
+        assert_eq!(parse_snapshot(&json).unwrap().prs[0].checks, Checks::None);
     }
 
     #[test]
@@ -237,7 +251,7 @@ mod tests {
                 issue_node(2, "octo/gadgets"),
             ],
         );
-        let (prs, issues) = parse_snapshot(&json).unwrap();
+        let Lists { prs, issues, .. } = parse_snapshot(&json).unwrap();
         assert_eq!(prs.iter().map(|p| p.number).collect::<Vec<_>>(), [3, 1]);
         assert_eq!(issues.iter().map(|i| i.number).collect::<Vec<_>>(), [8, 2]);
     }
@@ -245,7 +259,7 @@ mod tests {
     #[test]
     fn an_issue_in_an_org_repo_parses_with_its_owner() {
         let json = snapshot(&[], &[issue_node(7, "example-org/shared-tools")]);
-        let (_, issues) = parse_snapshot(&json).unwrap();
+        let Lists { issues, .. } = parse_snapshot(&json).unwrap();
         assert_eq!(issues.len(), 1);
         assert_eq!(issues[0].number, 7);
         assert_eq!(issues[0].repo, "example-org/shared-tools");
@@ -253,15 +267,31 @@ mod tests {
 
     #[test]
     fn empty_result_is_ok_and_empty() {
-        let (prs, issues) = parse_snapshot(&snapshot(&[], &[])).unwrap();
+        let Lists { prs, issues, .. } = parse_snapshot(&snapshot(&[], &[])).unwrap();
         assert!(prs.is_empty());
         assert!(issues.is_empty());
     }
 
     #[test]
+    fn the_totals_are_the_search_counts_not_the_lengths_of_the_lists() {
+        let json = format!(
+            r#"{{"data":{{"prs":{{"issueCount":137,"nodes":[{}]}},"issues":{{"issueCount":62,"nodes":[]}}}}}}"#,
+            pr_node(1, "octo/widgets", "null")
+        );
+        let lists = parse_snapshot(&json).unwrap();
+        assert_eq!((lists.pr_total, lists.prs.len()), (137, 1));
+        assert_eq!((lists.issue_total, lists.issues.len()), (62, 0));
+    }
+
+    #[test]
+    fn a_search_without_its_count_is_an_error() {
+        let json = r#"{"data":{"prs":{"nodes":[]},"issues":{"issueCount":0,"nodes":[]}}}"#;
+        assert_eq!(parse_snapshot(json), Err(ParseError));
+    }
+
+    #[test]
     fn a_top_level_errors_array_is_an_error() {
-        let json =
-            r#"{"errors":[{"message":"boom"}],"data":{"prs":{"nodes":[]},"issues":{"nodes":[]}}}"#;
+        let json = r#"{"errors":[{"message":"boom"}],"data":{"prs":{"issueCount":0,"nodes":[]},"issues":{"issueCount":0,"nodes":[]}}}"#;
         assert_eq!(parse_snapshot(json), Err(ParseError));
     }
 
@@ -302,6 +332,33 @@ mod tests {
             classify_failure(false, Some(1), stderr),
             GithubStatus::SignedOut
         );
+    }
+
+    // An expired or revoked token: `gh api` prints the server's message and
+    // exits 1, with no `gh auth login` hint.
+    #[test]
+    fn http_401_is_signed_out() {
+        assert_eq!(
+            classify_failure(false, Some(1), "gh: Bad credentials (HTTP 401)\n"),
+            GithubStatus::SignedOut
+        );
+    }
+
+    #[test]
+    fn a_403_a_rate_limit_and_a_5xx_stay_errors() {
+        for stderr in [
+            "gh: Resource not accessible by personal access token (HTTP 403)",
+            "gh: API rate limit exceeded for user ID 1. (HTTP 403)",
+            "gh: You have exceeded a secondary rate limit (HTTP 429)",
+            "gh: Server Error (HTTP 500)",
+            "gh: HTTP 503",
+        ] {
+            assert_eq!(
+                classify_failure(false, Some(1), stderr),
+                GithubStatus::Error,
+                "{stderr}"
+            );
+        }
     }
 
     #[test]

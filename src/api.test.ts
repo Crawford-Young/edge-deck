@@ -199,6 +199,8 @@ const sample: GithubState = {
       url: 'https://example.test/octo/widgets/issues/9',
     },
   ],
+  prTotal: 120,
+  issueTotal: 51,
 }
 
 describe('githubState', () => {
@@ -220,8 +222,11 @@ describe('onGithubState', () => {
     expect(listen).toHaveBeenCalledWith('github-state', expect.any(Function))
     const [, handler] = listen.mock.lastCall as [string, (event: { payload: GithubState }) => void]
     handler({ payload: sample })
-    handler({ payload: { status: 'signed-out', prs: [], issues: [] } })
-    expect(seen).toEqual([sample, { status: 'signed-out', prs: [], issues: [] }])
+    handler({ payload: { status: 'signed-out', prs: [], issues: [], prTotal: 0, issueTotal: 0 } })
+    expect(seen).toEqual([
+      sample,
+      { status: 'signed-out', prs: [], issues: [], prTotal: 0, issueTotal: 0 },
+    ])
     expect(stop).toBe(unlisten)
   })
 })

@@ -170,6 +170,9 @@ export interface GithubState {
   status: GithubStatus
   prs: PullRequest[]
   issues: GithubIssue[]
+  /** How many match in all; each list holds at most the newest 50. */
+  prTotal: number
+  issueTotal: number
 }
 
 /** The backend's current GitHub state. */
