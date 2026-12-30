@@ -32,6 +32,26 @@ const WRAP = 'whitespace-normal break-words'
 /** Rows are not tappable, so a follow's can be under the library's 96px touch height. */
 const COMPACT_ROW = '[&>[data-slot=list-row-main]]:min-h-12 [&>[data-slot=list-row-main]]:py-1'
 
+/** A resub's "Tier N, M months: " from `eventsub.rs`, then the user's own message. */
+const RESUB_MESSAGE = /^(Tier \S+, \d+ months?: )(.+)$/s
+
+/** The detail, with a resub's message apart so it takes its own direction. */
+function Detail({ event: { kind, detail } }: { event: TwitchEvent }) {
+  const [, prefix, message] = (kind === 'resub' && RESUB_MESSAGE.exec(detail)) || []
+  return (
+    <span>
+      {message === undefined ? (
+        detail
+      ) : (
+        <>
+          {prefix}
+          <span dir="auto">{message}</span>
+        </>
+      )}
+    </span>
+  )
+}
+
 /** A raid, gift, sub, resub or cheer: who in large type, then the kind and all of the detail. */
 function MajorRow({ event }: { event: TwitchEvent }) {
   const Icon = ICONS[event.kind]
@@ -44,7 +64,7 @@ function MajorRow({ event }: { event: TwitchEvent }) {
       detail={
         <span className={`block text-xl ${WRAP}`}>
           <span className="font-semibold text-accent-text">{KIND_LABELS[event.kind]}</span>{' '}
-          <span>{event.detail}</span>
+          <Detail event={event} />
         </span>
       }
       timestamp={new Date(event.atMs)}

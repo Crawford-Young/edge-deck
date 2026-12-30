@@ -276,6 +276,7 @@ function Controls({ obs, run }: { obs: ObsState; run: Run }) {
         {obs.scenes.map((scene) => (
           <Button
             key={scene}
+            dir="auto"
             size="touch"
             variant="outline"
             className={`h-auto min-h-24 max-w-full min-w-40 text-xl whitespace-normal wrap-anywhere ${scene === obs.programScene ? ACTIVE_SCENE : QUIET_HOVER}`}

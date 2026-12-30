@@ -400,7 +400,11 @@ describe('AgentsPanel cloud roster states', () => {
     const down = cloud({ status: 'unavailable', reason: 'gh missing' })
     render(<AgentsPanel islands={[]} liveAgents={0} cloud={down} />)
     fireEvent.click(tab('Cloud'))
-    expect(within(region()).getByText('gh missing')).toBeVisible()
+    expect(
+      within(region()).getByText(
+        line('Cloud roster unavailable: gh missing · roster from 1m 00s ago'),
+      ),
+    ).toBeVisible()
     expect(screen.getByRole('button', { name: /^Director/ })).toBeVisible()
   })
 })
