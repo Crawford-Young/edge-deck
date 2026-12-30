@@ -92,8 +92,9 @@ pub enum Auth {
     SignedIn {
         login: String,
     },
-    /// The device flow failed (no code, or the store refused the new tokens);
-    /// retried by the saved tokens, if any. Sign-in starts a new code.
+    /// The device flow failed (no code, or the store refused the new tokens).
+    /// The saved tokens are retried; with none it stays. Sign-in starts a new
+    /// code.
     Error {
         message: String,
     },
@@ -149,13 +150,14 @@ pub struct StreamEvent {
     pub at_ms: i64,
 }
 
-/// A subscription Twitch refused for good, so its feed stays empty.
+/// A subscription Twitch refused for good, or revoked, so its feed gets nothing.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Refusal {
     /// The EventSub type, e.g. `channel.follow`.
     pub subscription: String,
-    /// Twitch's message, or the status when it sent none.
+    /// Twitch's message, or the status when it sent none; for a revoked one,
+    /// the revocation's status in words.
     pub reason: String,
 }
 
@@ -171,12 +173,18 @@ pub struct TwitchState {
     pub events: Vec<StreamEvent>,
     /// Viewers of the live stream; `None` when offline or not signed in.
     pub viewers: Option<u64>,
-    /// Subscriptions the current session was refused, in request order.
+    /// Subscriptions the current session was refused, in request order, then
+    /// those it lost.
     pub refused: Vec<Refusal>,
     /// IDs of the last `feed::CHAT_LIMIT` lines moderation removed, oldest
     /// first, so one delivered late or twice stays out.
     #[serde(skip)]
     pub removed: Vec<String>,
+    /// Message IDs of the last `feed::CLEARS_LIMIT` user and chat clears, oldest
+    /// first, so one delivered again spares the lines sent since. Dropped only
+    /// with the chat: an outage keeps both.
+    #[serde(skip)]
+    pub cleared: Vec<String>,
 }
 
 impl TwitchState {
@@ -189,6 +197,7 @@ impl TwitchState {
             viewers: None,
             refused: Vec::new(),
             removed: Vec::new(),
+            cleared: Vec::new(),
         }
     }
 }
@@ -306,6 +315,7 @@ mod tests {
                 reason: "missing scope".into(),
             }],
             removed: vec!["c0".into()],
+            cleared: vec!["m0".into()],
         };
         assert_eq!(
             serde_json::to_value(&state).unwrap(),

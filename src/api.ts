@@ -186,7 +186,8 @@ export function onGithubState(cb: (state: GithubState) => void): Promise<Unliste
  * Where Twitch sign-in stands. "not-configured": no client ID compiled in.
  * "checking": saved tokens are being validated (at startup, until Twitch answers).
  * "pending": the user enters `userCode` at `verificationUri` before `expiresAtMs`.
- * "error": the device flow failed; sign-in starts a new code.
+ * "error": the device flow failed; it stays while no tokens are saved, and sign-in
+ * starts a new code.
  * "unavailable": a session or the credential store failed; the backend keeps the
  * saved tokens and retries them on its own.
  * "sign-out-failed": the credential store refused to delete the tokens on
@@ -234,15 +235,15 @@ export interface TwitchState {
   events: TwitchEvent[]
   /** Live viewers, or null (offline, or no recent answer). Show it only while signed in. */
   viewers: number | null
-  /** EventSub subscriptions the session was refused for good, in request order. */
+  /** EventSub subscriptions the session was refused for good, in request order, then those revoked. */
   refused: TwitchRefusal[]
 }
 
-/** A feed Twitch would not subscribe to, so it stays empty. */
+/** A feed Twitch would not subscribe to, or stopped, so nothing more arrives. */
 export interface TwitchRefusal {
   /** The EventSub type, e.g. "channel.follow". */
   subscription: string
-  /** Twitch's message, or "HTTP <status>" when it sent none. */
+  /** Twitch's message, "HTTP <status>" when it sent none, or why it was revoked, e.g. "version removed". */
   reason: string
 }
 

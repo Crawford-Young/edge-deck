@@ -5,34 +5,49 @@ use super::{EventKind, TwitchState};
 
 /// Chat lines kept, oldest first.
 pub const CHAT_LIMIT: usize = 200;
+/// Clears remembered, so one delivered again is known.
+pub const CLEARS_LIMIT: usize = 200;
 /// Follows kept, and as many of every other kind together, newest first: a
 /// burst of follows never drops a raid or a gift.
 pub const EVENTS_LIMIT: usize = 50;
 
+/// Add `ids` to `memory`, keeping its last `limit`.
+fn remember(memory: &mut Vec<String>, ids: impl IntoIterator<Item = String>, limit: usize) {
+    memory.extend(ids);
+    let excess = memory.len().saturating_sub(limit);
+    memory.drain(..excess);
+}
+
 /// Take the lines `removal` names out of the chat and remember their IDs, also
-/// one for a line that has not arrived; `false` when nothing changed.
+/// one for a line that has not arrived; `false` when it took nothing out. A
+/// clear applies once: delivered again, it would take the lines sent since.
 fn remove(state: &mut TwitchState, removal: Removal) -> bool {
+    if let Removal::User { id, .. } | Removal::All { id } = &removal {
+        if state.cleared.contains(id) {
+            return false;
+        }
+        remember(&mut state.cleared, [id.clone()], CLEARS_LIMIT);
+    }
     let known = |id: &String| state.removed.contains(id);
     let gone: Vec<String> = match &removal {
         Removal::Line(id) => (!known(id)).then(|| id.clone()).into_iter().collect(),
-        Removal::User(user_id) => state
+        Removal::User { user_id, .. } => state
             .chat
             .iter()
             .filter(|line| line.user_id == *user_id)
             .map(|line| line.id.clone())
             .collect(),
-        Removal::All => state.chat.iter().map(|line| line.id.clone()).collect(),
+        Removal::All { .. } => state.chat.iter().map(|line| line.id.clone()).collect(),
     };
     state.chat.retain(|line| !gone.contains(&line.id));
     let changed = !gone.is_empty();
-    state.removed.extend(gone);
-    let excess = state.removed.len().saturating_sub(CHAT_LIMIT);
-    state.removed.drain(..excess);
+    remember(&mut state.removed, gone, CHAT_LIMIT);
     changed
 }
 
-/// Bring `item` into `state`; `false` when nothing changed: it is already there
-/// (EventSub can deliver a message twice), or a chat line moderation removed.
+/// Bring `item` into `state`; `false` when the feeds stay as they are: it is
+/// already there (EventSub can deliver a message twice), a chat line moderation
+/// removed, or a clear with nothing to take out.
 pub fn add(state: &mut TwitchState, item: Item) -> bool {
     match item {
         Item::Chat(line) => {
@@ -86,6 +101,17 @@ mod tests {
 
     fn delete(id: usize) -> Item {
         Item::Removal(Removal::Line(format!("c{id}")))
+    }
+
+    fn clear_user(id: &str, user_id: &str) -> Item {
+        Item::Removal(Removal::User {
+            id: id.into(),
+            user_id: user_id.into(),
+        })
+    }
+
+    fn clear_all(id: &str) -> Item {
+        Item::Removal(Removal::All { id: id.into() })
     }
 
     fn ids(state: &TwitchState) -> Vec<&str> {
@@ -214,14 +240,11 @@ mod tests {
     #[test]
     fn a_user_clear_removes_every_line_of_theirs_and_no_one_elses() {
         let mut state = busy();
-        assert!(add(&mut state, Item::Removal(Removal::User("2002".into()))));
+        assert!(add(&mut state, clear_user("m1", "2002")));
         assert_eq!(ids(&state), ["c2", "c4"]);
         assert_eq!(state.events.len(), 1);
         // Someone with no lines here: nothing to do.
-        assert!(!add(
-            &mut state,
-            Item::Removal(Removal::User("4004".into()))
-        ));
+        assert!(!add(&mut state, clear_user("m2", "4004")));
         assert_eq!(ids(&state), ["c2", "c4"]);
         // They may chat again after a timeout.
         assert!(add(&mut state, chat_from("2002", 5)));
@@ -231,18 +254,67 @@ mod tests {
     #[test]
     fn a_chat_clear_removes_every_line_and_no_event() {
         let mut state = busy();
-        assert!(add(&mut state, Item::Removal(Removal::All)));
+        assert!(add(&mut state, clear_all("m1")));
         assert!(state.chat.is_empty());
         assert_eq!(state.events.len(), 1);
-        assert!(!add(&mut state, Item::Removal(Removal::All)));
+        assert!(!add(&mut state, clear_all("m2")));
+    }
+
+    #[test]
+    fn a_clear_delivered_again_spares_the_lines_since() {
+        for clear in [clear_all("m1"), clear_user("m1", "2002")] {
+            let mut state = state();
+            add(&mut state, chat(1));
+            assert!(add(&mut state, clear.clone()));
+            add(&mut state, chat(2));
+            let before = state.clone();
+            assert!(!add(&mut state, clear));
+            assert_eq!(state, before);
+        }
+    }
+
+    #[test]
+    fn a_clear_that_found_no_line_is_remembered_too() {
+        let mut state = state();
+        assert!(!add(&mut state, clear_user("m1", "2002")));
+        assert!(!add(&mut state, clear_all("m2")));
+        add(&mut state, chat(1));
+        assert!(!add(&mut state, clear_user("m1", "2002")));
+        assert!(!add(&mut state, clear_all("m2")));
+        assert_eq!(ids(&state), ["c1"]);
+    }
+
+    #[test]
+    fn the_lines_a_clear_removes_never_push_it_out_of_memory() {
+        let mut state = state();
+        for id in 0..CHAT_LIMIT {
+            add(&mut state, chat(id));
+        }
+        assert!(add(&mut state, clear_all("m1")));
+        for id in 0..CHAT_LIMIT {
+            add(&mut state, delete(CHAT_LIMIT + id));
+        }
+        add(&mut state, chat(CHAT_LIMIT * 2));
+        assert!(!add(&mut state, clear_all("m1")));
+        assert_eq!(state.chat.len(), 1);
+    }
+
+    #[test]
+    fn only_the_latest_clears_are_remembered() {
+        let mut state = state();
+        for id in 0..CLEARS_LIMIT + 5 {
+            add(&mut state, clear_user(&format!("m{id}"), "2002"));
+        }
+        assert_eq!(state.cleared.len(), CLEARS_LIMIT);
+        assert_eq!(state.cleared.first().unwrap(), "m5");
     }
 
     #[test]
     fn a_removed_line_delivered_again_stays_removed() {
         let mut state = busy();
         add(&mut state, delete(1));
-        add(&mut state, Item::Removal(Removal::User("3003".into())));
-        add(&mut state, Item::Removal(Removal::All));
+        add(&mut state, clear_user("m1", "3003"));
+        add(&mut state, clear_all("m2"));
         for id in 1..=4 {
             assert!(!add(&mut state, chat(id)), "c{id}");
         }
