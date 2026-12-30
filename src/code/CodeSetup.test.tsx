@@ -278,9 +278,9 @@ describe('CodeSetup', () => {
     const agents = screen.getByRole('region', { name: 'Agents' })
     expect(within(agents).getByRole('radio', { name: 'Local' })).toBeChecked()
     fireEvent.click(within(agents).getByRole('radio', { name: 'Cloud' }))
-    expect(
-      within(agents).getByText('Cloud roster unavailable: gh is not installed'),
-    ).toBeInTheDocument()
+    expect(within(agents).getByText('gh is not installed').parentElement).toHaveTextContent(
+      'Cloud roster unavailable: gh is not installed',
+    )
   })
 
   it('lists a cloud wait in Needs you on either tab, badged and opening its page', () => {

@@ -131,9 +131,30 @@ describe('EventList', () => {
   it("wraps a resub's message instead of cutting it off", () => {
     const message = `Tier 1, 14 months: ${'a long synthetic message '.repeat(12)}end`
     show([event(1, 'resub', message)])
-    expect(within(row('viewer_1')).getByText(message).closest('.whitespace-normal')).toHaveClass(
-      'break-words',
-    )
+    const text = within(row('viewer_1')).getByText(/a long synthetic message/)
+    expect(text.closest('.whitespace-normal')).toHaveClass('break-words')
+  })
+
+  it.each([
+    ['Tier 1, 14 months: ', 'תודה רבה על הסטרים!'],
+    ['Tier 3, 1 month: ', 'synthetic: with a colon, 2 months: in it'],
+    ['Tier Prime, 2 months: ', 'first line\nsecond line'],
+  ])("gives a resub's own message its own direction after %j", (prefix, message) => {
+    show([event(1, 'resub', prefix + message)])
+    const own = row('viewer_1').querySelector('[dir="auto"]') as HTMLElement
+    expect(own.textContent).toBe(message)
+    expect(own.parentElement?.textContent).toBe(prefix + message)
+  })
+
+  it.each<[TwitchEventKind, string]>([
+    ['resub', 'Tier 1, 14 months'],
+    ['resub', 'synthetic detail: of another shape'],
+    ['cheer', 'Tier 1, 14 months: not a resub'],
+    ['raid', '42 viewers'],
+  ])('leaves a %s detail of %j whole', (kind, detail) => {
+    show([event(1, kind, detail)])
+    expect(within(row('viewer_1')).getByText(detail)).toBeInTheDocument()
+    expect(row('viewer_1').querySelector('[dir="auto"]')).toBeNull()
   })
 
   it('keeps visually hidden text inside its scroller', () => {
