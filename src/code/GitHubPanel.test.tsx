@@ -31,7 +31,14 @@ const issue = (number: number, title: string, repo = 'octo/gadgets'): GithubIssu
 })
 
 const show = (state: Partial<GithubState> & { status: GithubStatus }) => {
-  vi.mocked(useGithub).mockReturnValue({ prs: [], issues: [], ...state })
+  const { prs = [], issues = [] } = state
+  vi.mocked(useGithub).mockReturnValue({
+    prs,
+    issues,
+    prTotal: prs.length,
+    issueTotal: issues.length,
+    ...state,
+  })
   render(<GitHubPanel />)
   return screen.getByRole('region', { name: 'GitHub' })
 }
@@ -102,6 +109,29 @@ describe('GitHubPanel', () => {
       issues: [issue(3, 'Three'), issue(4, 'Four'), issue(5, 'Five')],
     })
     expect(within(region).getByText('2 PRs · 3 issues')).toBeInTheDocument()
+  })
+
+  it('counts every match, not only the ones listed', () => {
+    const region = show({
+      status: 'ok',
+      prs: [pr(1, 'One')],
+      issues: [issue(2, 'Two')],
+      prTotal: 137,
+      issueTotal: 62,
+    })
+    expect(within(region).getByText('137 PRs · 62 issues')).toBeInTheDocument()
+    expect(within(region).getAllByRole('listitem')).toHaveLength(2)
+  })
+
+  it('takes singular or plural from the total', () => {
+    const region = show({
+      status: 'ok',
+      prs: [pr(1, 'One')],
+      issues: [issue(2, 'Two'), issue(3, 'Three')],
+      prTotal: 2,
+      issueTotal: 1,
+    })
+    expect(within(region).getByText('2 PRs · 1 issue')).toBeInTheDocument()
   })
 
   it('uses the singular for exactly one PR and one issue', () => {

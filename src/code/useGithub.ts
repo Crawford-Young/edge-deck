@@ -1,7 +1,14 @@
 import { useEffect, useState } from 'react'
 import { githubState, onGithubState, type GithubState } from '../api'
 
-const LOADING: GithubState = { status: 'loading', prs: [], issues: [] }
+const empty = (status: GithubState['status']): GithubState => ({
+  status,
+  prs: [],
+  issues: [],
+  prTotal: 0,
+  issueTotal: 0,
+})
+const LOADING = empty('loading')
 
 /** The backend's GitHub state, kept current by `github-state` events. */
 export function useGithub(): GithubState {
@@ -27,14 +34,14 @@ export function useGithub(): GithubState {
             if (!seen) apply(s)
           },
           () => {
-            if (!seen) apply({ status: 'error', prs: [], issues: [] })
+            if (!seen) apply(empty('error'))
           },
         )
       },
       () => {
         if (!active) return
         // No live events: still read once, and say so when that fails too.
-        githubState().then(apply, () => apply({ status: 'error', prs: [], issues: [] }))
+        githubState().then(apply, () => apply(empty('error')))
       },
     )
     return () => {

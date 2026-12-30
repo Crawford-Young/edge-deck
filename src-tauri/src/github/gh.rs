@@ -11,7 +11,7 @@ use super::{GithubStatus, classify_failure, lock, parse_snapshot};
 
 /// Both searches in one request. The search strings are variables, so a login
 /// is never interpolated into the query text.
-pub const QUERY: &str = "query($prQuery:String!,$issueQuery:String!){viewer{login} prs:search(query:$prQuery,type:ISSUE,first:50){nodes{...on PullRequest{number title url isDraft repository{nameWithOwner} commits(last:1){nodes{commit{statusCheckRollup{state}}}}}}} issues:search(query:$issueQuery,type:ISSUE,first:50){nodes{...on Issue{number title url repository{nameWithOwner}}}}}";
+pub const QUERY: &str = "query($prQuery:String!,$issueQuery:String!){viewer{login} prs:search(query:$prQuery,type:ISSUE,first:50){issueCount nodes{...on PullRequest{number title url isDraft repository{nameWithOwner} commits(last:1){nodes{commit{statusCheckRollup{state}}}}}}} issues:search(query:$issueQuery,type:ISSUE,first:50){issueCount nodes{...on Issue{number title url repository{nameWithOwner}}}}}";
 
 /// The longest a single `gh` run may take before it is killed and counted as an
 /// error, so a hung network call can't stall the refresher forever. App exit
@@ -222,6 +222,7 @@ fn run(
 
 #[cfg(test)]
 mod tests {
+    use super::super::Lists;
     use super::*;
     use std::collections::VecDeque;
     use std::sync::Arc;
@@ -324,7 +325,8 @@ mod tests {
         assert_eq!(got, Err(GithubStatus::SignedOut));
     }
 
-    const EMPTY: &str = r#"{"data":{"prs":{"nodes":[]},"issues":{"nodes":[]}}}"#;
+    const EMPTY: &str =
+        r#"{"data":{"prs":{"issueCount":0,"nodes":[]},"issues":{"issueCount":0,"nodes":[]}}}"#;
 
     fn reply(stdout: &str) -> Reply {
         Ok(stdout.to_string())
@@ -395,8 +397,8 @@ mod tests {
     #[test]
     fn reads_the_login_once_then_searches_with_it() {
         let (gh, calls) = fake(vec![reply("octo-cat\n"), reply(EMPTY), reply(EMPTY)]);
-        assert_eq!(gh.fetch(), Ok((vec![], vec![])));
-        assert_eq!(gh.fetch(), Ok((vec![], vec![])));
+        assert_eq!(gh.fetch(), Ok(Lists::default()));
+        assert_eq!(gh.fetch(), Ok(Lists::default()));
         assert_eq!(
             *calls.lock().unwrap(),
             [
@@ -409,7 +411,7 @@ mod tests {
 
     fn empty_for(viewer: &str) -> String {
         format!(
-            r#"{{"data":{{"viewer":{{"login":"{viewer}"}},"prs":{{"nodes":[]}},"issues":{{"nodes":[]}}}}}}"#
+            r#"{{"data":{{"viewer":{{"login":"{viewer}"}},"prs":{{"issueCount":0,"nodes":[]}},"issues":{{"issueCount":0,"nodes":[]}}}}}}"#
         )
     }
 
@@ -419,14 +421,28 @@ mod tests {
     }
 
     #[test]
+    fn both_searches_ask_how_many_there_are_and_list_fifty() {
+        for alias in [
+            "prs:search(query:$prQuery",
+            "issues:search(query:$issueQuery",
+        ] {
+            let (_, search) = QUERY.split_once(alias).expect(alias);
+            assert!(
+                search.starts_with(",type:ISSUE,first:50){issueCount nodes{"),
+                "{alias}: {search}"
+            );
+        }
+    }
+
+    #[test]
     fn a_matching_viewer_costs_no_extra_run() {
         let (gh, calls) = fake(vec![
             reply("octo-cat"),
             reply(&empty_for("octo-cat")),
             reply(&empty_for("octo-cat")),
         ]);
-        assert_eq!(gh.fetch(), Ok((vec![], vec![])));
-        assert_eq!(gh.fetch(), Ok((vec![], vec![])));
+        assert_eq!(gh.fetch(), Ok(Lists::default()));
+        assert_eq!(gh.fetch(), Ok(Lists::default()));
         assert_eq!(
             *calls.lock().unwrap(),
             [
@@ -445,8 +461,8 @@ mod tests {
             reply(&empty_for("new-acct")),
             reply(&empty_for("new-acct")),
         ]);
-        assert_eq!(gh.fetch(), Ok((vec![], vec![])));
-        assert_eq!(gh.fetch(), Ok((vec![], vec![])));
+        assert_eq!(gh.fetch(), Ok(Lists::default()));
+        assert_eq!(gh.fetch(), Ok(Lists::default()));
         assert_eq!(
             *calls.lock().unwrap(),
             [
@@ -466,8 +482,8 @@ mod tests {
             reply(&empty_for("new-acct")),
             reply(&empty_for("new-acct")),
         ]);
-        assert_eq!(gh.fetch(), Ok((vec![], vec![])));
-        assert_eq!(gh.fetch(), Ok((vec![], vec![])));
+        assert_eq!(gh.fetch(), Ok(Lists::default()));
+        assert_eq!(gh.fetch(), Ok(Lists::default()));
         assert_eq!(
             *calls.lock().unwrap(),
             [
@@ -482,7 +498,7 @@ mod tests {
     #[test]
     fn an_invalid_viewer_is_ignored() {
         let (gh, calls) = fake(vec![reply("octo-cat"), reply(&empty_for("bad;login"))]);
-        assert_eq!(gh.fetch(), Ok((vec![], vec![])));
+        assert_eq!(gh.fetch(), Ok(Lists::default()));
         assert_eq!(
             *calls.lock().unwrap(),
             [login_args(), snapshot_args("octo-cat")]
@@ -497,7 +513,7 @@ mod tests {
             reply(EMPTY),
         ]);
         assert_eq!(gh.fetch(), Err(GithubStatus::SignedOut));
-        assert_eq!(gh.fetch(), Ok((vec![], vec![])));
+        assert_eq!(gh.fetch(), Ok(Lists::default()));
         assert_eq!(
             *calls.lock().unwrap(),
             [login_args(), login_args(), snapshot_args("octo-cat")]
@@ -590,6 +606,19 @@ mod tests {
         let args = strings(&["api", "repos/octo/widgets/issues/1/comments"]);
         assert_eq!(runner(&args).expect("stdout"), b"[]".to_vec());
         assert_eq!(*seen.lock().unwrap(), [args]);
+    }
+
+    #[test]
+    fn the_roster_says_signed_out_when_the_token_is_refused() {
+        let mut runner = roster_runner(|_: &[String]| {
+            Err(classify_failure(
+                false,
+                Some(1),
+                "gh: Bad credentials (HTTP 401)",
+            ))
+        });
+        let err = runner(&strings(&["api"])).expect_err("a failure");
+        assert_eq!(err.to_string(), "signed out");
     }
 
     #[test]
