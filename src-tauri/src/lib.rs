@@ -193,7 +193,7 @@ fn github_state(refresher: tauri::State<'_, Refresher>) -> GithubState {
 /// Start the GitHub refresher: `gh` now, then every `REFRESH_INTERVAL`.
 fn start_github_refresher(app: &tauri::App) {
     let handle = app.handle().clone();
-    let gh = Gh::new(github::run_gh);
+    let gh = Gh::new(github::run_gh_reply);
     let refresher = Refresher::spawn(
         move || gh.fetch(),
         move |state| {

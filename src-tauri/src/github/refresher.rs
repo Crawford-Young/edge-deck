@@ -20,6 +20,7 @@ fn state_of(fetched: Fetched) -> GithubState {
         issues: lists.issues,
         pr_total: lists.pr_total,
         issue_total: lists.issue_total,
+        partial: lists.partial,
     }
 }
 
@@ -167,6 +168,7 @@ mod tests {
             issue_total: issues.len() as u64,
             prs,
             issues,
+            partial: false,
         }
     }
 
@@ -181,6 +183,7 @@ mod tests {
             issue_total: issues.len() as u64,
             prs,
             issues,
+            partial: false,
         }
     }
 
@@ -309,6 +312,19 @@ mod tests {
         let first = next(&rx);
         assert_eq!((first.pr_total, first.issue_total), (51, 60));
         assert_eq!(next(&rx).pr_total, 52);
+    }
+
+    #[test]
+    fn an_answer_turning_partial_alone_is_published() {
+        let found = |partial| {
+            Ok(Lists {
+                partial,
+                ..lists(vec![pr(1)], vec![])
+            })
+        };
+        let (_refresher, rx, _calls) = start(vec![found(false), found(true)], FAST);
+        assert!(!next(&rx).partial);
+        assert!(next(&rx).partial);
     }
 
     #[test]

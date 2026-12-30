@@ -37,6 +37,7 @@ const show = (state: Partial<GithubState> & { status: GithubStatus }) => {
     issues,
     prTotal: prs.length,
     issueTotal: issues.length,
+    partial: false,
     ...state,
   })
   render(<GitHubPanel />)
@@ -132,6 +133,37 @@ describe('GitHubPanel', () => {
       issueTotal: 1,
     })
     expect(within(region).getByText('2 PRs · 1 issue')).toBeInTheDocument()
+  })
+
+  const MISSING = "Part of GitHub's answer is missing, so PRs, issues or checks may not show."
+
+  it.each<[number, number, string]>([
+    [0, 0, '0+ PRs · 0+ issues'],
+    [1, 1, '1+ PRs · 1+ issues'],
+    [137, 62, '137+ PRs · 62+ issues'],
+  ])('counts a partial answer as at least %i PRs and %i issues', (prTotal, issueTotal, text) => {
+    const region = show({ status: 'ok', partial: true, prTotal, issueTotal })
+    expect(within(region).getByText(text)).toBeInTheDocument()
+  })
+
+  it('keeps the rows of a partial answer and says some are missing under them', () => {
+    const region = show({ status: 'ok', partial: true, prs: [pr(1, 'One')] })
+    expect(within(region).getAllByRole('listitem')).toHaveLength(1)
+    const notice = within(region).getByRole('status')
+    expect(notice).toHaveTextContent(MISSING)
+    // Outside the scroller, so it stays in view however long the list is.
+    expect(within(region).getByRole('group')).not.toContainElement(notice)
+  })
+
+  it('does not call a partial answer with no rows empty', () => {
+    const region = show({ status: 'ok', partial: true })
+    expect(within(region).getByRole('status')).toHaveTextContent(MISSING)
+    expect(within(region).queryByText('No open PRs or in-progress issues')).toBeNull()
+  })
+
+  it('says nothing is missing from a full answer', () => {
+    const region = show({ status: 'ok', prs: [pr(1, 'One')] })
+    expect(within(region).queryByRole('status')).toBeNull()
   })
 
   it('uses the singular for exactly one PR and one issue', () => {
