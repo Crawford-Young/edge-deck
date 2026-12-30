@@ -28,6 +28,7 @@ Apps-domain rules: `~/code/apps/CLAUDE.md`. A fullscreen touch app for a 2560x72
 - Start stream, End stream, Stop recording and Sign out go through `ConfirmButton` (second tap within `CONFIRM_MS`). The backend owns `streamPending`, `recordPending` and `refusal` (`obs/model.rs`), so they survive a setup switch. Read OBS outputs from `outputState`, never `outputActive` alone (false for STARTING, STOPPING and PAUSED); a `StartStream` success only means OBS will try.
 - `Panel`'s scrolling body is `tabIndex={0}` with `role="group"` named by the title (axe `scrollable-region-focusable`); `scroll={false}` stays unfocusable. `footer` is pinned under the scroller: put a message that must stay in view there (the OBS refusal alert, `DropAlarm`), never at the end of the scrolling body.
 - Shared types (`FocusTarget`, `SessionKind`, snapshot shapes) live in `src/code/types.ts`; `src/api.ts` re-exports them. Keep `types.ts` free of imports from `api.ts` (no cycle).
+- Twitch failures: with no tokens saved, a failed sign-in's `error` stays until a command (unless a refused sign-out is still being retried). A revoked subscription (all but `authorization_revoked`) joins `refused`; a user or chat clear applies once by message ID (`cleared` in `feed.rs`).
 
 ## Traps
 

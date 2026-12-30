@@ -21,7 +21,7 @@ const FEED: Record<string, string> = {
 /** Whether a refusal belongs to the Chat panel. */
 export const isChatRefusal = ({ subscription }: TwitchRefusal) => subscription in CHAT
 
-/** Why a feed stays empty: one line per subscription Twitch refused. */
+/** Why a feed gets nothing: one line per subscription Twitch refused or revoked. */
 export function Refusals({ refused }: { refused: TwitchRefusal[] }) {
   if (refused.length === 0) return null
   return (
