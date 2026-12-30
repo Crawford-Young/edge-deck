@@ -28,8 +28,12 @@ export type {
   WaitSource,
 }
 
-/** "off" covers OBS closed, its WebSocket server disabled, or no OBS settings file. */
-export type ObsConnection = 'off' | 'connecting' | 'connected' | 'auth-failed'
+/**
+ * "off" covers OBS closed or not answering, and no OBS settings file. "no-settings" is a
+ * server switched off or a file that can't be read, with OBS perhaps running. "connecting"
+ * lasts, after a link lost mid-stream, until OBS says whether it still streams.
+ */
+export type ObsConnection = 'off' | 'no-settings' | 'connecting' | 'connected' | 'auth-failed'
 
 /** One of OBS's special audio inputs (mic1, desktop1), by its OBS name. */
 export interface ObsInput {

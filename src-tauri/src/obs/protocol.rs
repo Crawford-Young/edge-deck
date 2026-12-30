@@ -365,8 +365,14 @@ pub fn command_request(command: &Command) -> String {
 }
 
 /// The once-a-second health sample; `number` is its `stream_status_request`'s.
+/// The record status is in it because OBS can send two record events swapped,
+/// which would leave the state wrong for good.
 pub fn health_requests(number: u64) -> Vec<String> {
-    vec![request("GetStats"), stream_status_request(number)]
+    vec![
+        request("GetStats"),
+        stream_status_request(number),
+        request("GetRecordStatus"),
+    ]
 }
 
 /// The read after Identified: everything the state is built from but health and
@@ -966,8 +972,11 @@ mod tests {
     }
 
     #[test]
-    fn health_samples_stats_and_stream_status() {
-        assert_eq!(types(&health_requests(0)), ["GetStats", "GetStreamStatus"]);
+    fn health_samples_stats_and_both_output_states() {
+        assert_eq!(
+            types(&health_requests(0)),
+            ["GetStats", "GetStreamStatus", "GetRecordStatus"]
+        );
     }
 
     #[test]
