@@ -180,7 +180,7 @@ describe('App', () => {
   it('fills the header, needs-you panel and agents count from the code snapshot', async () => {
     vi.mocked(api.codeSnapshot).mockResolvedValue(live())
     await mount()
-    expect(screen.queryByText('No live session')).toBeNull()
+    expect(screen.queryByText('Agents not read')).toBeNull()
     expect(screen.getByText('$2.50')).toBeInTheDocument()
     expect(screen.getByText('1 need you')).toBeInTheDocument()
     const needs = screen.getByRole('region', { name: 'Needs you' })
@@ -212,7 +212,7 @@ describe('App', () => {
       cloud: { status: 'off', reason: null, writtenAtMs: null, liveCloud: 0, islands: [] },
     })
     await act(async () => codeChanged())
-    expect(screen.getByText('Nothing needs you')).toBeInTheDocument()
+    expect(screen.getByText('No local waits · cloud not read')).toBeInTheDocument()
     expect(screen.queryByText('1 need you')).toBeNull()
   })
 
@@ -227,6 +227,17 @@ describe('App', () => {
     await act(async () => codeChanged())
     expect(screen.queryByText('Loading agents…')).toBeNull()
     expect(screen.getByText('1 need you')).toBeInTheDocument()
+  })
+
+  it('stops loading and says nothing was read when the engine fails to start', async () => {
+    vi.mocked(api.codeSnapshot).mockResolvedValue(null)
+    await mount()
+    vi.mocked(api.codeSnapshot).mockRejectedValue('the Code engine did not start: no store')
+    await act(async () => codeChanged())
+    expect(screen.getByRole('alert')).toHaveTextContent('the Code engine did not start: no store')
+    expect(screen.queryByText('Loading agents…')).toBeNull()
+    expect(screen.getByText('Waits not read')).toBeInTheDocument()
+    expect(screen.queryByText('Nothing needs you')).toBeNull()
   })
 
   it('shows a failed code read as an alert', async () => {

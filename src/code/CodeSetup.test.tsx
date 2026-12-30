@@ -45,10 +45,12 @@ describe('CodeSetup', () => {
   it('renders header and the three panels in order, loading, before a snapshot', () => {
     render(<CodeSetup snapshot={null} />)
     expect(screen.getByText('Loading agents…')).toBeInTheDocument()
-    expect(screen.queryByText('No live session')).toBeNull()
+    expect(screen.queryByText('Agents not read')).toBeNull()
     const needs = screen.getByRole('region', { name: 'Needs you' })
     const agents = screen.getByRole('region', { name: 'Agents' })
     const github = screen.getByRole('region', { name: 'GitHub' })
+    expect(within(needs).queryByText('0')).toBeNull()
+    expect(within(agents).queryByText('0')).toBeNull()
     expect(needs.compareDocumentPosition(agents) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     expect(agents.compareDocumentPosition(github) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     expect(within(needs).getByText('Loading…')).toBeInTheDocument()
@@ -59,24 +61,61 @@ describe('CodeSetup', () => {
     expect(within(github).getByText('Reading GitHub…')).toBeInTheDocument()
   })
 
-  it('is not loading once a read failed with no snapshot: it shows the error and empty panels', () => {
+  it('is not loading once a read failed with no snapshot: it says nothing was read', () => {
     render(<CodeSetup snapshot={null} error="the Code engine did not start: no store" />)
     expect(screen.getByRole('alert')).toHaveTextContent('the Code engine did not start: no store')
     expect(screen.queryByText('Loading agents…')).toBeNull()
-    expect(screen.getByText('No live session')).toBeInTheDocument()
+    expect(screen.getByText('Agents not read')).toBeInTheDocument()
+    expect(screen.queryByText('No live session')).toBeNull()
+    const needs = screen.getByRole('region', { name: 'Needs you' })
+    expect(within(needs).getByText('Waits not read')).toBeInTheDocument()
+    expect(within(needs).queryByText('Nothing needs you')).toBeNull()
+    expect(within(needs).queryByText('0')).toBeNull()
+    const agents = screen.getByRole('region', { name: 'Agents' })
+    expect(within(agents).getByText('Cloud roster not read')).toBeInTheDocument()
+    expect(within(agents).queryByText('Reading the cloud roster…')).toBeNull()
+    expect(within(agents).queryByText('0')).toBeNull()
+    fireEvent.click(within(agents).getByRole('radio', { name: 'Local' }))
+    expect(within(agents).getByText('Local agents not read')).toBeInTheDocument()
+    expect(within(agents).queryByText('No agents running')).toBeNull()
+    expect(within(agents).queryByText('Loading…')).toBeNull()
+    expect(within(agents).queryByText('0')).toBeNull()
+  })
+
+  it('keeps the last snapshot, with the alert above it, when a later read fails', () => {
+    const roster = { ...snapshot().cloud, status: 'ok' as const, writtenAtMs: NOW }
+    render(<CodeSetup snapshot={snapshot({ cloud: roster })} error="the Code store did not open" />)
+    expect(screen.getByRole('alert')).toHaveTextContent('the Code store did not open')
+    expect(screen.getByText('$1.20')).toBeInTheDocument()
     const needs = screen.getByRole('region', { name: 'Needs you' })
     expect(within(needs).getByText('Nothing needs you')).toBeInTheDocument()
+    expect(within(needs).getByText('0')).toBeInTheDocument()
+    expect(screen.queryByText(/not read/)).toBeNull()
+  })
+
+  it('recovers the counts when a good read follows a roster that was never read', () => {
+    const unread = { ...snapshot().cloud, status: 'unavailable' as const, reason: 'no gh' }
+    const view = render(<CodeSetup snapshot={snapshot({ cloud: unread })} />)
+    const needs = screen.getByRole('region', { name: 'Needs you' })
     const agents = screen.getByRole('region', { name: 'Agents' })
-    fireEvent.click(within(agents).getByRole('radio', { name: 'Local' }))
-    expect(within(agents).getByText('No agents running')).toBeInTheDocument()
-    expect(within(agents).queryByText('Loading…')).toBeNull()
+    fireEvent.click(within(agents).getByRole('radio', { name: 'Cloud' }))
+    expect(within(needs).getByText('No local waits · cloud not read')).toBeInTheDocument()
+    expect(within(needs).queryByText('0')).toBeNull()
+    expect(within(agents).queryByText('0')).toBeNull()
+
+    const read = { ...snapshot().cloud, status: 'ok' as const, writtenAtMs: NOW }
+    view.rerender(<CodeSetup snapshot={snapshot({ cloud: read })} />)
+    expect(within(needs).getByText('Nothing needs you')).toBeInTheDocument()
+    expect(within(needs).getByText('0')).toBeInTheDocument()
+    expect(within(agents).getByText('0')).toBeInTheDocument()
+    expect(screen.queryByText(/not read/)).toBeNull()
   })
 
   it('is not loading with a snapshot', () => {
     render(<CodeSetup snapshot={snapshot({ header: { ...snapshot().header, liveAgents: 0 } })} />)
     expect(screen.queryByText('Loading agents…')).toBeNull()
     expect(screen.queryByText('Loading…')).toBeNull()
-    expect(screen.getByText('Nothing needs you')).toBeInTheDocument()
+    expect(screen.getByText('No local waits · cloud not read')).toBeInTheDocument()
   })
 
   it('has a level-1 heading named Code', () => {
