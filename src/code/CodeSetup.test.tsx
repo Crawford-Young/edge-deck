@@ -77,7 +77,8 @@ describe('CodeSetup', () => {
   })
 
   it('keeps the last snapshot, with the alert above it, when a later read fails', () => {
-    render(<CodeSetup snapshot={snapshot()} error="the Code store did not open" />)
+    const roster = { ...snapshot().cloud, status: 'ok' as const, writtenAtMs: NOW }
+    render(<CodeSetup snapshot={snapshot({ cloud: roster })} error="the Code store did not open" />)
     expect(screen.getByRole('alert')).toHaveTextContent('the Code store did not open')
     expect(screen.getByText('$1.20')).toBeInTheDocument()
     const needs = screen.getByRole('region', { name: 'Needs you' })
@@ -86,11 +87,29 @@ describe('CodeSetup', () => {
     expect(screen.queryByText(/not read/)).toBeNull()
   })
 
+  it('recovers the counts when a good read follows a roster that was never read', () => {
+    const unread = { ...snapshot().cloud, status: 'unavailable' as const, reason: 'no gh' }
+    const view = render(<CodeSetup snapshot={snapshot({ cloud: unread })} />)
+    const needs = screen.getByRole('region', { name: 'Needs you' })
+    const agents = screen.getByRole('region', { name: 'Agents' })
+    fireEvent.click(within(agents).getByRole('radio', { name: 'Cloud' }))
+    expect(within(needs).getByText('No local waits · cloud not read')).toBeInTheDocument()
+    expect(within(needs).queryByText('0')).toBeNull()
+    expect(within(agents).queryByText('0')).toBeNull()
+
+    const read = { ...snapshot().cloud, status: 'ok' as const, writtenAtMs: NOW }
+    view.rerender(<CodeSetup snapshot={snapshot({ cloud: read })} />)
+    expect(within(needs).getByText('Nothing needs you')).toBeInTheDocument()
+    expect(within(needs).getByText('0')).toBeInTheDocument()
+    expect(within(agents).getByText('0')).toBeInTheDocument()
+    expect(screen.queryByText(/not read/)).toBeNull()
+  })
+
   it('is not loading with a snapshot', () => {
     render(<CodeSetup snapshot={snapshot({ header: { ...snapshot().header, liveAgents: 0 } })} />)
     expect(screen.queryByText('Loading agents…')).toBeNull()
     expect(screen.queryByText('Loading…')).toBeNull()
-    expect(screen.getByText('Nothing needs you')).toBeInTheDocument()
+    expect(screen.getByText('No local waits · cloud not read')).toBeInTheDocument()
   })
 
   it('has a level-1 heading named Code', () => {

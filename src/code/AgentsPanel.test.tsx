@@ -125,6 +125,24 @@ describe('AgentsPanel tabs', () => {
     expect(within(region()).queryByText('0')).toBeNull()
   })
 
+  it.each([
+    ['off', OFF],
+    ['unavailable with no good read', cloud({ ...OFF, status: 'unavailable', reason: 'no gh' })],
+  ])('shows no cloud count while the roster was never read (%s)', (_, roster) => {
+    render(<AgentsPanel islands={[]} liveAgents={0} cloud={roster} />)
+    fireEvent.click(tab('Cloud'))
+    expect(within(region()).queryByText('0')).toBeNull()
+    fireEvent.click(tab('Local'))
+    expect(within(region()).getByText('0')).toBeInTheDocument()
+  })
+
+  it('keeps the cloud count of the last good roster while unavailable', () => {
+    const roster = cloud({ status: 'unavailable', reason: 'no gh', liveCloud: 0, islands: [] })
+    render(<AgentsPanel islands={[]} liveAgents={0} cloud={roster} />)
+    fireEvent.click(tab('Cloud'))
+    expect(within(region()).getByText('0')).toBeInTheDocument()
+  })
+
   it('makes both tabs 96px touch targets', () => {
     render(<AgentsPanel islands={[]} liveAgents={0} cloud={cloud()} />)
     // 96px = Tailwind h-24 / min-w-24 (happy-dom has no layout; real size is live QA).

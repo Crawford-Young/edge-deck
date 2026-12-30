@@ -71,20 +71,38 @@ export interface NeedsYouPanelProps {
   loading?: boolean
   /** The read failed with no snapshot: say so; `waits` is then no answer. */
   unread?: boolean
+  /** No cloud roster was ever read: with no rows, only the local zero is known. */
+  cloudUnread?: boolean
 }
 
-export function NeedsYouPanel({ waits, loading = false, unread = false }: NeedsYouPanelProps) {
+export function NeedsYouPanel({
+  waits,
+  loading = false,
+  unread = false,
+  cloudUnread = false,
+}: NeedsYouPanelProps) {
   const now = useNow()
   const [failed, setFailed] = useState<{ row: string; message: string } | null>(null)
   const sorted = [...waits].sort(longestFirst)
   // The alert belongs to its row. Cleared, not hidden, so a later wait cannot bring it back.
   if (failed !== null && !sorted.some((w) => rowId(w) === failed.row)) setFailed(null)
-  const empty = loading ? 'Loading…' : unread ? 'Waits not read' : 'Nothing needs you'
+  const partial = cloudUnread && waits.length === 0
+  const empty = loading
+    ? 'Loading…'
+    : unread
+      ? 'Waits not read'
+      : partial
+        ? 'No local waits · cloud not read'
+        : 'Nothing needs you'
 
   return (
     <Panel
       title="Needs you"
-      count={!loading && !unread && <span className="font-mono tabular-nums">{waits.length}</span>}
+      count={
+        !loading &&
+        !unread &&
+        !partial && <span className="font-mono tabular-nums">{waits.length}</span>
+      }
       footer={
         failed !== null && (
           <p role="alert" className="text-xl text-destructive-text">

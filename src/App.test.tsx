@@ -206,7 +206,7 @@ describe('App', () => {
       cloud: { status: 'off', reason: null, writtenAtMs: null, liveCloud: 0, islands: [] },
     })
     await act(async () => codeChanged())
-    expect(screen.getByText('Nothing needs you')).toBeInTheDocument()
+    expect(screen.getByText('No local waits · cloud not read')).toBeInTheDocument()
     expect(screen.queryByText('1 need you')).toBeNull()
   })
 

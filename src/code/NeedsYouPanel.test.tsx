@@ -66,6 +66,22 @@ describe('NeedsYouPanel', () => {
     expect(within(region).queryByText('0')).toBeNull()
   })
 
+  it('with no rows and the cloud never read, counts nothing and says only local is known', () => {
+    render(<NeedsYouPanel waits={[]} cloudUnread />)
+    const region = screen.getByRole('region', { name: 'Needs you' })
+    expect(within(region).getByText('No local waits · cloud not read')).toBeInTheDocument()
+    expect(within(region).queryByText('Nothing needs you')).toBeNull()
+    expect(within(region).queryByText('0')).toBeNull()
+  })
+
+  it('keeps local rows and their count while the cloud was never read', () => {
+    render(<NeedsYouPanel waits={[wait('Planner', 10)]} cloudUnread />)
+    const region = screen.getByRole('region', { name: 'Needs you' })
+    expect(within(region).getByText('1')).toBeInTheDocument()
+    expect(within(region).getByText('Planner')).toBeInTheDocument()
+    expect(within(region).queryByText(/not read/)).toBeNull()
+  })
+
   it('shows the number of waits as the count and hides the empty state', () => {
     render(<NeedsYouPanel waits={[wait('Planner', 10), wait('Builder', 20)]} />)
     const region = screen.getByRole('region', { name: 'Needs you' })

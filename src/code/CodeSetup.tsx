@@ -3,6 +3,7 @@ import { AgentsPanel } from './AgentsPanel'
 import { GitHubPanel } from './GitHubPanel'
 import { Header } from './Header'
 import { NeedsYouPanel } from './NeedsYouPanel'
+import { neverRead } from './roster'
 
 /** Before the first snapshot, the roster is not read yet. */
 const NO_ROSTER: CloudData = {
@@ -35,7 +36,12 @@ export function CodeSetup({ snapshot, error }: CodeSetupProps) {
       )}
       <div className="flex min-h-0 flex-1 gap-4">
         <div className="flex w-[580px] shrink-0 flex-col">
-          <NeedsYouPanel waits={snapshot?.needsYou ?? []} loading={loading} unread={unread} />
+          <NeedsYouPanel
+            waits={snapshot?.needsYou ?? []}
+            loading={loading}
+            unread={unread}
+            cloudUnread={neverRead(snapshot?.cloud ?? NO_ROSTER)}
+          />
         </div>
         <div className="flex min-w-0 flex-1 flex-col">
           <AgentsPanel

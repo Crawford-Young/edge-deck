@@ -5,6 +5,7 @@ import { AgentWeb } from './graph/AgentWeb'
 import { CloudWeb } from './graph/CloudWeb'
 import { isDense, webCounts } from './graph/rules'
 import { Panel } from './Panel'
+import { neverRead } from './roster'
 import type { CloudData, Island } from './types'
 import { useNow } from './useNow'
 
@@ -99,14 +100,15 @@ export function AgentsPanel({
   const localNote = total > 0 ? null : { text: emptyLocal }
   const cloudLine = unread ? { text: 'Cloud roster not read' } : cloudNote(cloud, now)
   const note: Note | null = tab === 'cloud' ? cloudLine : localNote
+  // A roster never read has no count to give: its zero would be no answer.
+  const counted = !loading && !unread && !(tab === 'cloud' && neverRead(cloud))
   const cloudNodes = cloud.islands.some((i) => i.nodes.length > 0)
 
   return (
     <Panel
       title="Agents"
       count={
-        !loading &&
-        !unread && (
+        counted && (
           <span className="font-mono tabular-nums normal-case">
             {tab === 'cloud' ? cloud.liveCloud : localCount}
           </span>
