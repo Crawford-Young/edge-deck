@@ -49,7 +49,8 @@ struct PrNode {
 
 #[derive(Deserialize)]
 struct Commits {
-    nodes: Vec<CommitNode>,
+    /// A commit that could not be read is `null`.
+    nodes: Vec<Option<CommitNode>>,
 }
 
 #[derive(Deserialize)]
@@ -80,6 +81,7 @@ fn checks(commits: &Commits) -> Checks {
     let state = commits
         .nodes
         .last()
+        .and_then(Option::as_ref)
         .and_then(|node| node.commit.status_check_rollup.as_ref())
         .map(|rollup| rollup.state.as_str());
     match state {
@@ -101,12 +103,11 @@ fn nodes<T: DeserializeOwned>(search: Search) -> Result<Vec<T>, ParseError> {
         .collect()
 }
 
-/// Parse `{"data":{"prs":{"issueCount":n,"nodes":[..]},"issues":{..}}}`.
+/// Parse `{"data":{"prs":{"issueCount":n,"nodes":[..]},"issues":{..}}}`. With
+/// top-level `errors` beside both searches, what arrived is kept as `partial`.
 pub fn parse_snapshot(json: &str) -> Result<Lists, ParseError> {
     let response: Response = serde_json::from_str(json).map_err(|_| ParseError)?;
-    if response.errors.is_some() {
-        return Err(ParseError);
-    }
+    let partial = response.errors.is_some();
     let data = response.data.ok_or(ParseError)?;
     let (pr_total, issue_total) = (data.prs.issue_count, data.issues.issue_count);
     let prs = nodes::<PrNode>(data.prs)?
@@ -134,6 +135,7 @@ pub fn parse_snapshot(json: &str) -> Result<Lists, ParseError> {
         issues,
         pr_total,
         issue_total,
+        partial,
     })
 }
 
@@ -290,9 +292,30 @@ mod tests {
     }
 
     #[test]
-    fn a_top_level_errors_array_is_an_error() {
-        let json = r#"{"errors":[{"message":"boom"}],"data":{"prs":{"issueCount":0,"nodes":[]},"issues":{"issueCount":0,"nodes":[]}}}"#;
-        assert_eq!(parse_snapshot(json), Err(ParseError));
+    fn errors_beside_the_data_keep_it_and_mark_it_partial() {
+        let json = format!(
+            r#"{{"errors":[{{"message":"boom"}}],"data":{{"prs":{{"issueCount":2,"nodes":[{},null]}},"issues":{{"issueCount":0,"nodes":[]}}}}}}"#,
+            pr_node(1, "octo/widgets", "null")
+        );
+        let lists = parse_snapshot(&json).unwrap();
+        assert!(lists.partial);
+        assert_eq!((lists.prs.len(), lists.pr_total), (1, 2));
+    }
+
+    #[test]
+    fn a_full_answer_is_not_partial() {
+        assert!(!parse_snapshot(&snapshot(&[], &[])).unwrap().partial);
+    }
+
+    #[test]
+    fn errors_without_both_searches_are_an_error() {
+        for json in [
+            r#"{"errors":[{"message":"boom"}]}"#,
+            r#"{"errors":[{"message":"boom"}],"data":null}"#,
+            r#"{"errors":[{"message":"boom"}],"data":{"prs":null,"issues":null}}"#,
+        ] {
+            assert_eq!(parse_snapshot(json), Err(ParseError), "{json}");
+        }
     }
 
     #[test]

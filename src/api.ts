@@ -173,6 +173,8 @@ export interface GithubState {
   /** How many match in all; each list holds at most the newest 50. */
   prTotal: number
   issueTotal: number
+  /** GitHub answered only in part: something is missing from the lists. */
+  partial: boolean
 }
 
 /** The backend's current GitHub state. */

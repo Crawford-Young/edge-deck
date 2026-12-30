@@ -201,6 +201,7 @@ const sample: GithubState = {
   ],
   prTotal: 120,
   issueTotal: 51,
+  partial: false,
 }
 
 describe('githubState', () => {
@@ -222,10 +223,19 @@ describe('onGithubState', () => {
     expect(listen).toHaveBeenCalledWith('github-state', expect.any(Function))
     const [, handler] = listen.mock.lastCall as [string, (event: { payload: GithubState }) => void]
     handler({ payload: sample })
-    handler({ payload: { status: 'signed-out', prs: [], issues: [], prTotal: 0, issueTotal: 0 } })
+    handler({
+      payload: {
+        status: 'signed-out',
+        prs: [],
+        issues: [],
+        prTotal: 0,
+        issueTotal: 0,
+        partial: false,
+      },
+    })
     expect(seen).toEqual([
       sample,
-      { status: 'signed-out', prs: [], issues: [], prTotal: 0, issueTotal: 0 },
+      { status: 'signed-out', prs: [], issues: [], prTotal: 0, issueTotal: 0, partial: false },
     ])
     expect(stop).toBe(unlisten)
   })

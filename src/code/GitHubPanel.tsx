@@ -12,6 +12,8 @@ const EMPTY: Record<GithubStatus, string> = {
   ok: 'No open PRs or in-progress issues',
 }
 
+const MISSING = 'Some PRs or issues are missing: GitHub only answered in part.'
+
 const BADGE = 'h-9 px-4 text-xl'
 
 type CheckStyle = { label: string; variant: NonNullable<BadgeProps['variant']> }
@@ -51,15 +53,20 @@ function Row({ item, children }: { item: PullRequest | GithubIssue; children?: R
 
 /** Open PRs with their checks, then in-progress issues, from the GitHub refresher. */
 export function GitHubPanel() {
-  const { status, prs, issues, prTotal, issueTotal } = useGithub()
+  const { status, prs, issues, prTotal, issueTotal, partial } = useGithub()
   const listed = status === 'ok' && prs.length + issues.length > 0
   const count = status === 'ok' && (
     <span className="font-mono tabular-nums normal-case">
       {`${plural(prTotal, 'PR', 'PRs')} · ${plural(issueTotal, 'issue', 'issues')}`}
     </span>
   )
+  const footer = listed && partial && (
+    <p role="status" className="shrink-0 text-xl text-muted-foreground">
+      {MISSING}
+    </p>
+  )
   return (
-    <Panel title="GitHub" count={count}>
+    <Panel title="GitHub" count={count} footer={footer}>
       {listed ? (
         <ul className="flex flex-col gap-3">
           {prs.map((pr) => (
@@ -77,7 +84,9 @@ export function GitHubPanel() {
           ))}
         </ul>
       ) : (
-        <p className="text-xl text-muted-foreground">{EMPTY[status]}</p>
+        <p role={partial ? 'status' : undefined} className="text-xl text-muted-foreground">
+          {partial ? MISSING : EMPTY[status]}
+        </p>
       )}
     </Panel>
   )

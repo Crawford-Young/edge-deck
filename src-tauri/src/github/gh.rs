@@ -3,11 +3,12 @@
 use std::io::{ErrorKind, Read};
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
-use std::thread::{self, JoinHandle};
+use std::sync::mpsc::{self, Receiver};
+use std::thread;
 use std::time::{Duration, Instant};
 
 use super::refresher::Fetched;
-use super::{GithubStatus, classify_failure, lock, parse_snapshot};
+use super::{Failure, GithubStatus, classify_failure, lock, parse_snapshot};
 
 /// Both searches in one request. The search strings are variables, so a login
 /// is never interpolated into the query text.
@@ -23,12 +24,18 @@ const TIMEOUT: Duration = Duration::from_secs(20);
 /// How often a running `gh` is checked for exit.
 const POLL: Duration = Duration::from_millis(25);
 
-/// A GitHub login: 1 to 39 ASCII letters, digits and `-`.
+/// A GitHub login: 1 to 39 ASCII letters, digits and `-`. An Enterprise managed
+/// user's is `name_shortcode`: one `_`, with letters and digits after it.
 pub fn valid_login(login: &str) -> bool {
-    (1..=39).contains(&login.len())
-        && login
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    let (name, code) = match login.split_once('_') {
+        Some((name, code)) => (name, Some(code)),
+        None => (login, None),
+    };
+    login.len() <= 39
+        && !name.is_empty()
+        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        && code
+            .is_none_or(|code| !code.is_empty() && code.bytes().all(|b| b.is_ascii_alphanumeric()))
 }
 
 fn login_args() -> Vec<String> {
@@ -60,14 +67,14 @@ fn viewer_login(json: &str) -> Option<String> {
 }
 
 /// One refresh through `run` (a `gh` invocation: args in, stdout or the
-/// failure's status out). The login is cached after its first success and
+/// [`Failure`] out). The login is cached after its first success and
 /// replaced when a search reports a different signed-in account.
 pub struct Gh<R> {
     run: R,
     login: Mutex<Option<String>>,
 }
 
-impl<R: Fn(&[String]) -> Result<String, GithubStatus>> Gh<R> {
+impl<R: Fn(&[String]) -> Result<String, E>, E: Into<Failure>> Gh<R> {
     pub fn new(run: R) -> Self {
         Self {
             run,
@@ -77,14 +84,25 @@ impl<R: Fn(&[String]) -> Result<String, GithubStatus>> Gh<R> {
 
     pub fn fetch(&self) -> Fetched {
         let login = self.login()?;
-        let mut json = (self.run)(&snapshot_args(&login))?;
+        let mut json = self.search(&login)?;
         // The search also names the signed-in account. When that is not the
         // cached login, `gh auth switch` happened: remember it and search again.
         if let Some(viewer) = viewer_login(&json).filter(|v| *v != login) {
             *lock(&self.login) = Some(viewer.clone());
-            json = (self.run)(&snapshot_args(&viewer))?;
+            json = self.search(&viewer)?;
         }
         parse_snapshot(&json).map_err(|_| GithubStatus::Error)
+    }
+
+    /// The search response. `gh` fails a reply that carries `errors`, even one
+    /// with data beside them: that data is still the answer.
+    fn search(&self, login: &str) -> Result<String, GithubStatus> {
+        (self.run)(&snapshot_args(login)).or_else(|failure| {
+            let Failure { status, stdout } = failure.into();
+            let partial = status == GithubStatus::Error
+                && parse_snapshot(&stdout).is_ok_and(|lists| lists.partial);
+            if partial { Ok(stdout) } else { Err(status) }
+        })
     }
 
     fn login(&self) -> Result<String, GithubStatus> {
@@ -92,7 +110,7 @@ impl<R: Fn(&[String]) -> Result<String, GithubStatus>> Gh<R> {
         if let Some(login) = cached.as_ref() {
             return Ok(login.clone());
         }
-        let stdout = (self.run)(&login_args())?;
+        let stdout = (self.run)(&login_args()).map_err(|e| e.into().status)?;
         let login = stdout.trim();
         if !valid_login(login) {
             return Err(GithubStatus::Error);
@@ -108,6 +126,11 @@ impl<R: Fn(&[String]) -> Result<String, GithubStatus>> Gh<R> {
 /// location (`%ProgramFiles%\GitHub CLI`) is tried once. Only an install there
 /// is picked up without a restart.
 pub fn run_gh(args: &[String]) -> Result<String, GithubStatus> {
+    run_gh_reply(args).map_err(|failure| failure.status)
+}
+
+/// [`run_gh`], keeping what a failed run printed: the panel's [`Gh`] reads it.
+pub fn run_gh_reply(args: &[String]) -> Result<String, Failure> {
     with_fallback(
         args,
         |program, args| run(program, args, TIMEOUT),
@@ -140,14 +163,14 @@ fn roster_failure(status: GithubStatus) -> &'static str {
 /// The retry logic of `run_gh`, with the process `run`ner and the file check
 /// injected: `gh` first, and only when it is missing the install under
 /// `program_files`, if that file exists. Any other first result is returned as is.
-fn with_fallback(
+fn with_fallback<E: From<GithubStatus> + PartialEq>(
     args: &[String],
-    run: impl Fn(&std::path::Path, &[String]) -> Result<String, GithubStatus>,
+    run: impl Fn(&std::path::Path, &[String]) -> Result<String, E>,
     program_files: Option<&std::ffi::OsStr>,
     is_file: impl Fn(&std::path::Path) -> bool,
-) -> Result<String, GithubStatus> {
+) -> Result<String, E> {
     let first = run(std::path::Path::new("gh"), args);
-    if first != Err(GithubStatus::GhMissing) {
+    if !matches!(&first, Err(e) if *e == E::from(GithubStatus::GhMissing)) {
         return first;
     }
     match gh_fallback(program_files) {
@@ -161,24 +184,34 @@ fn gh_fallback(program_files: Option<&std::ffi::OsStr>) -> Option<std::path::Pat
     program_files.map(|dir| std::path::Path::new(dir).join("GitHub CLI").join("gh.exe"))
 }
 
-/// Read `pipe` to its end on its own thread, so a full pipe never blocks the child.
-fn drain(pipe: Option<impl Read + Send + 'static>) -> JoinHandle<Vec<u8>> {
+/// Read `pipe` to its end on its own thread, so a full pipe never blocks the
+/// child. The bytes arrive once every holder of the pipe has closed it.
+fn drain(pipe: Option<impl Read + Send + 'static>) -> Receiver<Vec<u8>> {
+    let (send, receive) = mpsc::channel();
     thread::spawn(move || {
         let mut bytes = Vec::new();
         if let Some(mut pipe) = pipe {
             let _ = pipe.read_to_end(&mut bytes);
         }
-        bytes
-    })
+        let _ = send.send(bytes);
+    });
+    receive
+}
+
+/// What `pipe` carried, if it was closed by `deadline`.
+fn read_by(pipe: &Receiver<Vec<u8>>, deadline: Instant) -> Option<Vec<u8>> {
+    pipe.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+        .ok()
 }
 
 /// Run `program` with `args` (no shell), without a console window on Windows.
-/// Stdout on success; otherwise the failure's status. Killed after `timeout`.
+/// Stdout on success; otherwise the [`Failure`]. Killed after `timeout`, which
+/// also bounds the wait for a pipe that something `gh` started still holds.
 fn run(
     program: impl AsRef<std::ffi::OsStr>,
     args: &[String],
     timeout: Duration,
-) -> Result<String, GithubStatus> {
+) -> Result<String, Failure> {
     let mut command = Command::new(program);
     command
         .args(args)
@@ -206,17 +239,22 @@ fn run(
             _ => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err(GithubStatus::Error);
+                return Err(GithubStatus::Error.into());
             }
         }
     };
-    let stdout = stdout.join().unwrap_or_default();
-    let stderr = stderr.join().unwrap_or_default();
     if status.success() {
-        String::from_utf8(stdout).map_err(|_| GithubStatus::Error)
+        read_by(&stdout, deadline)
+            .and_then(|bytes| String::from_utf8(bytes).ok())
+            .ok_or_else(|| GithubStatus::Error.into())
     } else {
+        let stderr = read_by(&stderr, deadline).unwrap_or_default();
         let stderr = String::from_utf8_lossy(&stderr);
-        Err(classify_failure(false, status.code(), &stderr))
+        let stdout = read_by(&stdout, deadline).unwrap_or_default();
+        Err(Failure {
+            status: classify_failure(false, status.code(), &stderr),
+            stdout: String::from_utf8_lossy(&stdout).into_owned(),
+        })
     }
 }
 
@@ -357,14 +395,28 @@ mod tests {
         for ok in ["a", "octo-cat", "Octo123", &"x".repeat(39)] {
             assert!(valid_login(ok), "{ok:?} should be valid");
         }
+        for bad in ["", &"x".repeat(40), "octo cat", "octo;cat", "öcto", "-x\n"] {
+            assert!(!valid_login(bad), "{bad:?} should be invalid");
+        }
+    }
+
+    // Enterprise managed users are `name_shortcode`.
+    #[test]
+    fn valid_login_accepts_one_underscore_before_a_short_code() {
+        let longest = format!("{}_corp", "x".repeat(34));
+        for ok in ["mona_octo", "mona-lisa_octo2", "octo_admin", &longest] {
+            assert!(valid_login(ok), "{ok:?} should be valid");
+        }
+        let too_long = format!("{}_corp", "x".repeat(35));
         for bad in [
-            "",
-            &"x".repeat(40),
-            "octo cat",
-            "octo;cat",
-            "octo_cat",
-            "öcto",
-            "-x\n",
+            "_",
+            "_octo",
+            "mona_",
+            "mona__octo",
+            "a_b_c",
+            "mona_oc-to",
+            "mona_octo cat",
+            &too_long,
         ] {
             assert!(!valid_login(bad), "{bad:?} should be invalid");
         }
@@ -546,13 +598,108 @@ mod tests {
                 &[],
                 Duration::from_secs(5)
             ),
-            Err(GithubStatus::GhMissing)
+            Err(GithubStatus::GhMissing.into())
         );
+    }
+
+    /// Run `script` as a stand-in for `gh`; the gh arguments are `$1`, `$2`, …
+    #[cfg(unix)]
+    fn sh(script: &str, args: &[String], timeout: Duration) -> Reply {
+        let mut all = strings(&["-c", script, "gh"]);
+        all.extend_from_slice(args);
+        run("sh", &all, timeout).map_err(|f| f.status)
+    }
+
+    // Something `gh` started outlives it and keeps a pipe open.
+    #[cfg(unix)]
+    #[test]
+    fn a_pipe_held_open_after_exit_does_not_outlast_the_timeout() {
+        for (script, want) in [
+            ("sleep 6 & echo octo", GithubStatus::Error),
+            // Only the exit code is left to go by.
+            ("sleep 6 & exit 4", GithubStatus::SignedOut),
+        ] {
+            let started = Instant::now();
+            assert_eq!(sh(script, &[], Duration::from_millis(500)), Err(want));
+            let took = started.elapsed();
+            assert!(took < Duration::from_secs(3), "{script}: took {took:?}");
+        }
+    }
+
+    // Only the pipe the result is read from is waited for.
+    #[cfg(unix)]
+    #[test]
+    fn a_success_does_not_wait_for_a_held_stderr() {
+        let started = Instant::now();
+        let got = sh(
+            "sleep 6 >/dev/null & echo octo",
+            &[],
+            Duration::from_secs(5),
+        );
+        assert_eq!(got, reply("octo\n"));
+        assert!(started.elapsed() < Duration::from_secs(3));
+    }
+
+    // What the real `gh api graphql` does with data plus errors: the body on
+    // stdout, the message on stderr, exit 1.
+    #[cfg(unix)]
+    #[test]
+    fn a_partial_answer_keeps_what_was_read() {
+        let script = r#"if [ "$2" = user ]; then echo octo; exit 0; fi
+echo '{"data":{"viewer":{"login":"octo"},"prs":{"issueCount":1,"nodes":[{"number":1,"title":"t","url":"u","isDraft":false,"repository":{"nameWithOwner":"octo/w"},"commits":{"nodes":[null]}}]},"issues":{"issueCount":1,"nodes":[null]}},"errors":[{"type":"FORBIDDEN","message":"Resource protected by organization SAML enforcement."}]}'
+echo 'gh: Resource protected by organization SAML enforcement.' >&2
+exit 1"#;
+        let lists = Gh::new(move |args: &[String]| {
+            let mut all = strings(&["-c", script, "gh"]);
+            all.extend_from_slice(args);
+            run("sh", &all, Duration::from_secs(5))
+        })
+        .fetch()
+        .expect("what arrived is kept");
+        assert_eq!((lists.prs.len(), lists.issues.len()), (1, 0));
+    }
+
+    const PARTIAL: &str = r#"{"data":{"prs":{"issueCount":0,"nodes":[]},"issues":{"issueCount":0,"nodes":[]}},"errors":[{"message":"boom"}]}"#;
+
+    fn failed(status: GithubStatus, stdout: &str) -> Result<String, Failure> {
+        Err(Failure {
+            status,
+            stdout: stdout.to_string(),
+        })
+    }
+
+    #[test]
+    fn a_failed_search_is_used_only_when_it_is_a_partial_answer() {
+        for (status, stdout, want) in [
+            (GithubStatus::Error, PARTIAL, Ok(true)),
+            (GithubStatus::Error, EMPTY, Err(GithubStatus::Error)),
+            (GithubStatus::Error, "", Err(GithubStatus::Error)),
+            (
+                GithubStatus::SignedOut,
+                PARTIAL,
+                Err(GithubStatus::SignedOut),
+            ),
+        ] {
+            let gh = Gh::new(|args: &[String]| {
+                if args == login_args() {
+                    Ok("octo".to_string())
+                } else {
+                    failed(status, stdout)
+                }
+            });
+            assert_eq!(gh.fetch().map(|l| l.partial), want, "{status:?} {stdout}");
+        }
+    }
+
+    #[test]
+    fn a_failed_login_run_is_never_read_as_data() {
+        let gh = Gh::new(|_: &[String]| failed(GithubStatus::Error, "octo"));
+        assert_eq!(gh.fetch(), Err(GithubStatus::Error));
     }
 
     #[cfg(windows)]
     fn cmd(script: &str, timeout: Duration) -> Reply {
-        run("cmd", &strings(&["/C", script]), timeout)
+        run("cmd", &strings(&["/C", script]), timeout).map_err(|f| f.status)
     }
 
     #[cfg(windows)]

@@ -10,7 +10,14 @@ vi.mock('../api', () => ({ githubState: vi.fn(), onGithubState: vi.fn() }))
 let cb: (s: GithubState) => void
 let unlisten: ReturnType<typeof vi.fn>
 
-const loading: GithubState = { status: 'loading', prs: [], issues: [], prTotal: 0, issueTotal: 0 }
+const loading: GithubState = {
+  status: 'loading',
+  prs: [],
+  issues: [],
+  prTotal: 0,
+  issueTotal: 0,
+  partial: false,
+}
 const withPr = (number: number): GithubState => ({
   status: 'ok',
   prs: [
@@ -26,6 +33,7 @@ const withPr = (number: number): GithubState => ({
   issues: [],
   prTotal: 1,
   issueTotal: 0,
+  partial: false,
 })
 
 async function mount(wrapper?: typeof StrictMode) {
@@ -61,7 +69,9 @@ describe('useGithub', () => {
     const { result } = await mount()
     act(() => cb(withPr(2)))
     expect(result.current).toEqual(withPr(2))
-    act(() => cb({ status: 'gh-missing', prs: [], issues: [], prTotal: 0, issueTotal: 0 }))
+    act(() =>
+      cb({ status: 'gh-missing', prs: [], issues: [], prTotal: 0, issueTotal: 0, partial: false }),
+    )
     expect(result.current.status).toBe('gh-missing')
   })
 
@@ -74,6 +84,7 @@ describe('useGithub', () => {
       issues: [],
       prTotal: 0,
       issueTotal: 0,
+      partial: false,
     })
   })
 
@@ -138,6 +149,7 @@ describe('useGithub', () => {
       issues: [],
       prTotal: 0,
       issueTotal: 0,
+      partial: false,
     })
   })
 

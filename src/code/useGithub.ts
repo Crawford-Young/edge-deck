@@ -7,6 +7,7 @@ const empty = (status: GithubState['status']): GithubState => ({
   issues: [],
   prTotal: 0,
   issueTotal: 0,
+  partial: false,
 })
 const LOADING = empty('loading')
 

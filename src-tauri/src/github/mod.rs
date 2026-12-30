@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use serde::Serialize;
 
-pub use gh::{Gh, roster_runner, run_gh};
+pub use gh::{Gh, roster_runner, run_gh, run_gh_reply};
 pub use parse::{classify_failure, parse_snapshot};
 pub use refresher::Refresher;
 
@@ -29,6 +29,23 @@ pub enum GithubStatus {
     GhMissing,
     SignedOut,
     Error,
+}
+
+/// A `gh` run that did not succeed: what the panel would show, and what it
+/// printed, which for a partial GraphQL answer holds the data.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Failure {
+    pub status: GithubStatus,
+    pub stdout: String,
+}
+
+impl From<GithubStatus> for Failure {
+    fn from(status: GithubStatus) -> Self {
+        Self {
+            status,
+            stdout: String::new(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -68,6 +85,8 @@ pub struct GithubState {
     pub issues: Vec<Issue>,
     pub pr_total: u64,
     pub issue_total: u64,
+    /// GitHub answered only in part: something is missing from these lists.
+    pub partial: bool,
 }
 
 /// What one search found: the newest of each, and how many match in all.
@@ -77,6 +96,7 @@ pub struct Lists {
     pub issues: Vec<Issue>,
     pub pr_total: u64,
     pub issue_total: u64,
+    pub partial: bool,
 }
 
 #[cfg(test)]
@@ -108,11 +128,13 @@ mod tests {
             }],
             pr_total: 120,
             issue_total: 51,
+            partial: true,
         };
         let json = serde_json::to_value(&state).unwrap();
         assert_eq!(json["status"], "gh-missing");
         assert_eq!(json["prTotal"], 120);
         assert_eq!(json["issueTotal"], 51);
+        assert_eq!(json["partial"], true);
         assert_eq!(json["prs"][0]["checks"], "none");
         assert_eq!(json["prs"][0]["draft"], true);
         assert_eq!(json["prs"][0]["repo"], "octo/widgets");
