@@ -4,23 +4,22 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-use super::{GithubState, GithubStatus, Issue, PullRequest, lock};
+use super::{GithubState, GithubStatus, Lists, lock};
 
 /// One refresh: the lists, or the status that explains why there are none.
-pub type Fetched = Result<(Vec<PullRequest>, Vec<Issue>), GithubStatus>;
+pub type Fetched = Result<Lists, GithubStatus>;
 
 fn state_of(fetched: Fetched) -> GithubState {
-    match fetched {
-        Ok((prs, issues)) => GithubState {
-            status: GithubStatus::Ok,
-            prs,
-            issues,
-        },
-        Err(status) => GithubState {
-            status,
-            prs: Vec::new(),
-            issues: Vec::new(),
-        },
+    let (status, lists) = match fetched {
+        Ok(lists) => (GithubStatus::Ok, lists),
+        Err(status) => (status, Lists::default()),
+    };
+    GithubState {
+        status,
+        prs: lists.prs,
+        issues: lists.issues,
+        pr_total: lists.pr_total,
+        issue_total: lists.issue_total,
     }
 }
 
@@ -130,7 +129,7 @@ impl Drop for Refresher {
 
 #[cfg(test)]
 mod tests {
-    use super::super::Checks;
+    use super::super::{Checks, Issue, Lists, PullRequest};
     use super::*;
     use std::collections::VecDeque;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -161,13 +160,25 @@ mod tests {
         }
     }
 
+    /// Lists of a search that found no more than it returned.
+    fn lists(prs: Vec<PullRequest>, issues: Vec<Issue>) -> Lists {
+        Lists {
+            pr_total: prs.len() as u64,
+            issue_total: issues.len() as u64,
+            prs,
+            issues,
+        }
+    }
+
     fn ok(prs: Vec<PullRequest>, issues: Vec<Issue>) -> Fetched {
-        Ok((prs, issues))
+        Ok(lists(prs, issues))
     }
 
     fn state(status: GithubStatus, prs: Vec<PullRequest>, issues: Vec<Issue>) -> GithubState {
         GithubState {
             status,
+            pr_total: prs.len() as u64,
+            issue_total: issues.len() as u64,
             prs,
             issues,
         }
@@ -283,6 +294,21 @@ mod tests {
         wait_for_calls(&calls, 6);
         assert_quiet(&rx);
         assert_eq!(refresher.current().prs.len(), 2);
+    }
+
+    #[test]
+    fn a_change_in_a_total_alone_is_published_with_it() {
+        let found = |pr_total, issue_total| {
+            Ok(Lists {
+                pr_total,
+                issue_total,
+                ..lists(vec![pr(1)], vec![issue(2)])
+            })
+        };
+        let (_refresher, rx, _calls) = start(vec![found(51, 60), found(52, 60)], FAST);
+        let first = next(&rx);
+        assert_eq!((first.pr_total, first.issue_total), (51, 60));
+        assert_eq!(next(&rx).pr_total, 52);
     }
 
     #[test]

@@ -10,7 +10,7 @@ vi.mock('../api', () => ({ githubState: vi.fn(), onGithubState: vi.fn() }))
 let cb: (s: GithubState) => void
 let unlisten: ReturnType<typeof vi.fn>
 
-const loading: GithubState = { status: 'loading', prs: [], issues: [] }
+const loading: GithubState = { status: 'loading', prs: [], issues: [], prTotal: 0, issueTotal: 0 }
 const withPr = (number: number): GithubState => ({
   status: 'ok',
   prs: [
@@ -24,6 +24,8 @@ const withPr = (number: number): GithubState => ({
     },
   ],
   issues: [],
+  prTotal: 1,
+  issueTotal: 0,
 })
 
 async function mount(wrapper?: typeof StrictMode) {
@@ -59,14 +61,20 @@ describe('useGithub', () => {
     const { result } = await mount()
     act(() => cb(withPr(2)))
     expect(result.current).toEqual(withPr(2))
-    act(() => cb({ status: 'gh-missing', prs: [], issues: [] }))
+    act(() => cb({ status: 'gh-missing', prs: [], issues: [], prTotal: 0, issueTotal: 0 }))
     expect(result.current.status).toBe('gh-missing')
   })
 
   it('surfaces the error state when the initial read rejects', async () => {
     vi.mocked(api.githubState).mockRejectedValue(new Error('no backend'))
     const { result } = await mount()
-    expect(result.current).toEqual({ status: 'error', prs: [], issues: [] })
+    expect(result.current).toEqual({
+      status: 'error',
+      prs: [],
+      issues: [],
+      prTotal: 0,
+      issueTotal: 0,
+    })
   })
 
   it('lets a later event replace the error from a failed initial read', async () => {
@@ -124,7 +132,13 @@ describe('useGithub', () => {
     vi.mocked(api.githubState).mockRejectedValue(new Error('no backend'))
     const { result } = await mount()
     expect(vi.mocked(api.githubState)).toHaveBeenCalledTimes(1)
-    expect(result.current).toEqual({ status: 'error', prs: [], issues: [] })
+    expect(result.current).toEqual({
+      status: 'error',
+      prs: [],
+      issues: [],
+      prTotal: 0,
+      issueTotal: 0,
+    })
   })
 
   it('ignores a registration failure after unmount', async () => {

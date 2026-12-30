@@ -66,6 +66,17 @@ pub struct GithubState {
     pub status: GithubStatus,
     pub prs: Vec<PullRequest>,
     pub issues: Vec<Issue>,
+    pub pr_total: u64,
+    pub issue_total: u64,
+}
+
+/// What one search found: the newest of each, and how many match in all.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Lists {
+    pub prs: Vec<PullRequest>,
+    pub issues: Vec<Issue>,
+    pub pr_total: u64,
+    pub issue_total: u64,
 }
 
 #[cfg(test)]
@@ -95,9 +106,13 @@ mod tests {
                 title: "Gizmo is slow".into(),
                 url: "https://example.test/octo/widgets/issues/9".into(),
             }],
+            pr_total: 120,
+            issue_total: 51,
         };
         let json = serde_json::to_value(&state).unwrap();
         assert_eq!(json["status"], "gh-missing");
+        assert_eq!(json["prTotal"], 120);
+        assert_eq!(json["issueTotal"], 51);
         assert_eq!(json["prs"][0]["checks"], "none");
         assert_eq!(json["prs"][0]["draft"], true);
         assert_eq!(json["prs"][0]["repo"], "octo/widgets");

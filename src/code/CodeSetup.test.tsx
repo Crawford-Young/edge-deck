@@ -24,7 +24,13 @@ const snapshot = (over: Partial<CodeSnapshot> = {}): CodeSnapshot => ({
 beforeEach(() => {
   vi.useFakeTimers()
   vi.setSystemTime(NOW)
-  vi.mocked(useGithub).mockReturnValue({ status: 'loading', prs: [], issues: [] })
+  vi.mocked(useGithub).mockReturnValue({
+    status: 'loading',
+    prs: [],
+    issues: [],
+    prTotal: 0,
+    issueTotal: 0,
+  })
   vi.mocked(focusTerminal).mockReset()
   vi.mocked(focusTerminal).mockResolvedValue(undefined)
   vi.mocked(openUrl).mockReset()
@@ -99,6 +105,8 @@ describe('CodeSetup', () => {
           url: 'https://example.test/octo/gadgets/issues/9',
         },
       ],
+      prTotal: 1,
+      issueTotal: 1,
     }
     vi.mocked(useGithub).mockReturnValue(state)
     render(<CodeSetup snapshot={null} />)

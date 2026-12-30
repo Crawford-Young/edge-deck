@@ -73,7 +73,13 @@ beforeEach(() => {
   })
   vi.mocked(api.obsState).mockResolvedValue(obsOff)
   vi.mocked(api.onGithubState).mockResolvedValue((() => {}) as never)
-  vi.mocked(api.githubState).mockResolvedValue({ status: 'loading', prs: [], issues: [] })
+  vi.mocked(api.githubState).mockResolvedValue({
+    status: 'loading',
+    prs: [],
+    issues: [],
+    prTotal: 0,
+    issueTotal: 0,
+  })
   vi.mocked(api.onCodeChanged).mockImplementation((fn) => {
     codeChanged = fn
     return Promise.resolve((() => {}) as never)
