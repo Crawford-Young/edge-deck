@@ -129,7 +129,7 @@ describe('App', () => {
     expect(screen.getByRole('radio', { name: 'Stream' })).toBeChecked()
     for (const name of ['OBS', 'Health', 'Chat', 'Events'])
       expect(screen.getByRole('region', { name })).toBeInTheDocument()
-    expect(screen.getByText("OBS isn't running")).toBeInTheDocument()
+    expect(screen.getByText('No answer from OBS')).toBeInTheDocument()
     expect(screen.queryByRole('region', { name: 'Needs you' })).toBeNull()
   })
 
@@ -199,7 +199,7 @@ describe('App', () => {
     act(() => cb({ ...obsOff, streaming: true }))
     expect(screen.getByRole('radio', { name: 'Stream' })).toBeChecked()
     expect(screen.getByText('Lost OBS, was live')).toBeInTheDocument()
-    expect(screen.queryByText("OBS isn't running")).toBeNull()
+    expect(screen.queryByText('No answer from OBS')).toBeNull()
   })
 
   it('shows the stream status on the rail on every setup, and clears it when the stream ends', async () => {

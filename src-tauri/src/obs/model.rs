@@ -350,6 +350,14 @@ impl Model {
             }
             Incoming::Pending(output, pending) => {
                 if *output == Output::Stream {
+                    if *pending == Pending::Starting {
+                        // OBS starts a stream only once the last one is over, so a
+                        // carried one that was asked to stop has ended as asked.
+                        if self.unheard && self.stop.is_some() {
+                            self.unheard = false;
+                            self.stream_ended();
+                        }
+                    }
                     self.stop = (*pending == Pending::Stopping).then_some(Stop::Begun {
                         at_ms: now_ms,
                         link_lost: false,
@@ -398,6 +406,9 @@ impl Model {
     }
 
     fn stream_sample(&mut self, status: &StreamStatus, now_ms: u64) {
+        // Uptime with bytes out has sent. A Stream Delay hold reads no uptime,
+        // though the last stream's byte count can remain.
+        self.has_sent |= status.duration_ms > 0.0 && status.bytes > 0.0;
         if self.state.reconnecting && !status.reconnecting {
             self.restart_rate();
         }
@@ -849,10 +860,22 @@ mod tests {
 
     #[test]
     fn a_stream_delay_is_not_a_stall() {
-        // Stream Delay: active from the start, bytes unchanged until it is over.
-        for held in [0.0, 5_000_000.0] {
-            let mut model = sampled(&[(0, held), (1_000, held), (20_000, held)]);
-            assert!(!stalled(&model), "held at {held}");
+        // Stream Delay: active from the start with no uptime and nothing sent, while
+        // the last stream's byte count can remain. Joined mid-delay, no STARTING shows.
+        for (seen_start, held) in [
+            (true, 0.0),
+            (true, 5_000_000.0),
+            (false, 0.0),
+            (false, 5_000_000.0),
+        ] {
+            let mut model = sampled(&[]);
+            if seen_start {
+                model.apply(&Incoming::Pending(Output::Stream, Pending::Starting), 0);
+            }
+            for at_ms in [0, 1_000, 20_000] {
+                model.apply(&live(held, 0.0, 0.0, 60.0), at_ms);
+            }
+            assert!(!stalled(&model), "held at {held}, start seen {seen_start}");
             let sent = held + 750_000.0;
             model.apply(&live(sent, 0.0, 0.0, 0.0), 21_000);
             assert!(!stalled(&model));
@@ -1307,6 +1330,56 @@ mod tests {
     }
 
     #[test]
+    fn a_start_after_a_carried_stop_ends_the_old_stream_quietly() {
+        for asked_here in [false, true] {
+            let mut old = Model::connected(true);
+            if asked_here {
+                old.begin(&Command::Stream(false), 0);
+            } else {
+                old.apply(&stopping(), 0);
+            }
+            let mut model = relinked(&old);
+            // OBS starts a stream only once the last one is over.
+            model.apply(&Incoming::Pending(Output::Stream, Pending::Starting), 100);
+            let report = model.report();
+            assert_eq!(report.connection, Connection::Connected);
+            assert!(!report.streaming && !report.stream_dropped, "{report:?}");
+            model.apply(&status(false), 200);
+            assert!(!model.report().stream_dropped, "{asked_here}");
+        }
+    }
+
+    #[test]
+    fn a_start_with_no_stop_carried_still_reports_the_lost_stream_as_dropped() {
+        let mut model = Model::connected(true);
+        model.apply(&Incoming::Pending(Output::Stream, Pending::Starting), 100);
+        model.apply(&status(false), 200);
+        assert!(model.report().stream_dropped);
+    }
+
+    #[test]
+    fn a_stall_already_under_way_at_connect_is_flagged() {
+        let sent = 5_000_000.0;
+        let model = sampled(&[(0, sent), (1_000, sent), (STALLED_AFTER_MS, sent)]);
+        assert!(stalled(&model));
+    }
+
+    #[test]
+    fn a_stream_joined_with_uptime_and_nothing_sent_is_not_stalled() {
+        let model = sampled(&[(0, 0.0), (1_000, 0.0), (20_000, 0.0)]);
+        assert!(!stalled(&model));
+    }
+
+    #[test]
+    fn a_start_on_a_link_that_has_heard_the_stream_does_not_end_it() {
+        let mut model = Model::connected(true);
+        apply_all(&mut model, &[status(true), stopping()]);
+        // STARTING can overtake STOPPED: the end is OBS's to report.
+        model.apply(&Incoming::Pending(Output::Stream, Pending::Starting), 100);
+        assert!(model.state().streaming);
+    }
+
+    #[test]
     fn a_drop_is_reported_once() {
         let mut model = Model::connected(true);
         model.apply(&Incoming::Streaming(false), 0);
@@ -1418,7 +1491,7 @@ mod tests {
             },
             Incoming::Recording(true),
             Incoming::RecordStatus(true),
-            Incoming::NotReady,
+            Incoming::ReadFailed,
             // Not up yet, so no word that the carried stream is.
             Incoming::Pending(Output::Stream, Pending::Starting),
             Incoming::Pending(Output::Record, Pending::Stopping),
