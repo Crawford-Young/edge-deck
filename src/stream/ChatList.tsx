@@ -41,10 +41,10 @@ export function ChatList({ chat }: { chat: TwitchChatMessage[] }) {
                   <span className="sr-only">Mentions you:</span>{' '}
                 </>
               )}
-              <span className="font-semibold" style={{ color: readableNameColor(message.color) }}>
+              <bdi className="font-semibold" style={{ color: readableNameColor(message.color) }}>
                 {message.user}
-              </span>{' '}
-              <span>{message.text}</span>
+              </bdi>{' '}
+              <span dir="auto">{message.text}</span>
             </li>
           ))}
         </ul>

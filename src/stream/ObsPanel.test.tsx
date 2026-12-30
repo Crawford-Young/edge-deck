@@ -164,6 +164,12 @@ describe('ObsPanel', () => {
       for (const b of buttons) expect(b.className).toMatch(TOUCH)
     })
 
+    it('gives each scene name its own direction', () => {
+      show(live({ scenes: ['Scene Alpha', 'הפסקה (BRB)'] }))
+      for (const name of ['Scene Alpha', 'הפסקה (BRB)'])
+        expect(screen.getByRole('button', { name })).toHaveAttribute('dir', 'auto')
+    })
+
     it('marks only the program scene as pressed', () => {
       show(live())
       expect(screen.getByRole('button', { name: 'Scene Beta' })).toHaveAttribute(
