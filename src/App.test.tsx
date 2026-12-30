@@ -79,6 +79,7 @@ beforeEach(() => {
     issues: [],
     prTotal: 0,
     issueTotal: 0,
+    partial: false,
   })
   vi.mocked(api.onCodeChanged).mockImplementation((fn) => {
     codeChanged = fn

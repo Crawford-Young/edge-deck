@@ -12,6 +12,8 @@ const EMPTY: Record<GithubStatus, string> = {
   ok: 'No open PRs or in-progress issues',
 }
 
+const MISSING = "Part of GitHub's answer is missing, so PRs, issues or checks may not show."
+
 const BADGE = 'h-9 px-4 text-xl'
 
 type CheckStyle = { label: string; variant: NonNullable<BadgeProps['variant']> }
@@ -22,7 +24,9 @@ const CHECKS: Record<Exclude<Checks, 'none'>, CheckStyle> = {
   pending: { label: 'Checks pending', variant: 'secondary' },
 }
 
-const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`
+/** `atLeast` marks a total that may be short: "1+ PRs". */
+const plural = (n: number, one: string, many: string, atLeast: boolean) =>
+  atLeast ? `${n}+ ${many}` : `${n} ${n === 1 ? one : many}`
 
 function CheckBadge({ checks }: { checks: Checks }) {
   if (checks === 'none') return null
@@ -51,15 +55,20 @@ function Row({ item, children }: { item: PullRequest | GithubIssue; children?: R
 
 /** Open PRs with their checks, then in-progress issues, from the GitHub refresher. */
 export function GitHubPanel() {
-  const { status, prs, issues, prTotal, issueTotal } = useGithub()
+  const { status, prs, issues, prTotal, issueTotal, partial } = useGithub()
   const listed = status === 'ok' && prs.length + issues.length > 0
   const count = status === 'ok' && (
     <span className="font-mono tabular-nums normal-case">
-      {`${plural(prTotal, 'PR', 'PRs')} · ${plural(issueTotal, 'issue', 'issues')}`}
+      {`${plural(prTotal, 'PR', 'PRs', partial)} · ${plural(issueTotal, 'issue', 'issues', partial)}`}
     </span>
   )
+  const footer = listed && partial && (
+    <p role="status" className="shrink-0 text-xl text-muted-foreground">
+      {MISSING}
+    </p>
+  )
   return (
-    <Panel title="GitHub" count={count}>
+    <Panel title="GitHub" count={count} footer={footer}>
       {listed ? (
         <ul className="flex flex-col gap-3">
           {prs.map((pr) => (
@@ -77,7 +86,9 @@ export function GitHubPanel() {
           ))}
         </ul>
       ) : (
-        <p className="text-xl text-muted-foreground">{EMPTY[status]}</p>
+        <p role={partial ? 'status' : undefined} className="text-xl text-muted-foreground">
+          {partial ? MISSING : EMPTY[status]}
+        </p>
       )}
     </Panel>
   )

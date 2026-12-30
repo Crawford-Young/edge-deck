@@ -30,6 +30,7 @@ beforeEach(() => {
     issues: [],
     prTotal: 0,
     issueTotal: 0,
+    partial: false,
   })
   vi.mocked(focusTerminal).mockReset()
   vi.mocked(focusTerminal).mockResolvedValue(undefined)
@@ -107,6 +108,7 @@ describe('CodeSetup', () => {
       ],
       prTotal: 1,
       issueTotal: 1,
+      partial: false,
     }
     vi.mocked(useGithub).mockReturnValue(state)
     render(<CodeSetup snapshot={null} />)
